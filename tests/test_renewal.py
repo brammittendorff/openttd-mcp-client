@@ -115,7 +115,8 @@ class Yard(Island):
         else: super().apply(name, a, t)
 
     def home(self, v): return strategy_line()["depot"]
-    def away(self, v): return {"tile": [3, 3], "loading": True, "last_station": v["stops"][0] if v["stops"] else None, "load": 100}
+    def away(self, v):  # just leaving the first station
+        s = strategy_line(); (dx, dy), (x, y) = renewal.DIRS[s["exit"]], s["depot"]; return {"tile": [x - 2 * dx, y - 2 * dy], "loading": False, "last_station": v["stops"][0] if v["stops"] else None, "load": 100}
 
     def call(self, op, **a):
         if op == "engines": return {"engines": self.catalogue() if a.get("all") else self.engines()}

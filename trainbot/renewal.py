@@ -448,7 +448,7 @@ def _passes_depot(v, plan):
     any other one would have to make a whole round."""
     for i, s in enumerate(plan['stations']):
         if not s.get('depot') or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
-        if v['loading']: return i == 0 and v['load'] >= .97 * v['room'] > 0
+        if v['loading']: return False  # its order is still this station: started again, it would have to wait for a free platform behind all others
         (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], s['depot']; ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
         if 1 <= ahead <= s['length'] + 5 and side <= 3: return True
     return False
@@ -515,11 +515,10 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
         _go(b, v['id'], memory)
     if job.get('tries', 0) > 3: return
     free = max(1, len(mine) // 3) - sum(r['line'] == q['id'] for r in sent.values())
-    late = tick - job['from'] > DAY * (2 * 2.4 * plan['stats']['distance'] / (economy.TILES_A_DAY * 60) + 400)  # its moment never came by: then any time in the station will do
     for v in _fleet(c, q):
         if free <= 0: break
         if str(v['id']) in sent or v['stopped'] or _is(v, wish, kinds): continue
-        if _passes_depot(v, plan) or late and v['loading'] and v['last_station'] == q['stations'][0]: free -= _send(b, v, q['id'], memory, tick)
+        if _passes_depot(v, plan): free -= _send(b, v, q['id'], memory, tick)
 
 
 def _note(c, q, wish, state):
@@ -577,15 +576,8 @@ def _rail(c, b, job, memory, state):
         trains = rows(); tick = c.status()['tick']; job['count'] = {str(i): len(v) for i, v in trains.items()}
         for q in qs:  # the depot visit in their orders becomes a stop: so every train comes to the right depot by itself, also when nobody looks
             if q['id'] in job.setdefault('halt', []) or not trains[q['id']]: continue
-            _post(b, 'order_depot', vehicle=trains[q['id']][0]['id'], position=DEPOT_ORDER, stop=True); job['halt'].append(q['id']); save(memory)
-        for q in qs:
-            for v in trains[q['id']]:
-                if v['in_depot'] and v['stopped']:
-                    if v['tile'] != parks[q['id']]: b._start(v['id'])  # the wrong depot: that one is needed for the new trains
-                    continue
-                r = memory['sent'].get(str(v['id']))
-                if r and not v['to_depot'] and not v['stopped'] and tick - r['since'] > PATIENCE * DAY: r = None  # the order never arrived
-                if v['last_station'] == q['stations'][0] and (v['loading'] or _passes_depot(v, plans[q['id']])) and not r: _send(b, v, q['id'], memory, tick)
+            for v in trains[q['id']]: _post(b, 'order_depot', vehicle=v['id'], position=DEPOT_ORDER, stop=True)  # each, because not all trains of a line share their orders
+            job['halt'].append(q['id']); save(memory)
         def release(why):  # those on their way still have to be awaited: that is what the safety net does
             w.log('renewal: called off,', why); memory['refused'][str(job['lines'][0])] = tick
             _pass_by(b, qs, rows())
@@ -628,7 +620,7 @@ def _rail(c, b, job, memory, state):
 def _pass_by(b, qs, trains):
     """The depot visit in the orders is for service only again."""
     for q in qs:
-        if trains[q['id']]: _post(b, 'order_depot', vehicle=trains[q['id']][0]['id'], position=DEPOT_ORDER, stop=False)
+        for v in trains[q['id']]: _post(b, 'order_depot', vehicle=v['id'], position=DEPOT_ORDER, stop=False)
 
 
 def _all_in(c, qs, plans):
