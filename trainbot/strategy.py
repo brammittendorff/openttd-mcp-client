@@ -348,11 +348,19 @@ def keep_single(line, reason, state):
     line.pop('doubling', None); line.update(state='running', double=False, trains=1, no_double=True); save(state)
 
 
+def stands(world, plan, line):
+    """Do both stations of a line exist? Known by id: one that grew has another corner and size than planned, so the plan gets the corner of now."""
+    where = {q['id']: q['tile'] for q in world.stations}; ids = line.get('stations') or []
+    if len(ids) != 2 or not all(i in where for i in ids): return False
+    plan['stations'] = [p | {'tile': where[i]} for p, i in zip(plan['stations'], ids)]; return True
+
+
 def build(c, line, state):
     """Build or finish a line: money, track, trains. Everything that is already there is left alone."""
     plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8'))
-    steps = plan['steps'] if line['double'] else single(plan)
-    world = World(c); b = crew(c, 0, world.reserve); b.use(plan); b.pick = line['train']
+    steps = plan['steps'] if line['double'] else single(plan); world = World(c)
+    if stands(world, plan, line): steps = [q for q in steps if q['name'] != 'station']
+    b = crew(c, 0, world.reserve); b.use(plan); b.pick = line['train']
     ours = trains_of(world, line) if 'stations' in line else []
     e = b.estimate(steps); todo = e['cost'] * 1.06 + 150 * e['unpriced']
     if e['failures'] and line.get('doubling'): keep_single(line, e['failures'][0]['error'], state); return
@@ -370,8 +378,9 @@ def build(c, line, state):
         raise Halt(r['status'], r.get('reason'), tile=r.get('avoid'))
     f = config.DATA / f"mainline_{line['id']}.json"; main = json.loads(f.read_text(encoding='utf-8'))
     main['built'] = ['out', 'back'] if line['double'] else ['out']; f.write_text(json.dumps(main), encoding='utf-8')
-    ids = {tuple(s['tile']): s['id'] for s in c.stations()}; a, z = (ids[tuple(s['tile'])] for s in plan['stations'])
-    line['stations'] = [a, z]; save(state)
+    if not line.get('stations'):
+        ids = {tuple(s['tile']): s['id'] for s in c.stations()}; line['stations'] = [ids[tuple(s['tile'])] for s in plan['stations']]
+    stands(World(c), plan, line); save(state)
     now, stops = World(c), orders(line, plan); ours = trains_of(now, line)
     cap = line['train']['wagons'] * next((e['capacity'] for e in now.engines if e['id'] == line['train']['wagon']), 0)
     for v in ours: b._start(v['id'])
@@ -499,8 +508,7 @@ def add_trains(c, option, state):
     if not line['double']:
         w.log('It gets its second lane first.'); line.update(state='building', doubling=True, double=True, trains=len(trains_of(world, line)) + o.trains, added=day_of(world.status)); save(state)
         build(c, line, state); return
-    where = {q['id']: q['tile'] for q in world.stations}  # a station that grew has another corner than when it was planned
-    if line.get('stations'): plan['stations'] = [p | {'tile': where.get(i, p['tile'])} for p, i in zip(plan['stations'], line['stations'])]
+    stands(world, plan, line)
     b = crew(c, o.trains * o.train_cost * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = line['train']
     line['adding'] = True; save(state)
     t = b.trains(plan, o.trains, template=template(world, line, cap), stops=orders(line, plan))

@@ -325,6 +325,14 @@ class FirstLine(unittest.TestCase):
         finally: strategy.finish = real
         self.assertEqual([(x["a"], x["state"]) for x in q], [("Mine A", "running"), ("X", "building"), ("Mine B", "running")]); self.assertEqual(q[1]["tries"], 1)
 
+    def test_extra_trains_and_second_lane_when_a_station_has_grown(self):
+        for make in (self.two_mines, self.single_line):
+            for f in Path(BOX.name).iterdir(): f.unlink()
+            g = make(); g.money = 300_000; g.st[0]["tile"] = [g.st[0]["tile"][0] - 2, g.st[0]["tile"][1]]; g.st[0]["w"] += 2  # another piece was joined to it
+            real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; had, built = len(g.veh), sum(n == "station" for n, _ in g.posts)
+            strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
+            self.assertGreater(len(g.veh), had); self.assertEqual((q["state"], q["double"], sum(n == "station" for n, _ in g.posts)), ("running", True, built))
+
     def test_no_station_right_next_to_another_one(self):
         kind = np.zeros((9, 9), np.int64); kind[4, 4:6] = 5
         self.assertEqual({tuple(t) for t in strategy.stations_ring(kind).tolist()}, {(y, x) for y in (3, 4, 5) for x in (3, 4, 5, 6)} - {(4, 4), (4, 5)})
