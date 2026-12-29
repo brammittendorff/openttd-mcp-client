@@ -588,14 +588,16 @@ def finish(c, line, state):
 
 
 def unpaid(world, q):
-    """Days since a train of this line was last paid, when that is longer than two round trips; else 0. Whatever the cause: such a line gets nothing more."""
+    """Days since a train of this line was last paid, when that is longer than two round trips and filling a train twice; else 0. Whatever the cause: such a line gets nothing more."""
     today, mine = day_of(world.status), {str(v['id']): [v['profit'], v['profit_last']] for v in trains_of(world, q)}; old = q.get('earned') or {}
     paid = any(now > old[i][0] if last == old[i][1] else now > 0 or last > old[i][0] for i, (now, last) in mine.items() if i in old)  # on 1 January this year becomes last year
     if paid or not mine or not set(mine) & set(old): q['paid'] = today
     q['earned'] = mine; f = config.DATA / f"line_{q['id']}.json"
     far = json.loads(f.read_text(encoding='utf-8'))['stats']['distance'] if f.exists() else 100
     slow = min((e['speed'] for e in world.engines if e['id'] in {v['engine'] for v in trains_of(world, q)}), default=64); days = today - q['paid']
-    return days if days > max(120, 2 * (2.4 * far / (economy.TILES_A_DAY * slow * .85) + 30)) else 0
+    made = max((p[1] for i in world.industries if i['id'] == q['src'] for p in i['produces'] if p[0] == q['cargo']), default=0)
+    fill = 30 * max((v.get('room', 0) for v in trains_of(world, q)), default=0) / (.4 * made) if made else 0  # one train at a small source waits for months
+    return days if days > max(120, 2 * (2.4 * far / (economy.TILES_A_DAY * slow * .85) + 30 + min(fill, 180))) else 0
 
 
 def watch(c, state, last):
