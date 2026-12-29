@@ -1,6 +1,7 @@
 """Live view of the train bot: python live_view.py, then open http://127.0.0.1:8765
-Read-only: reads the player's own game client and the bot's log files. Sends nothing to the game. Only reachable from this PC."""
-import glob, io, json, os, re, threading, time
+Reads the player's own game client and the bot's log files. The buttons on the page (live_control.py) work only when .env names a server.
+Only reachable from this PC. Changes need a POST from this page with its random key."""
+import glob, hmac, io, json, os, re, secrets, threading, time
 from collections import deque
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -8,6 +9,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 import config
+from live_control import Control, Refused
 
 HERE = Path(__file__).resolve().parent
 LIVE, SERVER, ME = config.DATA, config.SERVER, config.COMPANY
@@ -19,6 +21,7 @@ state = {"ok": False, "error": "Starting"}
 png = b""
 builds, feed = deque(maxlen=4000), deque(maxlen=60)
 seq, lock = 0, threading.Lock()
+control = Control()
 
 
 def tiles(args):
@@ -156,25 +159,62 @@ def read_game():
 
 
 class Page(BaseHTTPRequestHandler):
+    timeout = 15
+    HOSTS = (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
+
     def do_GET(self):
-        if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
-            return self.send_error(403)
+        if self.headers.get("Host") not in self.HOSTS:          # another website that points its name at this PC
+            return self.reply(b"", "text/plain", 403)
         path = self.path.split("?")[0]
         if path == "/":
-            return self.reply((HERE / "live_view.html").read_bytes(), "text/html; charset=utf-8")
+            nonce = secrets.token_urlsafe(16)
+            html = (HERE / "live_view.html").read_text(encoding="utf-8").replace("{{key}}", control.token if control.configured else "").replace("{{nonce}}", nonce)
+            return self.reply(html.encode(), "text/html; charset=utf-8", csp=f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+                              "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
         if path == "/map.png":
             return self.reply(png, "image/png")
+        if path == "/towns":
+            return self.json([[n, *t] for n, t in sorted(control.towns.items())])
         if path == "/state":
             m = re.search(r"since=(\d+)", self.path); since = int(m[1]) if m else 0
             with lock:
                 now = time.time(); new = [[s, x, y, n, round(now - at, 1)] for s, x, y, n, at in builds if s > since][-1500:]
-                body = {**state, "builds": new, "seq": seq, "feed": list(feed)}
-            return self.reply(json.dumps(body, ensure_ascii=False).encode(), "application/json; charset=utf-8")
-        self.send_error(404)
+                body = {**state, "me": ME, "builds": new, "seq": seq, "feed": list(feed)}
+            return self.json({**body, "control": control.view()})
+        self.reply(b"", "text/plain", 404)
 
-    def reply(self, body, kind):
-        self.send_response(200)
-        for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")):
+    def do_POST(self):
+        """The only way to change something: this page's address, its key, JSON, a known action and exactly its fields."""
+        h, name = self.headers, self.path.removeprefix("/do/")
+        size = h.get("Content-Length") or ""
+        if not re.fullmatch(r"[0-9]{1,4}", size) or int(size) > 2000:
+            return self.json({"error": "Wrong size."}, 413)
+        raw = self.rfile.read(int(size))                         # read first: Windows drops the answer when input is left unread
+        if h.get("Host") not in self.HOSTS or h.get("Origin") not in [f"http://{a}" for a in self.HOSTS] or h.get("Sec-Fetch-Site", "same-origin") != "same-origin":
+            return self.json({"error": "Not allowed."}, 403)
+        if not hmac.compare_digest((h.get("X-Page-Key") or "").encode("utf-8", "replace"), control.token.encode()):
+            return self.json({"error": "This page is out of date. Reload it."}, 403)
+        if not self.path.startswith("/do/") or name not in control.ACTIONS:
+            return self.json({"error": "Unknown action."}, 404)
+        if (h.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+            return self.json({"error": "JSON only."}, 415)
+        try:
+            control.act(name, json.loads(raw.decode("utf-8")))
+        except Refused as e:
+            return self.json({"error": str(e)}, 409)
+        except (ValueError, RecursionError):
+            return self.json({"error": "That is not a valid request."}, 400)
+        except OSError as e:
+            return self.json({"error": f"Could not write a file ({type(e).__name__})."}, 500)
+        self.json({"ok": True, "control": control.view()})
+
+    def json(self, body, code=200):
+        self.reply(json.dumps(body, ensure_ascii=False).encode("utf-8", "replace"), "application/json; charset=utf-8", code)
+
+    def reply(self, body, kind, code=200, csp="default-src 'none'; frame-ancestors 'none'"):
+        self.send_response(code)
+        for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
+                     ("X-Frame-Options", "DENY"), ("Referrer-Policy", "no-referrer"), ("Cross-Origin-Resource-Policy", "same-origin"), ("Content-Security-Policy", csp)):
             self.send_header(k, v)
         self.end_headers(); self.wfile.write(body)
 
@@ -184,7 +224,7 @@ class Page(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Page)
-    for f in (follow_logs, read_game):
+    for f in (follow_logs, read_game, *([control.watch] if control.configured else [])):
         threading.Thread(target=f, daemon=True).start()
     print(f"Live view: http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
     srv.serve_forever()
