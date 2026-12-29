@@ -247,6 +247,11 @@ def lasting(j, line):
     return {'station': 'platforms', 'junction': 'waiting track', 'ring': 'waiting track', 'signal': 'signals', 'dead end': 'signals'}.get(j['kind'], 'look')
 
 
+def seeking(d, V):
+    """Lost trains that look for a depot, not for a station."""
+    return [i for i in d['trains'] if d['kind'] == 'broken' and i in V and V[i]['lost'] and 0 < V[i]['order'] < V[i]['orders'] - 1]
+
+
 def act(c, m, j, d, V, rows, state, tick):
     """One step against an open jam."""
     line = next((q for q in state['lines'] if q['id'] == d['line']), None)
@@ -269,6 +274,10 @@ def act(c, m, j, d, V, rows, state, tick):
             if crews[big] > 2: crews[big] -= 1
         for i, keep in crews.items(): m.setdefault('caps', {})[str(i)] = {'keep': keep, 'since': tick, 'why': d['kind']}
         j['acted'] = tick; j['rest'] = tick + 4 * EFFECT * DAY; save(m); w.log(f"jam: {d['place']} cannot take {before} trains, so {before - sum(crews.values())} of them go to rest"); trim(c, m, V, state, tick); return
+    if seek := seeking(d, V):  # looking for a depot that cannot be reached, for example since a station was rebuilt: the check-up can wait, the cargo cannot
+        j['acted'] = tick; b = crew(c); done = [i for i in seek if b._post({'name': 'skip_to', 'args': {'vehicle': i, 'position': V[i]['orders'] - 1}}).get('ok')]
+        if not j.get('depot'): j['depot'] = True; w.log(f"jam: trains {', '.join(map(str, done))} of {line['a']} cannot reach the depot for their check-up; they skip it and drive on. The depot of {line['a']} has to be connected again.")
+        return
     if d['kind'] in ('broken', 'dead end', 'ring', 'signal') and 'repair' not in j['tried']:
         j['tried'].append('repair'); j['acted'] = tick; save(m); done = [t for q in state['lines'] if q['id'] in d['lines'] and (t := repair(c, q, state))]
         for text in done: w.log('jam:', text)
@@ -289,6 +298,7 @@ def act(c, m, j, d, V, rows, state, tick):
                     if m.get('caps', {}).get(str(i), {}).get('why') in ('station', 'junction'): m['caps'].pop(str(i))
             return
         m['parked'].pop(str(cmd['args']['vehicle']), None)
+    if j.get('depot'): j['rest'] = tick + EFFECT * DAY; return  # known and reported
     j['rest'] = tick + REST * DAY; w.log(f"jam: {j['place']} is still stuck at {tuple(j['tile'])} and I know no more safe steps. Somebody has to look at it.")
 
 
@@ -399,7 +409,7 @@ def step(c, state):
         try:
             for d in found:
                 j = next(j for j in m['jams'] if same(j, d) and not j['cleared'])
-                if tick >= j['rest'] and tick - j['acted'] >= EFFECT * DAY: act(c, m, j, d, V, rows, state, tick); break
+                if (tick >= j['rest'] or seeking(d, V)) and tick - j['acted'] >= EFFECT * DAY: act(c, m, j, d, V, rows, state, tick); break
             else:
                 if m.get('caps') and tick - m.get('trimmed', 0) >= EFFECT * DAY: m['trimmed'] = tick; trim(c, m, V, state, tick)
                 if m['parked'] or m.get('caps'): release(c, m, V, state, tick)

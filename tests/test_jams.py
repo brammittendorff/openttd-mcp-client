@@ -161,6 +161,9 @@ class Jams(unittest.TestCase):
             for i in (2, 3, 4): self.g.trains[i]['tile'] = [60 + self.g.tick // DAY % 20 - i, 10]
         self.days(60, creep); self.assertEqual(self.g.sent, [('start_stop', {'vehicle': 1})])
 
+    def test_train_that_cannot_find_its_depot_skips_the_check_up(self):
+        self.g.train(1, [30, 10], speed=50, lost=True, order=1, load=60); self.days(18); self.assertEqual(self.g.sent, [('skip_to', {'vehicle': 1, 'position': 2})])
+
     def test_foreign_or_unknown_trains_are_only_reported(self):
         for i in (1, 2): self.g.train(i, [30 + i, 10], stops=[8, 9])
         self.g.wait(1, {'by': [2], 'held': True}, {'open': True}).wait(2, {'by': [1], 'held': True}, {'open': True}); self.days(60); self.assertEqual(self.g.sent, [])
