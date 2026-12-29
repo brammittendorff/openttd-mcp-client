@@ -18,9 +18,10 @@ import sys
 import time
 
 import config
+import link
 import tracks
 from bridge_client import BridgeError
-from builder import SIGNAL_BIT, SIGNAL_MASK, Halt, command
+from builder import SIGNAL_BIT, SIGNAL_MASK, Halt, command, step_tiles
 
 DAY = 74                  # ticks
 MAX_TOGETHER = 24         # trains of a pair on one track
@@ -60,6 +61,7 @@ def tiles_of(steps):
     """Every tile a step stands on or spans."""
     out = set()
     for s in steps:
+        if s['name'] == 'station': out |= step_tiles(s); continue
         (x, y), (u, v) = s['args']['tile'], s['args'].get('end') or s['args']['tile']
         out |= {(i, j) for i in range(min(x, u), max(x, u) + 1) for j in range(min(y, v), max(y, v) + 1)}
     return out
@@ -89,6 +91,8 @@ class Tiles:
             if r[0] >> 4 == tracks.ROAD and r[6] >> 6 == 1: return s.get('crossing', False) and r[3] & 31 == self.me  # made by a town or long there
             return bool(self.bits(a['tile']) >> a['track'] & 1)
         if s['name'] == 'signal': return self.signal(a['tile'], a['track']) == SIGNAL_BIT[a['track'], s['facing']]
+        if s['name'] == 'depot': return r[0] >> 4 == tracks.RAIL and r[3] & 31 == self.me and r[6] >> 6 == 3 and r[6] & 3 == a['dir']
+        if s['name'] == 'station': return all(self.row[t][0] >> 4 == tracks.STATION and self.row[t][3] & 31 == self.me for t in step_tiles(s))
         head = lambda q: self.row[tuple(q)][0] >> 4 == tracks.BRIDGE and self.row[tuple(q)][3] & 31 == self.me
         return head(a['tile']) and head(a['end'])
 
@@ -133,7 +137,17 @@ def reserved_tiles(but=None):
     out = set().union(*(tiles_of(S['steps'] + S['gates'] + S['cuts']) for S in State.all() if S['id'] != but and S['state'] != 'dropped'))
     for f in config.DATA.glob('claim_*.json'):
         if time.time() - f.stat().st_mtime < 400: out |= {tuple(t) for t in json.loads(f.read_text())}
+    for f in config.DATA.glob('mainline_*.json'):  # the second lane of a line that has only one yet
+        M = json.loads(f.read_text(encoding='utf-8'))
+        for v in set(M['lanes']) - set(M.get('built', M['lanes'])):
+            out |= {(x + int(tracks.DX[d]) * k, y + int(tracks.DY[d]) * k) for x, y, d, _, n in M['lanes'][v] for k in range(n + 2 if n else 1)}
     return out
+
+
+def too_busy(c, on, host, adding, dest=None):
+    """Why this many more trains on the track of `host` is too much, or None."""
+    n = sum(len(l.trains) for l in on) + adding
+    return f'{n} trains would share the track; more than {MAX_TOGETHER} was not shown to pay.' if n > MAX_TOGETHER else None
 
 
 def in_use(): return {i for S in State.all() if S['state'] not in ('planned', 'dropped') for i in (S['guest'], S['host_id'])}
@@ -191,11 +205,14 @@ def best_plan(grid, company, G, H, blocked):
 def summary(G, H, f):
     own = G.length; new = own - sum(x['own'] - x['new'] for x in f.values())
     return {'own': round(own), 'new': round(new), 'saving': round(own - new), 'gain': gain(own, new), 'trains': len(G.trains) + len(H.trains),
-            'link_tiles': round(sum(sum(x['links']) for x in f.values())), 'directions': list(f)}
+            'link_tiles': round(sum(sum(x['links']) for x in f.values())), 'shared': round(sum(x['ride'] for x in f.values())), 'directions': list(f)}
 
 
 def find(c, top=8):
-    s, grid, L, odd = world(c); used = in_use(); L = [l for l in L if l.id not in used]; net = tracks.Net(grid, s['company']); add(net, *L); score = []
+    s, grid, L, odd = world(c); used = in_use()
+    for l in L:
+        if l.unsure: odd.append(f'line {l.id} {l.name}: {l.unsure} trains at its station may belong to it or to another line')
+    L = [l for l in L if l.id not in used and not l.unsure]; net = tracks.Net(grid, s['company']); add(net, *L); score = []
     for G in L:
         for H in L:
             if G is H or len(G.trains) + len(H.trains) > MAX_TOGETHER: continue
@@ -249,6 +266,8 @@ def plan(c, guest, host):
     s, grid, L, _ = world(c); G, H = pick(L, guest), pick(L, host)
     if G is H: sys.exit('A line cannot join itself.')
     if G.id in in_use() or H.id in in_use(): sys.exit('One of these lines is already part of a merge.')
+    for l in (G, H):
+        if l.unsure: sys.exit(f'{l.name}: {l.unsure} trains at its station may belong to it or to another line, so they cannot be watched. Try again later.')
     n = len(G.trains) + len(H.trains)
     if n > MAX_TOGETHER: sys.exit(f'{n} trains would share the track; more than {MAX_TOGETHER} was not shown to pay.')
     rt = same_rail(c, G, H)
@@ -270,10 +289,14 @@ def plan(c, guest, host):
     return S.save()
 
 
+def assemble_base(name, host, rt):
+    return {'id': name, 'kind': 'merge', 'state': 'planned', 'host_id': host.id, 'host_stations': [host.a, host.b], 'railtype': rt, 'stations': [], 'steps': [], 'gates': [], 'cuts': [],
+            'old': [], 'host': [], 'route': [], 'zones': [], 'built': [], 'spent': 0, 'history': [], 'hubs': []}
+
+
 def assemble(net, G, H, facts, rt):
     """The plan as plain data. steps: all of the links but their first pieces (the gates)."""
-    S = {'id': f'{G.id}_{H.id}', 'guest': G.id, 'host_id': H.id, 'stations': [G.a, G.b], 'host_stations': [H.a, H.b], 'names': [G.name, H.name], 'railtype': rt, 'state': 'planned',
-         'facts': facts, 'summary': summary(G, H, facts), 'steps': [], 'gates': [], 'cuts': [], 'old': [], 'host': [], 'route': [], 'zones': [], 'built': [], 'spent': 0, 'history': []}
+    S = assemble_base(f'{G.id}_{H.id}', H, rt) | {'guest': G.id, 'stations': [G.a, G.b], 'names': [G.name, H.name], 'facts': facts, 'summary': summary(G, H, facts)}
     gap = signal_gap(G, H); track, sig = [], []
     for v, f in facts.items():
         P = net.lines[f'{G.id} {v}']['pieces']; Q = net.lines[f['host']]['pieces']
@@ -281,7 +304,7 @@ def assemble(net, G, H, facts, rt):
             t, g, first, last = net.steps(f'{G.id} {v}{k}', rt, gap); track += t + [last]; sig += g
             host = Q[f['host_off']] if k == ' off' else P[f['switch']]
             S['gates'].append(first | {'on': host['track'], 'way': v, 'kind': k.strip()})
-        old = as_steps(P[f['switch'] + 1:f['back_on']], f'{G.id} {v}'); S['old'] += old
+        old = as_steps(P[f['switch'] + 1:f['back_on'] + 1], f'{G.id} {v}'); S['old'] += old
         S['cuts'].append(old[0] | {'args': old[0]['args'] | {'railtype': rt}, 'way': v})
         S['host'] += as_steps(Q[f['host_on']:f['host_off'] + 1], f['host'])
         S['zones'].append({'way': v, 'tiles': [list(p['tile']) for p in P[max(0, f['switch'] - 12):f['switch'] + 4]]})
@@ -298,11 +321,14 @@ class Worker:
     def __init__(self, c, S, build=False, builder=None):
         self.c, self.S, self.dry = c, S, not build
         if builder is None:
-            from lines import Pipe
-            builder = Pipe(c, config.BUDGET - S['spent'], company=config.COMPANY, server=config.SERVER, live=True, dry_run=self.dry, reserve=config.RESERVE,
+            builder = self.maker()(c, config.BUDGET - S['spent'], company=config.COMPANY, server=config.SERVER, live=True, dry_run=self.dry, reserve=config.RESERVE,
                            log_file=config.DATA / 'merge_log.jsonl', stop_file=config.STOP)
             builder.use({'steps': [s for s in S['steps'] + S['gates'] + S['cuts'] + S['old'] + S['host']] + [{'name': 'track', 'args': {'tile': g['args']['tile'], 'track': g['on']}} for g in S['gates']]})
         self.b, self.base = builder, S['spent']
+
+    def maker(self):
+        from lines import Pipe
+        return Pipe
 
     def _save(self, **kw): self.S.save(spent=self.base + self.b.spent, **kw)
     def _tiles(self, steps): return Tiles(self.c, self.S['company'], tiles_of(steps))
@@ -354,21 +380,24 @@ class Worker:
         if self.dry: return {'status': 'dry_run', 'opens': [g['args']['tile'] for g in self.S['gates']], 'takes_out': [q['args']['tile'] for q in self.S['cuts']]}
         if self.S['state'] == 'on_trunk': return
         self._save(state='switching'); self._note('switch')
+        self._change_over(); self._sound(); self._save(state='on_trunk')
+
+    def _change_over(self):
         for cut in self.S['cuts']:
             gates = [g for g in self.S['gates'] if g['way'] == cut['way']]  # off, then on
             self._lay(gates[:1]); self._clear(self._zone(cut['way'])); self._lay(gates[1:]); self._clear(self._zone(cut['way'])); self._take_out(cut, 0)
-        self._sound(); self._save(state='on_trunk')
 
     def back(self):
         """Old track first, then the way onto the main line closes. The way off it stays, for trains that are still on the main line."""
         self._need('switching', 'on_trunk', 'returning', 'back')
         T = self._tiles(self.S['cuts'] + self.S['gates'])
         if self.dry: return {'status': 'dry_run', 'puts_back': [q['args']['tile'] for q in self.S['cuts'] if not T.has(q)]}
-        self._save(state='returning'); self._note('back')
+        self._save(state='returning'); self._note('back'); self._return(); self._sound(); self._save(state='back')
+
+    def _return(self):
         for cut in self.S['cuts']:
             self._lay([cut]); g = next(g for g in self.S['gates'] if g['way'] == cut['way'] and g['kind'] == 'on')
             self._clear(self._zone(cut['way'])); self._remove_own(g)
-        self._sound(); self._save(state='back')
 
     def _remove_own(self, g):
         if not self._tiles([g]).has(g): return
@@ -382,7 +411,7 @@ class Worker:
         if self.dry: return {'status': 'dry_run', 'removes': len(left)}
         self._save(state='dropping'); self._note('drop'); ends = {tuple(s['args']['tile']) for s in left} & {tuple(q['args']['tile']) for q in S['host'] + S['old']}; skipped = []
         inside = tiles_of([s for s in S['steps'] if tuple(s['args']['tile']) not in ends] + [q for q in S['host']])
-        guests = {v['id'] for v in tracks.trains_of(*S['stations'], self.c.vehicles())}; end = time.monotonic() + 600
+        guests = {v['id'] for v in self.guests(self.c.vehicles())}; end = time.monotonic() + 600
         while any(v['id'] in guests and tuple(v['tile']) in inside for v in self.c.vehicles()):
             if time.monotonic() > end: raise Halt('failed', 'trains of the joining line are still on the main line')
             self.b._sleep(1)
@@ -395,21 +424,27 @@ class Worker:
                 if not have >> s['args']['track'] & 1: continue
                 if rest and tuple(t) not in ends: skipped.append(t); continue
                 self.b._post({'name': 'remove_track', 'args': {'tile': t, 'track': s['args']['track']}}); self.b._wait(lambda: not self._tiles([s]).has(s))
-            elif self._tiles([s]).has(s): self.b._post({'name': 'clear', 'args': {'tile': t}}); self.b._wait(lambda: not self._tiles([s]).has(s))
+            elif self._tiles([s]).has(s):
+                for q in sorted(step_tiles(s)) if s['name'] == 'station' else [t]: self.b._post({'name': 'clear', 'args': {'tile': list(q)}})
+                self.b._wait(lambda: not self._tiles([s]).has(s))
         T = self._tiles(left); still = [s['args']['tile'] for s in left if T.has(s)]
         if still: raise Halt('failed', f'{len(still)} pieces are still there; run drop again', tile=still[0])
         self._save(state='dropped', built=[]); return {'status': 'done', 'removed': len(left), 'left_alone': skipped}
 
     # -- watching
-    def watch(self, days=150, poll=1.0, report=None):
-        """Watch guest and host trains for `days`. Returns facts; 'wrong' lists the reasons to go back."""
+    def guests(self, vehicles, known=None): return tracks.trains_of(*self.S['stations'], vehicles, self.S['hubs'], known)
+
+    def watch(self, days=150, poll=1.0, report=None, read=None):
+        """Watch guest and host trains for `days`. Returns facts; 'wrong' lists the reasons to go back.
+        read() -> (tick, vehicles); the default keeps this connection open."""
+        read = read or (lambda: (self.c.status()['tick'], self.c.vehicles()))
         S = self.S; speed = {e['id']: e['speed'] for e in self.c.engines()}; near = {tuple(t) for t in S['route']}
         for s in self.c.stations():
             if s['id'] in S['stations'] + S['host_stations']: x, y = s['tile']; near |= {(i, j) for i in range(x - 20, x + s['w'] + 20) for j in range(y - 20, y + s['h'] + 20)}
-        W = Watch(near, S['longest'], speed); t0 = self.c.status()['tick']; said = t0
+        W = Watch(near, S['longest'], speed); t0 = said = None; known = {}
         while True:
-            t = self.c.status()['tick']; V = self.c.vehicles()
-            lines = {'guest': tracks.trains_of(*S['stations'], V), 'host': tracks.trains_of(*S['host_stations'], V)}
+            t, V = read(); t0, said = t if t0 is None else t0, t if said is None else said
+            lines = {'guest': self.guests(V, known), 'host': tracks.trains_of(*S['host_stations'], V, S['hubs'], known)}
             W.see(t, lines)
             if t - said >= 30 * DAY: said = t; (report or log)(f'day {(t - t0) // DAY}', W.facts())
             if W.wrong or t - t0 >= days * DAY: break
@@ -461,35 +496,66 @@ def main(a):
     if a[0] == 'status':
         for S in State.all(): print(f"{S['id']:<14} {S['state']:<10} {S['names'][0]}  on  {S['names'][1]}, spent {S['spent']:,}")
         return
-    from bot import connect
-    c, s = connect()
-    if a[0] == 'find':
-        rows = find(c, int(a[1]) if len(a) > 1 else 8)
-        print(f"{'guest':<11} {'host':<11} {'now':>5} {'then':>5} {'saves':>5} {'trains':>6} {'gain':>6} {'links':>10}")
-        for r in rows: print(f"{r['guest']:<11} {r['host']:<11} {r['own']:>5} {r['new']:>5} {r['saving']:>5} {r['trains']:>6} {r['gain']:>6.1%} {r['cost'] or 0:>10,}  {r['names']} ({'+'.join(r['directions'])})")
-        print('now/then: tiles a train of the joining line drives for a round trip. gain: an ESTIMATE of extra trips of the joining line from the shorter way alone,\n'
-              'not of company income. It leaves out waiting on the shared track. In earlier tests two equal runs differed by up to 7%.')
-        return
-    if a[0] == 'plan':
-        S = plan(c, a[1], a[2]); r = S['summary']
-        print(f"planned as {S['id']}: {S['names'][0]}  on  {S['names'][1]}\n round trip {r['own']} -> {r['new']} tiles ({'+'.join(r['directions'])}), {r['trains']} trains together, "
-              f"estimated gain {r['gain']:.1%}, links about {S['cost'] or 0:,}\n next: merge.py reserve {S['id']}")
-        return
-    S = State.load(a[1]); W = Worker(c, S, build)
-    if S['company'] != s['company'] or S['server'] != s.get('server_address'): sys.exit('This merge was planned on another server or in another company.')
-    try:
-        if a[0] == 'watch':
-            F = W.watch(int(a[2]) if len(a) > 2 else 150); print(json.dumps(F, indent=1))
-            if F['wrong'] and S['state'] in ('on_trunk', 'switching'):
-                if not build: sys.exit('Something is wrong. Run: merge.py back ' + S['id'] + ' --build')
-                log('something is wrong, going back'); W.back(); print('back on the old track')
+    with link.Lock(config.DATA / 'link.lock', wait=30):
+        c, s = connect()
+        if a[0] == 'find': return show_find(find(c, int(a[1]) if len(a) > 1 else 8))
+        if a[0] == 'plan': return show_plan(plan(c, a[1], a[2]))
+        S = State.load(a[1]); W = worker(S)(c, S, build)
+        if S['company'] != s['company'] or S['server'] != s.get('server_address'): sys.exit('This merge was planned on another server or in another company.')
+        if a[0] != 'watch':
+            r = getattr(W, a[0])(); print(json.dumps(r, default=plain) if r else S['state'])
+            if not build: print('nothing was changed; add --build to do it')
             return
-        r = getattr(W, a[0])(); print(json.dumps(r, default=plain) if r else S['state'])
-        if not build: print('nothing was changed; add --build to do it')
-    except Halt as h: sys.exit(f"{h.status}: {h.reason}" + (f' at {tuple(h.tile)}' if h.tile else ''))
+        c.engines = lambda e=c.engines(): e; c.stations = lambda e=c.stations(): e
+        c.close()
+    F = W.watch(int(a[2]) if len(a) > 2 else 150, poll=3, read=visit); print(json.dumps(F, indent=1))
+    if F['wrong'] and S['state'] in ('on_trunk', 'switching'):
+        if not build: sys.exit(f"Something is wrong. Run: merge.py back {S['id']} --build")
+        log('something is wrong, going back')
+        with link.Lock(config.DATA / 'link.lock', wait=300): W.b.c = W.c = connect()[0]; W.back()
+        print('back on the old track')
+
+
+def worker(S):
+    if S.get('kind') != 'hook': return Worker
+    import hook
+    return hook.Hook
+
+
+def connect():
+    from bot import connect
+    return connect()
+
+
+def visit():
+    """One look at the trains. The link is given back in between, so other bot commands can work during a long watch."""
+    for wait in range(30):
+        try:
+            with link.Lock(config.DATA / 'link.lock', wait=60):
+                c, s = connect()
+                try: return s['tick'], c.vehicles()
+                finally: c.close()
+        except (link.Busy, BridgeError, SystemExit): time.sleep(10)  # the bot may be busy or restarting
+    raise BridgeError('no contact with the game for a long time')
+
+
+def show_find(rows):
+    print(f"{'guest':<11} {'host':<11} {'now':>5} {'then':>5} {'saves':>5} {'shared':>6} {'trains':>6} {'gain':>6} {'links':>10}")
+    for r in rows:
+        print(f"{r['guest']:<11} {r['host']:<11} {r['own']:>5} {r['new']:>5} {r['saving']:>5} {r['shared']:>6} {r['trains']:>6} {r['gain']:>6.1%} {r['cost'] or 0:>10,}  {r['names']} ({'+'.join(r['directions'])})")
+    print('now/then: tiles a train of the joining line drives for a round trip. gain: an ESTIMATE of extra trips of the joining line from the shorter way\n'
+          'alone, not of company income. It leaves out waiting on the shared track. In earlier tests two equal runs differed by up to 7%.')
+
+
+def show_plan(S):
+    r = S['summary']
+    print(f"planned as {S['id']}: {S['names'][0]}  on  {S['names'][1]}\n round trip {r['own']} -> {r['new']} tiles ({'+'.join(r['directions'])}), {r['shared']} of them shared, "
+          f"{r['trains']} trains together, estimated gain {r['gain']:.1%}, links about {S['cost'] or 0:,}\n next: merge.py reserve {S['id']}")
 
 
 if __name__ == '__main__':
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8')
     try: main(sys.argv[1:])
+    except link.Busy: sys.exit('Another bot command is using the link. Try again when it is finished.')
+    except Halt as h: sys.exit(f'{h.status}: {h.reason}' + (f' at {tuple(h.tile)}' if h.tile else ''))
     except BridgeError as e: sys.exit(f'Link to the bot failed: {e}')

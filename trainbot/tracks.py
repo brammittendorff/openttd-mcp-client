@@ -119,11 +119,12 @@ class Line:
     """A running line: stations a and b, pieces of both directions, and its trains."""
 
     def __init__(self, a, b, names, out, back, trains):
-        self.a, self.b, self.names, self.trains = a, b, names, trains
+        self.a, self.b, self.names, self.trains, self.unsure = a, b, names, trains, 0
         self.ways = {'out': out, 'back': back}
 
     id = property(lambda s: f'{s.a}-{s.b}')
     name = property(lambda s: ' - '.join(s.names))
+    single = property(lambda s: bool({(p['tile'], p.get('track')) for p in s.ways['out']} & {(p['tile'], p.get('track')) for p in s.ways['back']}))  # one track for both ways
     length = property(lambda s: sum(total(p) for p in s.ways.values()))
 
 
@@ -139,16 +140,20 @@ def groups(vehicles):
     return out
 
 
-def trains_of(a, b, vehicles):
-    """Trains of line a-b now. Ids change when a train is renewed, so they are never stored."""
-    G = groups(vehicles); hub = {s for st in G if len(st) > 1 and set(st) != {a, b} for s in st}  # one call at a shared station says too little
-    return [v for st, vs in G.items() if st and set(st) <= {a, b} and (len(st) > 1 or st[0] not in hub) for v in vs]
+def trains_of(a, b, vehicles, hubs=(), memory=None):
+    """Trains of line a-b now. Ids change when a train is renewed, so they are never stored.
+    hubs: stations several lines use; one call there says too little. memory: a dict kept by the caller to learn over several looks."""
+    known = {} if memory is None else memory
+    for v in vehicles:
+        if v['primary'] and v['last_station'] != 65535: known.setdefault(v['shared'], set()).add(v['last_station'])
+    mine = {g for g, st in known.items() if st <= {a, b} and (len(st) == 2 or not st & set(hubs))}
+    return [v for v in vehicles if v['primary'] and v['shared'] in mine]
 
 
 def read_lines(grid, company, stations, vehicles):
     """(railway, lines, reasons why other groups of trains are left out)."""
     R = Railway(grid, company, stations); names = {s['id']: s['name'] for s in stations}
-    lines, odd, routes, G = {}, [], {}, groups(vehicles)
+    lines, odd, routes, unsure, G = {}, [], {}, {}, groups(vehicles)
     def way(s):
         if s not in routes: routes[s] = R.routes(s)
         return routes[s]
@@ -158,13 +163,15 @@ def read_lines(grid, company, stations, vehicles):
         if any(s not in names for s in st): odd.append(f'{what}: station is gone'); continue
         if len(st) == 1:
             pair = sorted({(min(st[0], q), max(st[0], q)) for q in way(st[0]) if st[0] in way(q)})
-            if len(pair) != 1: odd.append(f'{what}: other end not known yet'); continue
+            if len(pair) != 1:
+                odd.append(f'{what}: other end not known yet'); unsure[st[0]] = unsure.get(st[0], 0) + len(vs); continue
             st = pair[0]
         if len(st) != 2: odd.append(f'{what}: more than two stations'); continue
         a, b = st
         if b not in way(a) or a not in way(b): odd.append(f'{what}: no closed two-way route'); continue
         if (a, b) in lines: lines[a, b].trains += vs
         else: lines[a, b] = Line(a, b, (names[a], names[b]), way(a)[b], way(b)[a], list(vs))
+    for l in lines.values(): l.unsure = unsure.get(l.a, 0) + unsure.get(l.b, 0)
     return R, list(lines.values()), odd
 
 
@@ -424,8 +431,9 @@ def guess(guest, host, step=4):
     return min(0., float((A[:-6] + B[6:]).min()))
 
 
-def ride(net, G, H, name, least=40, slack=150, over=1.03, fix=None):
-    """Best way for line G to ride on H between two links. None when it saves less than `least`. `fix`: a split from an earlier call, which is then laid."""
+def ride(net, G, H, name, least=40, slack=150, over=.9, shortest_ride=60, fix=None):
+    """Best way for line G to ride on H between two links. None when it saves less than `least`. `fix`: a split from an earlier call, which is then laid.
+    over < 1 prefers riding on the main line to building new track of the same length."""
     a, b = net.lines[G], net.lines[H]; g, h = a['pos'], b['pos']; n = len(h)
     on, off = _bounds(g, h, _dist(a['xy'], b['xy']) * 1.05 + 5, over)
     on[:a['lo']] = NEVER; off[a['hi']:] = NEVER; on[:, :b['lo']] = NEVER; off[:, b['hi']:] = NEVER
@@ -452,5 +460,5 @@ def ride(net, G, H, name, least=40, slack=150, over=1.03, fix=None):
                 f = {'host': H, 'ride': float(h[j] - h[i]), 'links': links, 'own': float(g[-1]), 'new': new, 'switch': p, 'back_on': q, 'host_on': i, 'host_off': j, 'split': sp}
         if fix: return f
         net.restore(keep)
-        if f and f['own'] - f['new'] >= least and (best is None or f['new'] + .03 * f['ride'] < best['new'] + .03 * best['ride']): best = f
+        if f and f['own'] - f['new'] >= least and f['ride'] >= shortest_ride and (best is None or f['new'] - (1 - over) * f['ride'] < best['new'] - (1 - over) * best['ride']): best = f
     return best

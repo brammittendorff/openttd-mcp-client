@@ -1,6 +1,7 @@
 """A private loopback world for rehearsals: official dedicated server plus the bot's client, each with its own folder.
 
 Needs the built client in build/out and the official game (OTTD_EXE, default the normal install folder). Loopback only.
+OTTD_TEST_SPEED=500 runs five times as fast, but only with a server built with that test patch.
 """
 import os, secrets, shutil, socket, subprocess, sys, time
 from pathlib import Path
@@ -59,23 +60,29 @@ class World:
         for f, text in {'data/bridge_token.txt': secrets.token_hex(24), 'client/secrets.cfg': f'[network]\nclient_secret_key = {secrets.token_hex(32)}\n{VERSION}'}.items():
             if not (self.dir / f).exists(): (self.dir / f).write_text(text)
         shutil.copy(self.save, self.dir / 'world.sav')
-        with open(self.dir / 'server.log', 'w') as f:
-            self.procs['server'] = hidden([str(SERVER), '-D', f'127.0.0.1:{self.port}', '-c', str(self.dir / 'server' / 'openttd.cfg'), '-x', '-g',
-                                                     str(self.dir / 'world.sav'), '-d', 'net=1'], cwd=self.dir / 'server', stdin=subprocess.PIPE, stdout=f, stderr=f)
-        for _ in range(120):
-            with socket.socket() as s:
-                if s.connect_ex(('127.0.0.1', self.port)) == 0: break
-            time.sleep(.5)
-        self._client()  # the first visit only shows its public key, which is then allowed in the company
-        while not (key := self.c.status().get('public_key')) or not self.c.status()['in_game']: time.sleep(.5)
-        self._stop('client')
-        for f in ('game_start', 'on_dedicated', 'on_server_connect'): (self.dir / 'server' / 'scripts' / f'{f}.scr').write_text(f'authorized_key add company:{self.company} {key}\n')
+        self._server(); known = self.dir / 'server' / 'scripts' / 'game_start.scr'
+        if not known.exists():  # the first visit only shows the client's public key; the server reads the list of allowed keys when it starts
+            self._client()
+            while not (key := self.c.status().get('public_key')) or not self.c.status()['in_game']: time.sleep(.5)
+            self.stop(); time.sleep(1)
+            for f in ('on_dedicated', 'on_server_connect', 'game_start'): known.with_name(f'{f}.scr').write_text(f'authorized_key add company:{self.company} {key}\n')
+            self._server()
         self._client(); s = {}
         for _ in range(240):
             s = self.c.status()
             if s.get('in_game') and s['networking'] and s.get('server_address') and s['company'] == self.company - 1 and 'money' in s: return s
             time.sleep(.5)
         self.stop(); raise RuntimeError(f'not in company {self.company}: {s}')
+
+    def _server(self):
+        with open(self.dir / 'server.log', 'w') as f:
+            self.procs['server'] = hidden([str(SERVER), '-D', f'127.0.0.1:{self.port}', '-c', str(self.dir / 'server' / 'openttd.cfg'), '-x', '-g',
+                                                     str(self.dir / 'world.sav'), '-d', 'net=1'], cwd=self.dir / 'server', env={k: v for k, v in os.environ.items() if not k.startswith('OTTD_BRIDGE')}, stdin=subprocess.PIPE, stdout=f, stderr=f)
+        for _ in range(120):
+            with socket.socket() as s:
+                if s.connect_ex(('127.0.0.1', self.port)) == 0: break
+            time.sleep(.5)
+        time.sleep(1)
 
     def stop(self):
         for n in ('client', 'server'): self._stop(n)
