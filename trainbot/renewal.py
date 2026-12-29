@@ -39,6 +39,7 @@ PATIENCE = 5      # days a stopped train may stand in a depot without work
 DAY = 74          # ticks
 RAIL, ELECTRIC = 0, 1
 EDGES = {0: (0, 2), 1: (1, 3), 2: (0, 3), 3: (1, 2), 4: (2, 3), 5: (0, 1)}
+SAID = set()        # reasons that are in the log already
 
 
 # -- memory -----------------------------------------------------------------
@@ -248,7 +249,10 @@ def rails(c, world, lines, wanted, busy, known, years, state):
         net = network(c, grid, a.plan['stations'][0]['tile']); mine = [b for b in lines if set(b.q['stations']) & set(net.stations)]; done |= {b.q['id'] for b in mine}
         if {b.q['id'] for b in mine} & busy: continue
         for t in {t for b in mine for t in good.get(b.q['id'], ())}:
-            if why := hindrance(world, net, mine, t, state): w.log(f"{a.q['a']} - {a.q['b']} stays on its rails: {why}"); continue
+            if why := hindrance(world, net, mine, t, state):
+                text = f"renewal: {a.q['a']} - {a.q['b']} cannot go to rail type {t}: {why}"
+                if text not in SAID: SAID.add(text); w.log(text)
+                continue
             each = piece_price(c, net, t, {tuple(v['tile']) for v in world.trains})
             if each is None: continue
             track = each * net.pieces(t) * 1.05; gain, price, todo, idle, names = 0, track, {}, 0, []
@@ -396,19 +400,29 @@ def _follow(vs, memory):
         if n: del memory['sent'][i]; memory['sent'][str(n['id'])] = r
 
 
-def _crew(c, budget, reserve): return builder.Builder(c, int(budget), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=reserve,
+def _crew(c, budget, reserve): return Purse(c, int(budget), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=reserve,
                                                       log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
+
+
+class Purse(builder.Builder):
+    """Our builder; what it spends is written down with the job at once, so an interruption loses nothing."""
+    paid, job, memory = 0, None, None
+    @property
+    def spent(self): return self.paid
+    @spent.setter
+    def spent(self, value):
+        if self.job is not None: self.job['spent'] += value - self.paid; save(self.memory)
+        self.paid = value
 
 
 def _work(c, job, memory, state, reserve):
     """As much of a job as can be done now. A job never leaves a train waiting for money in a depot."""
-    b = _crew(c, job['price'] * 1.25 + 5_000 - job['spent'], reserve)
+    b = _crew(c, job['price'] * 1.25 + 5_000 - job['spent'], reserve); b.job, b.memory = job, memory
     try: status = {'trains': _trains, 'rail': _rail}[job['kind']](c, b, job, memory, state)
     except Halt as h:
         status = h.status
         if job.get('last') != h.reason: job['last'] = h.reason; w.log('renewal halted:', status, h.reason)
         if status == 'failed' and job['kind'] == 'trains': job['tries'] = job.get('tries', 0) + 1
-    job['spent'] += b.spent
     if status in ('done', 'given up'):
         memory['jobs'].remove(job); w.log('renewal', status + ':', job['text'], '- spent', f"{job['spent']:,}")
     save(memory)
