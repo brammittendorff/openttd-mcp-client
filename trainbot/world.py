@@ -2,6 +2,8 @@
 
 Read-only. Nothing here assumes an era or a climate: every number comes from the game that is running.
 """
+import json
+
 import config
 
 
@@ -14,6 +16,15 @@ def reserve_for(status, engines, running, own_trains):
     price = cheapest(engines)
     interest = status.get('loan', 0) * status['limits']['interest'] / 100
     return int(max(price, (running + interest) / 2, status['money'] * .03))
+
+
+def remember(world):
+    """Note once a month what each factory made. It only makes what is brought to it, so one month says nothing about a year."""
+    f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
+    for i in world.industries:
+        if not i.get('turns'): continue
+        for cargo, made, _ in i['produces']: k = f"{i['id']} {cargo}"; known[k] = [*known.get(k, []), made][-12:]
+    f.write_text(json.dumps(known), encoding='utf-8')
 
 
 def is_town(place): return isinstance(place['id'], str)
@@ -48,6 +59,11 @@ class World:
 
     @property
     def borrowable(self): return 0 if self.steady else max(0, self.most_loan - self.loan)
+
+    @property
+    def scarce(self):
+        """What a pound could earn elsewhere in a year: much while the company has little, little once cash piles up."""
+        return min(.5, max(.15, .5 * self.most_loan / max(self.spendable, 1)))
 
     ahead = 0  # money that will be there soon and may be planned with, but not spent yet
 
@@ -91,9 +107,11 @@ class World:
     def routes(self):
         """(cargo, producing industry, accepting industry or town, amount a month that nobody carries yet)."""
         towns = [p for p in self.places().values() if is_town(p)]
+        f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
         for i in self.industries:
             if i['platform']: continue
             for cargo, made, carried in i['produces']:
+                if i.get('turns'): made = min(made, sum(known.get(f"{i['id']} {cargo}", [])) / 12)  # months before the first delivery count as nothing
                 if made <= carried or self.cargos[cargo]['town']: continue
                 for j in self.industries:
                     if j is not i and cargo in j['accepts'] and not j['platform']: yield cargo, i, j, made - carried

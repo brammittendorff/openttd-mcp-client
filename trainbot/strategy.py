@@ -9,12 +9,12 @@
 
 data/play.json keeps what was decided, so an interrupted build is finished instead of started again. data/STOP halts everything.
 """
-import dataclasses, json, math, time
+import copy, dataclasses, json, math, time
 import numpy as np
 import builder, config, economy, lines, link, options, planner
 import lines_base as w
 from builder import Halt
-from world import World, is_town
+from world import World, is_town, remember
 
 GOOD = .15        # a main line should earn at least this part of its price every year by itself
 STATE = config.DATA / 'play.json'
@@ -76,8 +76,9 @@ def track_price(c, grid, free, railtype):
 class Choice:
     """A priced plan with its best train."""
     def __init__(self, cargo, src, dst, plan, offers):
-        if any(o.double and o.score > 0 for o in offers): offers = [o for o in offers if o.double]  # later lines can hook on to a double main line
         self.cargo, self.src, self.dst, self.plan, self.offers, self.offer = cargo, src, dst, plan, economy.ladder(offers), economy.best(offers)
+        self.row, self.needs = None, ''
+        self.doubles = economy.ladder(o for o in offers if o.double)
     @property
     def rate(self): return self.offer.net / self.offer.capital
 
@@ -99,11 +100,17 @@ def beyond(world, cargo, i, j, amount):
     more, goals = 0, load().get('goals', {}); places = world.places()
     for got, made, share in j.get('turns', ()):
         if got != cargo: continue
-        ends = [p for p in places.values() if made in p['accepts'] and p is not j and 25 <= apart(j, p) <= 250 and (not goals.get(str(made)) or p['id'] in goals[str(made)])]
+        ends = [p for p in places.values() if made in p['accepts'] and p is not j and sensible(world, apart(j, p)) and (not goals.get(str(made)) or p['id'] in goals[str(made)])]
         more += .5 * max((quick(world, made, amount * share / 256, apart(j, p)) for p in ends), default=0)
     if not goals.get(str(cargo)) and not is_town(i):
-        more += .15 * sum(quick(world, g, a, apart(k, j)) for g, k, p, a in world.routes() if p['id'] == j['id'] and (g, k['id']) != (cargo, i['id']) and 25 <= apart(k, j) <= 250)
+        more += .15 * sum(quick(world, g, a, apart(k, j)) for g, k, p, a in world.routes() if p['id'] == j['id'] and (g, k['id']) != (cargo, i['id']) and sensible(world, apart(k, j)))
     known[key] = more; return more
+
+
+def sensible(world, far):
+    """Whether a line of this length is worth calculating: longer than its two stations, and no more than a year for the fastest train. The profit decides the rest."""
+    fast = max((e['speed'] for e in world.engines if not e['wagon']), default=60)
+    return 2 * (full_length(world) + 5) <= far <= 365 * .75 * economy.TILES_A_DAY * fast
 
 
 def rough(world, price, railtype, platforms, served=()):
@@ -111,7 +118,7 @@ def rough(world, price, railtype, platforms, served=()):
     out = []
     for cargo, i, j, amount in [*world.routes(), *world.town_routes(served)]:
         far = apart(i, j)
-        if not 25 <= far <= 250: continue
+        if not sensible(world, far): continue
         if i['other_stations']: amount *= .5  # shared with somebody else's station
         tiles = far * 1.1; cost = lambda double: price * (tiles * (2.6 if double else 1.35) + 90)
         o = economy.best(o for n in platforms for o in economy.offers(world, railtype, cargo, amount, far, tiles, cost, n, both=is_town(i), bonus=beyond(world, cargo, i, j, amount)))
@@ -140,29 +147,98 @@ def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=()):
         if e['failures']: plan['failures'] = e['failures']
         price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced']
     if price[False] == math.inf: return Choice(cargo, i, j, plan, [])
-    if both:  # each station reaches only a part of its town: count the houses
-        amount = plan['supply'] = 2 * amount * min(reach(kind, q, s) for q, s in zip((i, j), plan['stations']))
     s = plan['stats']; tiles = sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in plan['mainline']['lanes']['out']) + 2 * n + 7
-    found = Choice(cargo, i, j, plan, list(economy.offers(world, railtype, cargo, amount, s['distance'], tiles, price.__getitem__, n, both=both, bonus=beyond(world, cargo, i, j, amount))))
-    return found if found.offer else f"needs about {price[False] + guess.train_cost:,.0f}, more than there is"
+    # Each station reaches only a part of its town: count the houses.
+    return value(world, cargo, i, j, amount, guess, (plan, price, tiles, 2 * min(reach(kind, q, s) for q, s in zip((i, j), plan['stations'])) if both else None))
+
+
+def value(world, cargo, i, j, amount, guess, row):
+    """What a planned route is worth today: production, money and engines change, the way does not."""
+    plan, price, tiles, share = row; both = is_town(i); s, n = plan['stats'], plan['stations'][0]['length']
+    if both: amount = plan['supply'] = amount * share
+    found = Choice(cargo, i, j, plan, list(economy.offers(world, plan['railtype'], cargo, amount, s['distance'], tiles, price.__getitem__, n, both=both, bonus=beyond(world, cargo, i, j, amount))))
+    found.row = row; found.needs = '' if found.offer else f"needs about {price[False] + guess.train_cost:,.0f}, more than there is"
+    return found
+
+
+def taken(c, plan):
+    """What was built on the tiles of a plan since it was made, or ''. The price of the game does not tell: it lets us build over our own station and joins the two."""
+    own = {tuple(s['args'][k]) for s in plan['steps'] for k in ('tile', 'end') if k in s['args']}; beside = set()
+    for s in plan['stations']:
+        (x, y), (w_, h) = s['tile'], (s['platforms'], s['length']) if s['axis'] else (s['length'], s['platforms'])
+        for a in range(x - 1, x + w_ + 1):
+            for b in range(y - 1, y + h + 1): (own if x <= a < x + w_ and y <= b < y + h else beside).add((a, b))
+    todo = [list(t) for t in {*own, *beside}]
+    for n in range(0, len(todo), 256):
+        for t, q in zip(todo[n:n + 256], c.call('tiles_at', list=todo[n:n + 256])['tiles'], strict=True):
+            kind = q[0] >> 4
+            if kind == builder.TILE_STATION: return f"there is a station {'on' if tuple(t) in own else 'next to'} its tiles at {t}"
+            if tuple(t) in own and kind in (builder.TILE_RAIL, builder.TILE_BRIDGE): return f'there is a track on its way at {t}'
+    return ''
+
+
+def supply(world, d): return next((a for g, i, j, a in [*world.routes(), *world.town_routes(())] if g == d.cargo and i['id'] == d.src['id'] and j['id'] == d.dst['id']), 0)
+
+
+def other_way(c, world, d):
+    """The same line along another way, around what was built since: two lines chosen together often cross. None when there is none."""
+    PLANS.pop((d.plan['railtype'], d.cargo, d.src['id'], d.dst['id']), None); grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
+    new = priced(c, world, grid, d.plan['railtype'], d.cargo, d.src, d.dst, supply(world, d), d.offer, reserved())
+    if isinstance(new, str): return None
+    new.offer = d.offer; return again(c, world, new, False)
+
+
+def again(c, world, d, retry=True):
+    """The same plan priced on the map as it is now, with a train that can be paid. None when it does not fit any more."""
+    plan, _, tiles, share = d.row; key = plan['railtype'], d.cargo, d.src['id'], d.dst['id']
+    crew = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, dry_run=True, stop_file=config.STOP); crew.use(plan); price = {}
+    if why := 'the land is kept for something else' if footprint(plan) & set(map(tuple, reserved())) else taken(c, plan):
+        w.log(f"{d.src['name']} - {d.dst['name']} is planned again: {why}."); return other_way(c, world, d) if retry else None
+    for double, steps in ((False, single(plan)), (True, plan['steps'])):
+        e = crew.estimate(steps); price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced']
+    if price[d.offer.double] == math.inf: return other_way(c, world, d) if retry else None
+    new = value(world, d.cargo, d.src, d.dst, supply(world, d), d.offer, (plan, price, tiles, share)); PLANS[key] = day_of(world.status), new.row
+    fits = [o for o in new.offers if o.need <= world.spendable and o.net * patience(world) > o.capital]
+    fits = [o for o in fits if o.double == d.offer.double and o.trains <= d.offer.trains]  # not a bigger version: the rest of the money may be meant for another line
+    if not fits: return None
+    new.offer = max(fits, key=lambda o: o.worth); return new
 
 
 def full_length(world): return min(world.limits['train_length'], 7)
 
 
+PLANS = {}  # (rail type, cargo, source, destination) -> (day, the plan with its price, or why there is none): finding a route is nearly all the work of a look
+
+
+def footprint(plan):
+    return ({tuple(planner.step(p[:2], p[2], k)) for lane in plan['mainline']['lanes'].values() for p in lane for k in (range(p[4] + 2) if p[4] else (0,))}
+            | {(s['tile'][0] + x, s['tile'][1] + y) for s in plan['stations'] for a, b in ((s['length'], s['platforms']),) for x in range(b if s['axis'] else a) for y in range(a if s['axis'] else b)})
+
+
+def flush(world):
+    """So much money that nothing good has to wait for something better."""
+    return world.spendable > world.most_loan
+
+
 def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
     """A priced plan for one route, around tiles that turn out to be blocked. Stations take full length trains, or shorter ones where the land leaves no choice."""
-    first = None
+    key, first, today = (railtype, cargo, i['id'], j['id']), None, day_of(world.status)
+    if key in PLANS:
+        day, row = PLANS[key]
+        if isinstance(row, str):
+            if today - day < 180: return row
+        elif today - day < 400 and not footprint(row[0]) & set(map(tuple, closed)): d = value(world, cargo, i, j, amount, guess, row); return d.needs or d
     for n in (full_length(world), 5, 4, 3):
         if n > full_length(world): continue
         blocked = list(closed)
         for _ in range(5):
             d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked)
-            if isinstance(d, str) or d.offer: break
+            if isinstance(d, str) or d.offer or d.needs: break
             blocked += [tuple(f['tile']) for f in d.plan.get('failures', [])]
-        if not isinstance(d, str) and d.offer is None: d = d.plan['failures'][0]['error']
-        if not isinstance(d, str) or d.startswith('needs'): return d
+        if not isinstance(d, str) and d.offer is None and not d.needs: d = d.plan['failures'][0]['error']
+        if not isinstance(d, str): PLANS[key] = today, d.row; return d.needs or d
         first = first or d
+    PLANS[key] = today, first
     return first
 
 
@@ -191,7 +267,10 @@ def survey(c, world, count, say):
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     rows, found, closed = one_goal(world, rows, say), [], reserved()
-    for r, t in sorted(rows, key=lambda q: -q[0][0])[:count]:
+    began, limit = time.time(), 6 if flush(world) else 20
+    for r, t in sorted(rows, key=lambda q: -q[0][0]):
+        took = time.time() - began
+        if len(found) >= count or took > 3 * limit or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found): break  # act first: planned routes are kept, the next look goes on from here
         _, cargo, i, j, amount, guess = r; d = priced(c, world, grid, t, cargo, i, j, amount, guess, closed)
         name = f"  {world.cargos[cargo]['name']}: {i['name']} ({amount:.0f} a month) - {j['name']}"
         if isinstance(d, str): say(f"{name}: {d}"); continue
@@ -201,12 +280,14 @@ def survey(c, world, count, say):
 
 
 def reserved():
-    """Tiles kept free for the second lane of our single-track lines."""
-    out = set()
+    """Tiles kept free for the second lane of our single-track lines and for larger stations."""
+    out = set(map(tuple, options.ask('stations', 'kept_land', default=())))
     for q in load()['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] == 'given up' or not f.exists(): continue
         main = json.loads(f.read_text(encoding='utf-8'))
+        if not q['double'] and (p := config.DATA / f"line_{q['id']}.json").exists():  # the second lane also needs the track in front of both stations
+            out |= {tuple(s['args']['tile']) for s in json.loads(p.read_text(encoding='utf-8'))['steps'] if 'tile' in s['args']}
         for name, lane in main['lanes'].items():
             if name not in main['built']: out |= {planner.step(p[:2], p[2], k) for p in lane for k in (range(p[4] + 2) if p[4] else (0,))}
     return out
@@ -214,22 +295,6 @@ def reserved():
 
 # -- the main line ----------------------------------------------------------
 NEAR = 30         # tiles: a source this close to the main line can be hooked on
-
-
-def along(world, price, railtype, cargo, first, goal, off):
-    """What the other sources would add to a main line: [(profit less a fifth of the price, source, tiles away)]. off(source) = tiles from the line.
-
-    Any cargo the destination takes counts, not only that of the first source.
-    """
-    out = []
-    for g, i, j, amount in world.routes():
-        if j['id'] != goal['id'] or (i['id'], g) == (first['id'], cargo): continue
-        away, far = off(i), apart(i, j)
-        if away > NEAR or far < 20: continue
-        cost = price * (away * 2.9 + 90)
-        o = max((o for o in economy.offers(world, railtype, g, amount, far, far * 1.15, lambda double: cost, full_length(world)) if o.double), key=lambda o: o.worth, default=None)
-        if o and o.worth > 0: out.append((o.worth, i, away))
-    return sorted(out, key=lambda q: -q[0])
 
 
 def joining(world, state, main):
@@ -245,30 +310,6 @@ def joining(world, state, main):
     return sorted(best, key=lambda i: -best[i])
 
 
-def main_line(c, world, say):
-    """The double line to start with: where all sources together bring most profit, hook-up costs included. A Choice or None."""
-    grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid); n = full_length(world); rows, found = [], []
-    box = lambda i, j: lambda q: sum(max(0, min(i['tile'][k], j['tile'][k]) - q['tile'][k], q['tile'][k] - max(i['tile'][k], j['tile'][k])) for k in (0, 1))
-    for t in world.railtypes():
-        price = track_price(c, grid, free, t)
-        for _, cargo, i, j, amount, guess in rough(world, price, t, [n])[:60]:
-            far = apart(i, j); o = economy.best(q for q in economy.offers(world, t, cargo, amount, far, far * 1.1, lambda double: price * (far * 2.9 + 90), n, both=is_town(i),
-                                                                          bonus=beyond(world, cargo, i, j, amount)) if q.double)
-            if o and o.net > GOOD * o.capital: rows.append((o.worth + .6 * sum(q[0] for q in along(world, price, t, cargo, i, j, box(i, j))), price, t, cargo, i, j, amount, o))
-    by_all, by_itself = sorted(rows, key=lambda r: -r[0]), sorted(rows, key=lambda r: r[-1].payback)
-    for _, price, t, cargo, i, j, amount, guess in by_all[:6] + [r for r in by_itself[:4] if r not in by_all[:6]]:
-        d = priced(c, world, grid, t, cargo, i, j, amount, guess)
-        if isinstance(d, str) or not d.offer.double: continue
-        lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']])
-        d.price = price; d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
-        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth - o.bonus); d.total = d.offer.worth + .6 * sum(q[0] for q in d.along); found.append(d)
-        say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}, {d.plan['stats']['distance']} tiles: earns about {d.offer.net:,.0f} a year itself, {len(d.along)} more sources can join"
-            + (': ' + ', '.join(f"{q[1]['name']} ({q[2]} tiles off)" for q in d.along) if d.along else '') + '.')
-    # The first line pays for all that follows, so it must earn its price back nearly as fast as the best one.
-    quickest = min((d.offer.payback for d in found), default=0)
-    return max((d for d in found if d.offer.payback <= 1.35 * quickest), key=lambda d: d.total, default=None)
-
-
 def set_goal(state, cargo, place):
     """Remember where a cargo goes from now on."""
     known = state.setdefault('goals', {}).setdefault(str(cargo), [])
@@ -278,27 +319,45 @@ def set_goal(state, cargo, place):
 SAVE = 120        # days: how long the bot saves at most for a better line
 
 
-def choose(c, world, say=print, most=3, memory=None):
+def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     """The lines that together earn most for the money there is, and why. No line when saving a little for a better one pays more."""
-    if memory is not None and day_of(world.status) - memory.setdefault('since', day_of(world.status)) < 2 * SAVE: world.ahead = max(0, daily(world)) * SAVE
-    say('Lines:'); found = survey(c, world, 12, say)
+    today = day_of(world.status); goal = (memory or {}).get('goal')
+    if goal and today - goal['day'] >= SAVE: del memory['goal']; memory['waited'] = True; goal = None  # long enough: now the best that can be paid
+    if memory is not None and not memory.get('waited'): world.ahead = max(0, daily(world)) * (SAVE - (today - goal['day'] if goal else 0))
+    say('Lines:'); found = survey(c, world, 12 if 'main' in load() else 24, say)  # the first choice matters most
     if not found: return [], 'No line can be built with this money.'
-    if 'main' in load() and options.module('hook', 'hook_options'):
-        # Single tracks from one mine to one factory are no use to others: a further line is a main line itself, or the money waits for one.
-        for d in found: d.offers = [o for o in d.offers if o.double]
+    if 'main' not in load():
+        # The first lines: long double ones that can be filled with trains and take other sources later, judged on what they earn themselves.
+        good = [d for d in found if any(o.double and o.net > GOOD * o.capital for o in d.offers)]
+        for d in good: d.offers = [o for o in d.offers if o.double]
+        for d in found: d.offers = [dataclasses.replace(o, bonus=0) for o in d.offers]
+        found = good or found
+    # Later a single line is fine when that is what pays back fastest: the lane beside it stays free, and it is laid as soon as cargo waits.
     groups = {}
     for d in found: groups.setdefault((d.src['id'], d.cargo), []).append(d)
     rows = [[o for d in g for o in d.offers] for g in groups.values()]; owner = {id(o): d for g in groups.values() for d in g for o in d.offers}
     picks = []
     for _, o in economy.combine(rows, world.spendable, most): d = owner[id(o)]; d.offer = o; picks.append(d)
     picks.sort(key=lambda d: -d.rate); income = daily(world)
-    if world.ahead:  # everything on one scale: years until the price is back, the time to save for it included
+    if goal:  # once chosen it stays the goal at the price it had, or its price would grow along with the money
+        d = next((d for d in found if (d.src['id'], d.dst['id'], d.cargo) == goal['key']), None)
+        fits = [o for o in d.offers if o.need <= world.spendable and o.payback < patience(world)] if d else []
+        if not d: memory.pop('goal')
+        elif fits and (world.spendable >= goal['need'] or max(o.capital for o in fits) >= .97 * goal['price']):
+            if min(o.payback for o in fits) < versus: d.offer = max(fits, key=lambda o: o.worth); return [d], f"The money saved for {d.src['name']} - {d.dst['name']} is there."
+        elif goal['payback'] < versus and income > 0 and world.spendable < goal['need']:
+            memory['short'] = max(1_000, goal['need'] - world.spendable)
+            return [], f"Saving about {(goal['need'] - world.spendable) / income * 365:.0f} more days for {d.src['name']} - {d.dst['name']}: {goal['price']:,.0f}, the goal since {today - goal['day']:.0f} days."
+    if world.ahead and not (memory or {}).get('goal'):  # everything on one scale: years until the price is back, the time to save for it included
         wait = lambda o: (o.need - world.spendable) / income / 365
-        dear = [(o.payback + wait(o), wait(o) * 365, o, d) for d in found for o in d.offers if world.spendable < o.need <= world.spendable + world.ahead]
-        if dear and (not picks or min(dear, key=lambda q: q[0])[0] < .9 * picks[0].offer.payback):
-            pay, days, o, d = min(dear, key=lambda q: q[0]); memory['short'] = max(1_000, o.need - world.spendable)
+        # Never for a line that can be started now with fewer trains: the rest follows, and otherwise its price keeps growing along with the money.
+        ready = {(d.src['id'], d.cargo) for d in found for o in d.offers if o.need <= world.spendable and o.payback < patience(world)}
+        dear = [(o.payback + wait(o), wait(o) * 365, o, d) for d in found for o in d.offers if (d.src['id'], d.cargo) not in ready and o.payback < patience(world) and world.spendable < o.need <= world.spendable + world.ahead]
+        if dear and min(dear, key=lambda q: q[0])[0] < min(.9 * picks[0].offer.payback if picks else math.inf, versus):
+            pay, days, o, d = min(dear, key=lambda q: q[0]); memory['goal'] = {'key': (d.src['id'], d.dst['id'], d.cargo), 'price': o.capital, 'need': o.need, 'payback': o.payback, 'day': today}; memory['short'] = max(1_000, o.need - world.spendable)
             return [], (f"Saving about {days:.0f} days for {d.src['name']} - {d.dst['name']}: {o.capital:,.0f}, earns about {o.net:,.0f} a year and is back in {pay:.1f} years"
                         + (f"; {picks[0].src['name']} - {picks[0].dst['name']} for {picks[0].offer.capital:,.0f} would take {picks[0].offer.payback:.1f}." if picks else '.'))
+    if picks and picks[0].offer.payback > versus: return [], 'No line pays back faster than what can be done on the lines there are.'
     if not picks: return [], 'No line would earn enough to be worth its price.'
     return picks, 'Best return for the money there is now' + (f': {len(picks)} lines together earn more than one.' if len(picks) > 1 else '.')
 
@@ -352,8 +411,8 @@ def open_line(world, choice, state):
 def orders(line, plan):
     """Wait for a full load at the first station (not in a town, where people wait at both ends), pass the depot for service, unload at the other end."""
     a, z = line['stations']; full = {} if isinstance(line['src'], str) else {'full_load': True}
-    return [{'name': 'order_station', 'args': {'station': a} | full}, {'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}},
-            {'name': 'order_station', 'args': {'station': z}}]
+    service = [] if cut_off(plan) else [{'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}}]
+    return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z}}]
 
 
 def keep_single(line, reason, state):
@@ -416,7 +475,7 @@ def watch(c, state, last):
     """Report once a game month, and notice industries that closed or make nothing any more."""
     s = c.status(); now = (s['year'], s['month'])
     if now == last: return now
-    world = World(c); y, old = world.year(), world.year(1); goods = {q['id']: q['cargo'] for q in world.stations}
+    world = World(c); remember(world); y, old = world.year(), world.year(1); goods = {q['id']: q['cargo'] for q in world.stations}
     here = world.places(); takes = {s['id']: {g[0]: g[3] for g in s['cargo']} for s in world.stations}
     for q in state['lines']:
         if q['state'] != 'running': continue
@@ -444,7 +503,11 @@ def watch(c, state, last):
 
 
 # -- growing ----------------------------------------------------------------
-PAYBACK = 4       # years: what takes longer to earn its price back is not worth building
+def patience(world):
+    """Years in which something must earn its price back: few while money is short, more when cash lies idle."""
+    return 4 if world.spendable < 3 * world.most_loan else 8
+
+
 def day_of(s): return s['year'] * 365 + s['month'] * 30 + s['day']
 def trains_of(world, line):
     if any('stops' not in v for v in world.trains): raise Halt('refused', 'the bot client is too old to tell which train runs where: build it again')
@@ -454,18 +517,42 @@ def trains_of(world, line):
 def track_cost(q): return q.setdefault('track_cost', max(5_000, q['capital'] - q['trains'] * q['train_cost']))
 
 
-def stuck(world, line):
-    """Why a line must not get more trains now, or ''. Trains that stand in a station are loading and do not count."""
+def stuck(world, line, end=None):
+    """Why a line must not get more trains now, or ''. Trains that stand in a station are loading and do not count. end: only look at trains waiting near this station."""
     inside = lambda t: any(s['tile'][0] <= t[0] < s['tile'][0] + s.get('w', 1) and s['tile'][1] <= t[1] < s['tile'][1] + s.get('h', 1) for s in world.stations)
     mine = trains_of(world, line); still = [v for v in mine if not v['stopped'] and v.get('speed') == 0 and not inside(v['tile'])]
+    # A breakdown is over in a few days: only what stays on the same tile longer counts.
+    now = day_of(world.status); old = line.get('still', {}); line['still'] = new = {str(v['id']): old[str(v['id'])] if old.get(str(v['id']), [0])[0] == list(v['tile']) else [list(v['tile']), now] for v in still}
+    still = [v for v in still if now - new[str(v['id'])][1] >= 10]
+    if end is not None:
+        ends = {s['id']: s['tile'] for s in world.stations if s['id'] in line.get('stations', [])}
+        away = lambda v, i: sum(abs(v['tile'][k] - ends[i][k]) for k in (0, 1))
+        still = [v for v in still if end in ends and away(v, end) <= 45 and away(v, end) == min(away(v, i) for i in ends)]
+        return f'{len(still)} of {len(mine)} trains wait before the entry' if len(still) >= 2 and len(still) * 4 >= len(mine) else ''
     if len(still) >= 2 and len(still) * 4 >= len(mine): return f'{len(still)} of {len(mine)} trains stand still on the line'
     old = line.get('per_train', [])
     if len(old) >= 2 and old[-1][1] > old[-2][1] and old[-1][2] < .7 * old[-2][2]: return 'its trains earn much less each since there are more of them'
     return ''
 
 
+def pace(world, state, line):
+    """(speed, slow ones): what a new train on the track of this line must at least do, and the trains there that hold up the others.
+
+    Trains cannot pass each other, so one slow engine sets the speed for all lines that share the track.
+    """
+    speed = {e['id']: e['speed'] for e in world.engines}; ends = set(line.get('stations', []))
+    mates = {v['id']: v for q in state['lines'] if q['state'] == 'running' and ends & set(q.get('stations', [])) for v in trains_of(world, q)}
+    known = {i: speed.get(v['engine'], 0) for i, v in mates.items()}; top = max(known.values(), default=0); good = [s for s in known.values() if s >= .8 * top]
+    return min(good, default=0), [i for i, s in known.items() if 0 < s < .8 * top]
+
+
+def fast_only(world, least):
+    """The same world, in which only engines of at least this speed can be bought."""
+    out = copy.copy(world); out.locomotives = lambda railtype: [e for e in world.locomotives(railtype) if e['speed'] >= least]; return out
+
+
 def train_options(world, state, closed=()):
-    """More trains where cargo piles up although trains run. The price of a single line includes the second lane, which it needs first."""
+    """More trains where cargo piles up or is lost although trains run. The price of a single line includes the second lane, which it needs first."""
     out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places()
     for q in state['lines']:
         if q['state'] != 'running' or q.get('trouble') or q.get('no_double') or q['src'] not in here or q['id'] in closed: continue
@@ -473,23 +560,30 @@ def train_options(world, state, closed=()):
         if not mine or not wagon: continue
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], plan['stations'][0]['length']
         cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
-        if day_of(world.status) - q.get('added', 0) < trip: continue  # let the last ones make their first round
+        today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
+        # A few at most in one round trip, and spread over it: trains that are added together stay together and queue at both ends.
+        if today - q.get('added', 0) < trip / (len(mine) + 1) or len(q['adds']) >= max(3, len(mine) // 3): continue
         both = isinstance(q['src'], str)
         waiting = min(next((g[1] for g in goods.get(s, []) if g[0] == q['cargo']), 0) for s in (q['stations'] if both else q['stations'][:1]))
         made = plan.get('supply') or next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
-        room = min(int(min(12, trip / 5, q.get('room', 12))) - len(mine), world.slots, 3)  # two platforms at each end
-        if waiting < 1.5 * cap or room < 1: continue
+        pairs = min(p.get('platforms', 2) for p in plan['stations'][:2]) / 2  # a larger station handles more trains
+        room = min(int(min(12 * pairs, trip / 5 * pairs, q.get('room', 99))) - len(mine), world.slots, 3)
+        # A mine that seldom sees a train gives little of its output, and then little waits too: what counts is how much is lost.
+        rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
+        if room < 1 or waiting < 1.5 * cap and lost < 2 * cap: continue
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
         q.pop('stuck', None); carried = sum(v.get('room') or cap for v in mine) * 365 / trip
-        spare = max(0, made * 12 * .75 - carried) + waiting; track = 0 if q['double'] else track_cost(q)
+        spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
-        good = [o for o in economy.offers(world, plan['railtype'], q['cargo'], spare / 12, far, far * 1.15, lambda double: track, n, room, both=both)
-                if o.double and o.net * PAYBACK > o.capital and o.need <= world.spendable]
+        least, slow = pace(world, state, q)
+        if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help; nothing is sold without asking you.")
+        good = [o for o in economy.offers(fast_only(world, least), plan['railtype'], q['cargo'], spare / 12, far, far * 1.15, lambda double: track, n, 1 if q['double'] else room, both=both)
+                if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable]
         if not good: continue
         o = max(good, key=lambda o: o.worth)
-        out.append(options.Option('trains', f"{waiting} waiting at {q['a']}: {o.trains} more {o.engine['name']} with {o.wagons} {o.wagon['name']}" + ('' if q['double'] else ' and the second lane'),
+        out.append(options.Option('trains', f"{waiting} waiting at {q['a']}" + (f', {lost:,.0f} a year lost' if lost else '') + f": {o.trains} more {o.engine['name']} with {o.wagons} {o.wagon['name']}" + ('' if q['double'] else ' and the second lane'),
                                   o.capital, o.net, o.first, data={'line': q['id'], 'offer': o}))
     return out
 
@@ -512,7 +606,7 @@ def add_trains(c, option, state):
     b = crew(c, o.trains * o.train_cost * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = line['train']
     line['adding'] = True; save(state)
     t = b.trains(plan, o.trains, template=template(world, line, cap), stops=orders(line, plan))
-    line['added'] = day_of(world.status); line['trains'] = len(trains_of(World(c), line))
+    line['added'] = day_of(world.status); line.setdefault('adds', []).append(line['added']); line['trains'] = len(trains_of(World(c), line))
     if t['status'] == 'done': line['adding'] = False
     save(state); w.log('extra trains', t['status'], t['trains'], t.get('reason', ''))
     if t['status'] != 'done': raise Halt(t['status'], t.get('reason'))
@@ -529,33 +623,130 @@ def give_up(c, line, reason):
         except Exception as e: w.log('its branch stays where it is:', e)
 
 
-def spread_out(world, state, memory):
+def rest_until(c, memory):
+    """Look again when there is clearly more money than now, or after two months."""
+    world = World(c); memory.update(looked=day_of(world.status), money=(world.money - world.loan) + memory.pop('short', max(5_000, .15 * world.spendable))); return world
+
+
+def spread_out(c, world, state, memory):
     """When trains keep queuing for a shared destination and it cannot be enlarged any more, the next sources go to a second one."""
-    goals = {i for ids in state.get('goals', {}).values() for i in ids if str(i) not in state.get('full', {})}; now = day_of(world.status); seen = memory.setdefault('queues', {})
+    now = day_of(world.status); full = state.setdefault('full', {})
+    for goal, since in list(state.setdefault('full_since', {}).items()):  # it may have been enlarged, or the queue is gone: look again
+        if now - since > 365: full.pop(goal, None); state['full_since'].pop(goal)
+    for goal in full: state['full_since'].setdefault(goal, now)
+    goals = {i for ids in state.get('goals', {}).values() for i in ids if str(i) not in full}; seen = memory.setdefault('queues', {})
+    said = {r['station']: r['reason'] for r in options.ask('stations', 'status', c, state, 0, world, default=()) if r['advice'] == 'second destination'}
     for goal in goals:
         lines_ = [q for q in state['lines'] if q['state'] == 'running' and q['dst'] == goal]
-        why = next((x for q in lines_ if (x := stuck(world, q))), '')
+        why = next((said[q['stations'][-1]] for q in lines_ if q.get('stations') and q['stations'][-1] in said), '') or next((x for q in lines_ if q.get('stations') and (x := stuck(world, q, q['stations'][-1]))), '')
         if not why: seen.pop(goal, None); continue
         if now - seen.setdefault(goal, now) < 60: continue  # one bad moment is no reason
-        state.setdefault('full', {})[str(goal)] = why; save(state)
+        full[str(goal)] = why; state['full_since'][str(goal)] = now; save(state)
         w.log(f"{lines_[0]['b']} is full ({why}), so new sources go to a second destination."); return True
     return False
 
 
 def looked_after(memory):
     """Something was built, so look again at once; only what was refused stays known."""
-    for k in ('looked', 'money', 'since', 'short'): memory.pop(k, None)
+    for k in ('looked', 'money', 'short'): memory.pop(k, None)
+
+
+def astray(c, world, state, memory):
+    """Trains that cannot find the depot in their orders never go on to the next station: that order goes, and the game services them at any depot on their way.
+
+    Seen after a loading station got a separate way out that cut off the depot: its whole line drove around full for more than a year.
+    stations.py mends such stations. Where that fails the depot goes out of the orders at once, and anywhere else when a train is lost for five days.
+    """
+    seen, now, did = memory.setdefault('lost', {}), day_of(world.status), False
+    for q in state['lines']:
+        if q['state'] != 'running': continue
+        mine = trains_of(world, q); lost = [v for v in mine if v.get('lost') and not v['stopped']]; f = config.DATA / f"line_{q['id']}.json"
+        if any(v.get('orders') == 3 for v in mine) and f.exists() and cut_off(json.loads(f.read_text(encoding='utf-8'))) and no_service(c, [v['id'] for v in mine]):
+            did = True; w.log(f"{q['a']} - {q['b']}: the new way out does not pass the depot, so that stop is taken out of the orders.")
+        for v in mine:
+            if v not in lost: seen.pop(v['id'], None)
+        for v in lost:
+            if now - seen.setdefault(v['id'], now) < 5 or not v.get('to_depot'): continue
+            if no_service(c, [v['id']]):  # trains that share orders with it are helped at the same time
+                did = True; w.log(f"{q['a']} - {q['b']}: {len(lost)} of {len(mine)} trains could not find their depot. That stop is taken out of their orders, so they go on.")
+        old = [v for v in lost if now - seen[v['id']] > 30]
+        if len(old) * 2 >= len(mine) > 0 and not q.get('astray'): q['astray'] = True; save(state); w.log(f"WARNING {q['a']} - {q['b']}: {len(old)} of {len(mine)} trains are lost for a month and deliver nothing. Look at the track of this line.")
+        elif q.get('astray') and not lost: q.pop('astray'); save(state); w.log(f"{q['a']} - {q['b']}: its trains find their way again.")
+    return did
+
+
+def cut_off(plan):
+    """Whether the loading station still has the first kind of separate way out, from which no train can turn into the depot."""
+    return plan['stations'][0].get('kind') == 'through' and plan['stations'][0].get('ring') != 2
+
+
+def no_service(c, ids):
+    """Take the depot out of the orders of these trains: the second of three in every line of the bot. True when something changed."""
+    did = False
+    for i in ids:
+        v = next((v for v in c.vehicles() if v['id'] == i), None)
+        if not v or v.get('orders') != 3 or len(v.get('stops', [])) != 2: continue
+        crew(c, 0, 0)._post({'name': 'order_delete_depot', 'args': {'vehicle': i, 'position': 1}}); did = True
+    return did
+
+
+def rooms(c, world, state, memory):
+    """The most trains for every line that shares a main line, worked out again when trains were added or a station has grown."""
+    now = len(world.trains), sorted((s['id'], s.get('w'), s.get('h')) for s in world.stations)
+    if memory.get('sizes') == now or not any(q.get('hook') and q['state'] == 'running' for q in state['lines']): return
+    import hook, merge, tracks
+    grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); speed = {e['id']: e['speed'] for e in world.engines}
+    known = tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1]
+    for host in state['lines']:
+        f = config.DATA / f"mainline_{host['id']}.json"
+        if host['state'] != 'running' or host.get('hook') or not host.get('stations') or not f.exists(): continue
+        guests = [q for q in state['lines'] if q.get('hook') and q['state'] == 'running' and q['stations'][-1] in host['stations']]
+        if not guests: continue
+        M = hook.main_line(c, world, json.loads(f.read_text(encoding='utf-8')), grid); busy = merge.load_of(world.engines, M, known, grid, world.stations)
+        for q in [host, *guests]:
+            mine = trains_of(world, q)
+            if not mine: continue
+            S = hook.State.load(q['hook'])['summary'] if q.get('hook') else {'round_trip': 2 * json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8'))['stats']['distance']}
+            more = busy.room(S, min(speed.get(v['engine']) or 100 for v in mine), merge.train_length(tracks.Line(0, 0, ('', ''), [], [], mine)), q['stations'][-1])
+            q['room'] = max(1, min(len(mine) + more, S.get('room', 99)))
+            if more: q.pop('limit', None)
+            else: q['limit'] = busy.full
+    memory['sizes'] = now; save(state)
+
+
+def key_of(o):
+    """What an option is about, whatever its numbers say today."""
+    if 'option' in o.data: return o.kind, o.data['option'].src['id']
+    return o.kind, o.data.get('job', {}).get('station', o.data.get('line'))
+
+
+def turned_down(world, memory, o): return day_of(world.status) - memory.get('failed', {}).get(key_of(o), -999) < 60
+
+
+def attempt(c, o, state, memory):
+    """Carry out an option. When it does not work it rests for two months and something else gets the money."""
+    w.log(f'{o.text}: about {o.price:,.0f}, earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.')
+    try: options.do(c, o, state) if o.maker else add_trains(c, o, state); return True
+    except Halt as h:
+        if h.status in ('stopped', 'refused'): raise
+        w.log(f'That did not work: {h.status}, {h.reason}'); memory.setdefault('failed', {})[key_of(o)] = day_of(c.status())
+        memory['hooks'] = {k: q for k, q in memory.get('hooks', {}).items() if q[1] is not o}; return False
 
 
 def grow(c, state, memory):
     """Put spare cash to work: finish what is open, then extra trains where cargo waits, then the next line; repay only when nothing is worth building."""
     s = c.status()
     if s.get('paused'): return
+    options.ask('stations', 'look', c, state)
+    for sid in options.ask('stations', 'unfinished', default=()):  # a stage that was interrupted, or a way out of the first kind, which cuts off the depot
+        if day_of(s) - memory.setdefault('mended', {}).get(sid, -99) >= 30: memory['mended'][sid] = day_of(s); options.ask('stations', 'finish', c, sid)
+    if any(q['state'] == 'running' for q in state['lines']): options.ask(None, astray, c, World(c), state, memory)
     for q in state['lines']:
         if q['state'] == 'building' and day_of(s) >= q.get('again', 0):
             try: finish(c, q, state); return
             except Halt as h:  # try again later and use the money elsewhere in the meantime
                 if h.status in ('stopped', 'refused'): raise
+                if h.status == 'budget': q['again'] = day_of(s) + 10; save(state); continue  # only the money is not there yet
                 n = q['tries'] = q.get('tries', 0) + 1; q['again'] = day_of(s) + 20 * n; w.log(f"{q['a']} - {q['b']} is not finished: {h.reason}. Try {n} of 4.")
                 if n >= 4: give_up(c, q, h.reason)
                 save(state)
@@ -574,17 +765,32 @@ def grow(c, state, memory):
             if q['double'] and 'main' not in state: state['main'] = q['id']; w.log(f"Main line: {q['a']} - {q['b']}. Everything that can be hooked on goes there.")
             if not isinstance(q['src'], str) and str(q['cargo']) not in state.get('goals', {}): set_goal(state, q['cargo'], q['dst'])
         save(state)
-    jams = options.module('jams', 'step'); closed = {i for j in (jams.step(c, state) if jams else None) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])}
-    pick, later, wait = options.rank(train_options(world, state, closed) + options.offered(c, world, state, memory), world.spendable, daily(world))
+    closed = {i for j in options.ask('jams', 'step', c, state) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])}
+    options.ask(None, rooms, c, world, state, memory)
+    rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in train_options(world, state, closed) if not turned_down(world, memory, o)]
+    if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
+        done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]
+        if done: looked_after(memory); return
+        world = World(c)
+    found = more + [o for o in options.offered(c, world, state, memory, patience(world)) if not turned_down(world, memory, o)]
+    pick, later, wait = options.rank(found, world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
-    if pick and pick.payback < PAYBACK and not later:
-        w.log(f'{pick.text}: about {pick.price:,.0f}, earns about {pick.gain:,.0f} a year and pays back in {pick.payback:.1f} years.')
-        options.do(c, pick, state) if pick.maker else add_trains(c, pick, state)
+    if pick and pick.payback < patience(world) and not later:
+        quiet = []; limit = pick.payback / (options.SEPARATE if pick.kind == 'hook' else 1)
+        # Something that takes long to pay back is compared with a new line first.
+        if limit > 1 and not rich and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory, limit):
+            w.log(quiet[-2] if quiet[-1].startswith('Nothing') else quiet[-1])
+            if 'short' in memory: rest_until(c, memory)
+            else: looked_after(memory)
+            return
+        while pick and pick.payback < patience(world) and not attempt(c, pick, state, memory):  # it did not work: the next best at once
+            found = [o for o in found if o is not pick]; world = World(c); pick = options.rank(found, world.spendable, 0)[0]
         looked_after(memory); return
-    if spread_out(world, state, memory): return
+    options.ask('stations', 'reserve', c, state)
+    if spread_out(c, world, state, memory): return
     quiet = []
-    if not later and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory): w.log(quiet[-1]); looked_after(memory); return
-    world = World(c); memory.update(looked=day_of(world.status), money=(world.money - world.loan) + memory.pop('short', max(5_000, .15 * world.spendable)))
+    if not later and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, most, memory): w.log(quiet[-1]); looked_after(memory); return
+    world = rest_until(c, memory)
     if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
     # With this much cash any line could be built, so nothing is worth it: the bank gets its money back.
     if world.loan and world.steady and world.spendable > .5 * world.most_loan: bank(crew(c, 0, world.reserve), world.reserve - world.money)
@@ -611,50 +817,44 @@ def start(c, act):
     if world.borrowable: say(f"This company has no steady income yet, so it {'takes' if act else 'would take'} the maximum loan first: {world.most_loan:,} in all.")
     if act and world.borrowable: bank(crew(c, 0, 0), world.borrowable)
     world = World(c)
-    say('Main lines, with what could join them:'); d = main_line(c, world, say)
-    if d is None: say('No double main line can be paid; the best separate lines instead.'); return expand(c, act, state, say)
-    o = d.offer; say(f"Main line: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year. It is where most can join.")
-    if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
-    line = open_line(world, d, state); state['main'] = line['id']; state['track_price'] = round(d.price)
-    if not is_town(d.src): set_goal(state, d.cargo, line['dst'])
-    save(state)
-    try: build(c, line, state)
-    except Halt as h:
-        if line['state'] != 'given up': raise
-        w.log('halted:', h.status, h.reason); state.pop('main'); state.pop('goals', None); save(state); return expand(c, act, state, say)
-    return True
+    # The whole loan goes to the lines that together earn most in the first years. The best double line among them becomes the main line.
+    return expand(c, act, state, say)
 
 
-def expand(c, act, state, say, most=3, memory=None):
-    """Choose and build up to `most` lines for the money there is. True when something was built."""
+def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
+    """Choose and build up to `most` lines for the money there is. True when something was built.
+
+    versus: years in which something else pays back; a line must do better. True as well when it is worth saving for one that does.
+    """
     built, tries = 0, 0
+    if act and 'track_price' not in load():
+        grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
-        world = World(c); picks, why = choose(c, world, say, most - built, memory)
-        picks = [d for d in picks if d.offer.net * PAYBACK > d.offer.capital]
+        world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
+        picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:
             if not built: say('Nothing is built.')
+            if versus < math.inf and why.startswith('Saving'): return True
             break
         for d in picks:
             o = d.offer; (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
         if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
-        for n, d in enumerate(picks):
-            if n:  # the line before it changed the map, so plan this one again
-                world = World(c); grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
-                amount = next((a for g, i, j, a in world.routes() if g == d.cargo and i['id'] == d.src['id'] and j['id'] == d.dst['id']), 0)
-                again = detail(c, world, grid, d.plan['railtype'], d.cargo, d.src, d.dst, amount, d.offer, reserved())
-                fits = [o for o in again.offers if o.need <= world.spendable] if not isinstance(again, str) else []
-                if not fits: break  # look at everything afresh
-                again.offer = max(fits, key=lambda o: o.worth); d = again
+        for d in picks:
+            world = World(c)
+            if not (d := again(c, world, d)): continue  # the plan may be older than what we built since; the next one may still fit
             line = open_line(world, d, state)
             if d.offer.double and 'main' in state: state.setdefault('mains', []).append(line['id'])  # others can join this one too
+            elif d.offer.double:
+                state['main'] = line['id']; w.log(f"Main line: {d.src['name']} - {d.dst['name']}. Others will be hooked on to it.")
             if not is_town(d.src) and not set(state.get('goals', {}).get(str(d.cargo), [])) - {i for i in state.get('goals', {}).get(str(d.cargo), []) if str(i) in state.get('full', {})}: set_goal(state, d.cargo, line['dst'])
             save(state)
-            try: build(c, line, state); built += 1
+            try:
+                build(c, line, state); built += 1
+                if memory is not None: memory.pop('waited', None); memory.pop('goal', None) if (memory.get('goal') or {}).get('key') == (d.src['id'], d.dst['id'], d.cargo) else None
             except Halt as h:
                 w.log('halted:', h.status, h.reason)
                 if line['state'] != 'given up': raise  # part of it stands: the next start finishes it
-                break
         tries += 1
     return built > 0
 
@@ -673,7 +873,8 @@ def play(connect, act, once=False, pause=2):
     while not config.STOP.exists():
         def look(c):
             nonlocal last
-            last = watch(c, load(), last); grow(c, load(), memory)
+            began = time.time(); last = watch(c, load(), last); grow(c, load(), memory); took = time.time() - began
+            if took > 5: w.log(f'This round took {took:.0f} seconds.')
         try: held(look); rest = pause
         except link.Busy: pass  # another command is at work
         except Halt as h: w.log('halted:', h.status, h.reason); rest = min(300, rest * 2)  # do not hammer on a lasting problem

@@ -145,25 +145,38 @@ def reserved_tiles(but=None):
     return out
 
 
-# How much of the possible may be used before trains wait for each other. ASSUMED from headway and platform times, not measured yet.
-USE = .6
-STOP = 6                  # days a train stands at a platform to unload
+# Measured with tests/capacity.py (two maps, one double line, two platforms at the shared end, 112 km/h): at most 62 and 65 arrivals a year
+# with 3-tile trains, 30 and 38 with 7-tile trains. The formula follows the lower ones. Up to USE of that, trains hardly wait. The limit of the lane itself was not reached in those tests, so that one is an assumption.
+USE = .75
+STOP = 6                  # days a train stands at a platform
+
+
+def arrivals(platforms, length, tiles_a_day):
+    """Trains a day an end station takes at most."""
+    return platforms / (2.6 + 10.5 * length / tiles_a_day)
 
 
 class Load:
-    """What already runs over a main line: trains a day on a lane and at each end station."""
+    """What already runs over a main line: trains a day on a lane and at each end station {station: (trains a day, platforms)}."""
 
-    def __init__(self, lane, end): self.lane, self.end, self.full = lane, end, ''
+    def __init__(self, lane, ends): self.lane, self.ends, self.full = lane, ends, ''
 
-    def room(self, summary, speed, length, shared=True):
-        """Trains of one more line that still fit. summary: of its plan; shared: does it use an end station of the main line?"""
-        v = economy.TILES_A_DAY * (speed or 100) * .85; trip = summary['round_trip'] / v + 2 * STOP
-        lane = USE * v / (3 * length + 2); end = USE * 2 / (STOP + 2 * (length + 8) / v)  # signals a train apart; two platforms, way in and out of them
-        self.full = f'the main line is full: {self.lane:.3f} of {lane:.3f} trains a day on the track, {self.end:.3f} of {end:.3f} at its busier end station'
-        return max(0, int(min([lane - self.lane] + [end - self.end] * shared) * trip))
+    def room(self, summary, speed, length, end=None):
+        """Trains of one more line that still fit. summary: of its plan; end: the station of the main line it unloads at, or None."""
+        v = economy.TILES_A_DAY * (speed or 100) * .85; trip = summary['round_trip'] / v + 2 * STOP; lane = USE * v / (3 * length + 2); free = lane - self.lane
+        self.full = f'the track is full: {self.lane:.3f} of {lane:.3f} trains a day'
+        if end is not None:
+            used, n = self.ends[end]; most = USE * arrivals(n, length, v)
+            if most - used < free: free = most - used; self.full = f'the end station is full: {used:.3f} of {most:.3f} trains a day at {n} platforms; more platforms would help'
+        return max(0, int(free * trip))
 
 
-def load_of(engines, M, L):
+def platforms(grid, s):
+    """(number, length) of the platforms of a station, as they lie on the map."""
+    x, y = s['tile']; return (s['w'], s['h']) if grid['m5'][y, x] & 1 else (s['h'], s['w'])
+
+
+def load_of(engines, M, L, grid, stations):
     """Load of main line M by all lines L that use its track or its stations."""
     speed = {e['id']: e['speed'] for e in engines}; own = {p['tile'] for w in M.ways.values() for p in w}; lane, ends = 0, {M.a: 0, M.b: 0}
     for l in L:
@@ -171,7 +184,7 @@ def load_of(engines, M, L):
         flow = len(l.trains) / (l.length / (economy.TILES_A_DAY * .85 * min(speed.get(v['engine']) or 100 for v in l.trains)) + 2 * STOP)
         if l.id == M.id or sum(p['tile'] in own for w in l.ways.values() for p in w) > 10: lane += flow
         for s in ends: ends[s] += flow * (s in (l.a, l.b))
-    return Load(lane, max(ends.values()))
+    return Load(lane, {e: (f, platforms(grid, next(s for s in stations if s['id'] == e))[0]) for e, f in ends.items()})
 
 
 def in_use(): return {i for S in State.all() if S['state'] not in ('planned', 'dropped') for i in (S['guest'], S['host_id'])}

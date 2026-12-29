@@ -9,7 +9,7 @@ import argparse, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent; NONE = {'creationflags': 0x08000000} if os.name == 'nt' else {}
-p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); p.add_argument('dir', type=Path); p.add_argument('--first'); p.add_argument('--to'); p.add_argument('--keep', action='store_true')
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); p.add_argument('dir', type=Path); p.add_argument('--first'); p.add_argument('--to'); p.add_argument('--table', action='store_true', help='only show every coal mine to the shared end station'); p.add_argument('--keep', action='store_true')
 for n, v in (('seed', 3003), ('hooks', 2), ('days', 200), ('port', 3993), ('bridge', 47993), ('fast', 2000), ('money', 60_000)): p.add_argument('--' + n, type=int, default=v)
 exe = str(ROOT / 'build' / 'out' / 'openttd.exe'); p.add_argument('--server-exe', default=exe); a = p.parse_args(); D = a.dir.resolve(); W = str(ROOT / 'tests' / 'private_world.py')
 if D.exists(): shutil.rmtree(D)
@@ -52,6 +52,11 @@ def until(money):
 try:
     while held(lambda c: c.status()['month']) < 2: speed.write_text(str(a.fast)); time.sleep(1)  # a full month of production is known then
     speed.write_text('100'); q = held(first); say('main line', q['a'], '-', q['b'], q['trains'], 'trains'); done, facts = [], {}
+    if a.table:
+        until(250_000); hook.FAR = 999; hook.SHARED = 99; main = json.loads((config.DATA / 'mainline_1.json').read_text(encoding='utf-8'))
+        def table(c): w = World(c); return hook.hook_options(c, w, main, [i for i in w.industries if any(p[1] and w.cargos[p[0]]['label'] == 'COAL' for p in i['produces'])], lambda t: say('  ', t), 99)
+        for o in held(table): say(f"{o.src['name']} - {o.dst['name']}: track {o.price:,}, {o.trains} trains, with trains {o.capital:,.0f}, profit {o.profit:,.0f} a year")
+        a.hooks = 0
     while len(done) < a.hooks:
         until(a.money); main = json.loads((config.DATA / 'mainline_1.json').read_text(encoding='utf-8'))
 

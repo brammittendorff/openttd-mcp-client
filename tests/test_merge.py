@@ -328,6 +328,14 @@ class Hooks(unittest.TestCase):
         finally: (Path(TMP.name) / 'mainline_1.json').unlink()
 
 
+class Capacity(unittest.TestCase):
+    def test_limits_follow_the_measurements(self):
+        room = lambda n, length, used=0: merge.Load(0, {1: (used, n)}).room({'round_trip': 450}, 112, length, 1)
+        self.assertTrue(17 <= room(2, 3) <= 19); self.assertTrue(8 <= room(2, 7) <= 9)  # measured: fine with 18 trains of 3 tiles; 12 of 7 tiles wait
+        self.assertGreater(room(4, 7), room(2, 7)); B = merge.Load(0, {1: (.2, 2)}); self.assertEqual(B.room({'round_trip': 450}, 112, 3, 1), 0); self.assertIn('platforms', B.full)
+        self.assertGreater(B.room({'round_trip': 450}, 112, 3), 0)  # another destination does not need that station
+
+
 class Watching(unittest.TestCase):
     def run_days(self, n, change=lambda d, v: None, days=1):
         W = merge.Watch({(5, 5), (6, 5)}, 100, {1: 200}); v = {'id': 1, 'tile': [5, 5], 'last_station': 1, 'loading': False, 'stopped': False, 'in_depot': False, 'crashed': False, 'profit': 0, 'engine': 1}

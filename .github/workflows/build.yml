@@ -9,7 +9,7 @@ permissions:
   contents: read
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}   # a cancelled build would have to start all over: let it finish and cache the client
 jobs:
   build:
     runs-on: windows-latest
@@ -27,12 +27,12 @@ jobs:
       - name: Unit tests
         run: |
           python -m pip install --quiet -r requirements.txt; if ($LASTEXITCODE) { exit 1 }
-          foreach ($t in 'test_builder', 'test_watch', 'test_live_control', 'test_merge', 'test_strategy', 'test_renewal') { python "tests\$t.py"; if ($LASTEXITCODE) { exit 1 } }
+          foreach ($t in 'test_builder', 'test_watch', 'test_live_control', 'test_merge', 'test_strategy', 'test_renewal', 'test_stations') { python "tests\$t.py"; if ($LASTEXITCODE) { exit 1 } }
       # The finished client, reused while nothing in client/ changes. A release is always built from scratch.
       - name: Client cache
         id: client
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             build/out/openttd.exe
@@ -45,6 +45,18 @@ jobs:
       - name: Build the client
         if: ${{ steps.client.outputs.cache-hit != 'true' }}
         run: client\build.ps1 -Vcpkg $env:VCPKG_INSTALLATION_ROOT -Jobs $env:NUMBER_OF_PROCESSORS
+      - name: Save the client
+        if: ${{ steps.client.outcome == 'success' && steps.client.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/out/openttd.exe
+            build/out/baseset
+            build/out/lang
+            build/out/ai
+            build/out/game
+            build/out/licences
+          key: ${{ steps.client.outputs.cache-primary-key }}
       - name: Package
         run: .\package.ps1
       - name: Smoke test of the package
