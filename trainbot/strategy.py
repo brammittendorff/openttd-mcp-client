@@ -439,7 +439,7 @@ def open_line(world, choice, state):
 def orders(line, plan):
     """Wait for a full load at the first station (not in a town, where people wait at both ends), pass the depot for service, unload at the other end."""
     a, z = line['stations']; full = {} if isinstance(line['src'], str) else {'full_load': True}
-    service = [] if cut_off(plan) else [{'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}}]
+    service = [] if cut_off(plan) else [{'name': 'order_service', 'args': {'tile': plan['stations'][0].get('service') or plan['stations'][0]['depot']}}]
     return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z}}]
 
 
@@ -827,7 +827,7 @@ def grow(c, state, memory):
         if q.get('adding'):  # interrupted while buying: start what still stands in the depot
             plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); b = crew(c, 0, 0)
             for v in trains_of(World(c), q):
-                if v['stopped'] and list(v['tile']) == list(plan['stations'][0]['depot']): b._start(v['id'])
+                if v['stopped'] and list(v['tile']) in [list(plan['stations'][0][k]) for k in ('depot', 'service') if plan['stations'][0].get(k)]: b._start(v['id'])
             q['adding'] = False; save(state)
     money = s['money'] - s['loan']
     # Look again when there is clearly more money than at the last look that found nothing, or after two months.

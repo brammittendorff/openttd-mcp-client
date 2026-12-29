@@ -143,7 +143,7 @@ first gather in the depots. If the money for track and trains together is not th
 every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
 as they are, and the log says why. `data/renewal.json` remembers open work.
 
-Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
+Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.
 
 ## More sources on one main line

@@ -55,6 +55,7 @@ def save(memory):
 def committed(memory=None): return sum(max(0, j['price'] - j['spent']) for j in (memory or load())['jobs'])
 def _save_play(state):
     f = config.DATA / 'play.json'; tmp = f.with_suffix('.tmp'); tmp.write_text(json.dumps(state, indent=1, default=w.plain), encoding='utf-8'); tmp.replace(f)
+def park(station): return station.get('service') or station.get('depot')  # a rebuilt loading station has a second depot before its entry, for new trains only
 def _plan(line): return json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8'))
 
 
@@ -290,7 +291,7 @@ def hindrance(world, net, mine, target, state):
     if target == ELECTRIC: return None
     if net.crossing: return 'there is a level crossing'
     if any(v.get('orders', 3) != 3 for b in mine for v in b.trains): return 'not every train passes a depot by its orders'
-    parks = {b.q['id']: tuple(b.plan['stations'][0]['depot']) for b in mine}
+    parks = {b.q['id']: tuple(park(b.plan['stations'][0])) for b in mine}
     if not set(parks.values()) <= set(net.depots): return 'a depot is missing'
     if not turns([b.q for b in mine], parks, net.depots, world.stations): return 'not every line has a depot at its destination for the new trains'
 
@@ -453,9 +454,9 @@ def _passes_depot(v, plan):
     """Is this the moment to send the train in? The depots lie beside the way out of a station: a train that is just leaving loses nothing,
     any other one would have to make a whole round."""
     for i, s in enumerate(plan['stations']):
-        if not s.get('depot') or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
+        if not park(s) or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
         if v['loading']: return i == 0 and v['load'] >= .5 * v['room'] > 0
-        (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], s['depot']; ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
+        (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], park(s); ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
         if 1 <= ahead <= s['length'] + 5 and side <= 3: return True
     return False
 
@@ -581,7 +582,7 @@ def _rail(c, b, job, memory, state):
     if t == ELECTRIC:
         net = network(c, grid, plans[qs[0]['id']]['stations'][0]['tile']); _convert(c, b, net, net.tiles, t); _relabel(qs, t, net)
         job.update(stage='engines', **{'from': c.status()['tick']}); save(memory); return _trains(c, b, job, memory, state)
-    parks = {q['id']: list(plans[q['id']]['stations'][0]['depot']) for q in qs}
+    parks = {q['id']: list(park(plans[q['id']]['stations'][0])) for q in qs}
     rows = lambda: {q['id']: [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']] for q in qs}
     if not job.get('stage'):  # gathering: nothing is paid yet, and everything can still be called off
         trains = rows(); tick = c.status()['tick']; job['count'] = {str(i): len(v) for i, v in trains.items()}
@@ -635,7 +636,7 @@ def _pass_by(b, qs, trains):
 
 
 def _all_in(c, qs, plans):
-    vs = c.vehicles(); return all(v['stopped'] and v['in_depot'] and v['tile'] == list(plans[q['id']]['stations'][0]['depot'])
+    vs = c.vehicles(); return all(v['stopped'] and v['in_depot'] and v['tile'] == list(park(plans[q['id']]['stations'][0]))
                                   for q in qs for v in vs if v['primary'] and v['stops'] == q['stations'] and not v['crashed'])
 
 
