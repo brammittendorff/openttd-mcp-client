@@ -77,21 +77,21 @@ Then restart the bot. A `secrets.cfg` is a private key: never share it.
 
 ### Keep it running
 
-`python trainbot\bot.py watch` starts the bot and keeps it in the game. After a crash, a lost connection or a restart of the
+`bot.cmd watch` starts the bot and keeps it in the game. After a crash, a lost connection or a restart of the
 server it starts the client again, first after 10 seconds and then with longer pauses, up to 10 minutes.
 
-- To start it when you sign in to Windows: `.\autostart.ps1`. To undo that: `.\autostart.ps1 -Remove`.
+- To start it when you sign in to Windows: `autostart.cmd`. To undo that: `autostart.cmd -Remove`.
 - It gives up when the server kicked or banned the bot, refused the password, or the company does not allow it. It says why,
-  and stays off, also after a restart of the PC, until you use `python trainbot\bot.py watch --again`.
-- `stop_bot.ps1` stops the bot and the keeper. `data\STOP` makes the keeper do nothing until the file is gone.
+  and stays off, also after a restart of the PC, until you use `bot.cmd watch --again`.
+- `stop.cmd` stops the bot and the keeper. `data\STOP` makes the keeper do nothing until the file is gone.
 - What it did is in `data\watch.log`.
 
-`python trainbot\bot.py upkeep` reports trains that stand still, crashed, look lost or earn very little. It compares with earlier
+`bot.cmd upkeep` reports trains that stand still, crashed, look lost or earn very little. It compares with earlier
 looks, so the first one cannot tell much. With `--fix` it starts trains that stood stopped for `BOT_STOPPED_DAYS`, at most once per
 train per game year: stop it again and it stays stopped. It leaves trains without full orders alone, and starts nothing when a
 large part of the company stands still. Set `BOT_UPKEEP=1` to let `watch` do this by itself. Upkeep never sells, removes or buys.
 
-**Live map:** run `map.cmd` (or `python trainbot\live_view.py`), then open <http://127.0.0.1:8765>. You can do everything above on this page:
+**Live map:** run `map.cmd`, then open <http://127.0.0.1:8765>. You can do everything above on this page:
 
 1. **Start bot.** The page shows whether the bot is in your company. If the company does not allow it yet, the page shows the
    exact command for the server host. Then press **Restart bot**.
