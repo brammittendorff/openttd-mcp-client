@@ -155,11 +155,28 @@ def value(world, cargo, i, j, amount, guess, row):
     return found
 
 
+def taken(c, plan):
+    """What was built on the tiles of a plan since it was made, or ''. The price of the game does not tell: it lets us build over our own station and joins the two."""
+    own = {tuple(s['args'][k]) for s in plan['steps'] for k in ('tile', 'end') if k in s['args']}; beside = set()
+    for s in plan['stations']:
+        (x, y), (w_, h) = s['tile'], (s['platforms'], s['length']) if s['axis'] else (s['length'], s['platforms'])
+        for a in range(x - 1, x + w_ + 1):
+            for b in range(y - 1, y + h + 1): (own if x <= a < x + w_ and y <= b < y + h else beside).add((a, b))
+    todo = [list(t) for t in {*own, *beside}]
+    for n in range(0, len(todo), 256):
+        for t, q in zip(todo[n:n + 256], c.call('tiles_at', list=todo[n:n + 256])['tiles'], strict=True):
+            kind = q[0] >> 4
+            if kind == builder.TILE_STATION: return f"there is a station {'on' if tuple(t) in own else 'next to'} its tiles at {t}"
+            if tuple(t) in own and kind in (builder.TILE_RAIL, builder.TILE_BRIDGE): return f'there is a track on its way at {t}'
+    return ''
+
+
 def again(c, world, d):
     """The same plan priced on the map as it is now, with a train that can be paid. None when it does not fit any more."""
     plan, _, tiles, share = d.row; key = plan['railtype'], d.cargo, d.src['id'], d.dst['id']
     crew = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, dry_run=True, stop_file=config.STOP); crew.use(plan); price = {}
-    if footprint(plan) & set(map(tuple, reserved())): PLANS.pop(key, None); return None
+    if why := 'the land is kept for something else' if footprint(plan) & set(map(tuple, reserved())) else taken(c, plan):
+        PLANS.pop(key, None); w.log(f"{d.src['name']} - {d.dst['name']} is planned again: {why}."); return None
     for double, steps in ((False, single(plan)), (True, plan['steps'])):
         e = crew.estimate(steps); price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced']
     if price[False] == math.inf: PLANS.pop(key, None); return None
@@ -738,7 +755,7 @@ def start(c, act):
     say('\n'.join(world.report()))
     todo = [q for q in state['lines'] if q['state'] == 'building']
     if todo:
-        say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'play --build finishes it.'))
+        say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'bot.cmd play --build finishes it.'))
         if act: finish(c, todo[0], state)
         return act
     if any(q['state'] == 'running' for q in state['lines']): return act
@@ -748,7 +765,7 @@ def start(c, act):
     say('Main lines, with what could join them:'); d = main_line(c, world, say)
     if d is None: say('No double main line can be paid; the best separate lines instead.'); return expand(c, act, state, say)
     o = d.offer; say(f"Main line: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year. It is where most can join.")
-    if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
+    if not act: say('Dry run: nothing was changed. Use bot.cmd play --build to do it.'); return False
     line = open_line(world, d, state); state['main'] = line['id']; state['track_price'] = round(d.price)
     if not is_town(d.src): set_goal(state, d.cargo, line['dst'])
     save(state)
@@ -766,7 +783,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     """
     built, tries = 0, 0
     while tries < 5 and built < most:
-        world, began = World(c), time.time(); picks, why = choose(c, world, say, most - built, memory, versus)
+        world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:
@@ -775,11 +792,10 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             break
         for d in picks:
             o = d.offer; (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
-        if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
-        for n, d in enumerate(picks):
-            if n or time.time() - began > 30:  # the map or the money changed since the plan was made
-                world = World(c)
-                if not (d := again(c, world, d)): continue  # the next one may still fit
+        if not act: say('Dry run: nothing was changed. Use bot.cmd play --build to do it.'); return False
+        for d in picks:
+            world = World(c)
+            if not (d := again(c, world, d)): continue  # the plan may be older than what we built since; the next one may still fit
             line = open_line(world, d, state)
             if d.offer.double and 'main' in state: state.setdefault('mains', []).append(line['id'])  # others can join this one too
             if not is_town(d.src) and not set(state.get('goals', {}).get(str(d.cargo), [])) - {i for i in state.get('goals', {}).get(str(d.cargo), []) if str(i) in state.get('full', {})}: set_goal(state, d.cargo, line['dst'])
@@ -801,7 +817,7 @@ def play(connect, act, once=False, pause=2):
             with c: return fn(c)
     try:
         if not held(lambda c: start(c, act)) or once: return
-    except Halt as h: w.log('halted:', h.status, h.reason, '- run play --build again to go on'); raise SystemExit(1)
+    except Halt as h: w.log('halted:', h.status, h.reason, '- run bot.cmd play --build again to go on'); raise SystemExit(1)
     last, memory, rest = None, {}, pause
     while not config.STOP.exists():
         def look(c):

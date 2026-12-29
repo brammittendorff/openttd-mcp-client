@@ -1,16 +1,16 @@
 """The train bot. Lines wait in data/queue.json.
 
-  bot.py status                       is the bot in the right game and company?
-  bot.py towns                        largest towns, to choose from
-  bot.py add "Town A" "Town B" [n]    queue a line with n trains (default 6)
-  bot.py run                          plan and price the queue, build nothing
-  bot.py run --build                  build for real, spending company money
-  bot.py play                         look where the world is at and say what the bot would do; changes nothing
-  bot.py play --build [--once]        new company: take the maximum loan, build the best lines, then watch and repay (see strategy.py)
-  bot.py upkeep                       report trains that stand still, are lost, crashed or earn very little
-  bot.py upkeep --fix                 also start trains that were left standing
-  bot.py watch                        keep the bot in the game: restart it when needed
-  bot.py watch --again                the same, after it gave up (kicked, wrong password, ...)
+  bot.cmd status                       is the bot in the right game and company?
+  bot.cmd towns                        largest towns, to choose from
+  bot.cmd add "Town A" "Town B" [n]    queue a line with n trains (default 6)
+  bot.cmd run                          plan and price the queue, build nothing
+  bot.cmd run --build                  build for real, spending company money
+  bot.cmd play                         look where the world is at and say what the bot would do; changes nothing
+  bot.cmd play --build [--once]        new company: take the maximum loan, build the best lines, then watch and repay (see strategy.py)
+  bot.cmd upkeep                       report trains that stand still, are lost, crashed or earn very little
+  bot.cmd upkeep --fix                 also start trains that were left standing
+  bot.cmd watch                        keep the bot in the game: restart it when needed
+  bot.cmd watch --again                the same, after it gave up (kicked, wrong password, ...)
 """
 import json, sys, time
 import config, link, lines, planner, strategy, upkeep, watch, world
@@ -21,7 +21,7 @@ from builder import Halt
 
 def connect():
     if not config.SERVER: sys.exit('Set OTTD_SERVER in .env first (copy .env.example).')
-    if not config.TOKEN_FILE.exists(): sys.exit('The bot is not started yet: run start_bot.ps1 first.')
+    if not config.TOKEN_FILE.exists(): sys.exit('The bot is not started yet: run start.cmd first.')
     c = BridgeClient(port=config.PORT, token_file=config.TOKEN_FILE); s = c.status()
     if not s.get('in_game'): sys.exit('The bot is not in a game yet. Check the server, the password and data/client.log.')
     if s.get('server_address') != config.SERVER: sys.exit(f"Connected to {s.get('server_address')}, but .env says {config.SERVER}.")

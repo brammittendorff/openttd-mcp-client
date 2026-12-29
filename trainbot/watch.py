@@ -58,14 +58,8 @@ class System:
 
     def running(self):
         """Pid of a client from this folder, also one whose bot.pid got lost."""
-        import psutil
-        for p in psutil.process_iter(["name"]):
-            try:
-                if p.info["name"] == EXE.name and link.is_bot(p, EXE):
-                    return p.pid
-            except psutil.Error:
-                pass
-        return None
+        p = link.find_bot(EXE)
+        return p.pid if p else None
 
     def log_text(self):
         try:
@@ -128,7 +122,7 @@ class Watch:
     def step(self):
         """One round. Returns how many seconds to wait; raises End when done."""
         if self.x.user_stop():
-            raise End("stopped with stop_bot.ps1", final=False)
+            raise End("stopped with stop.cmd", final=False)
         if self.x.halted():
             self.down = None
             self.say("halt", "data\\STOP exists: doing nothing until it is gone")
@@ -247,7 +241,7 @@ def main(again):
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, text, "OpenTTD train bot", 0x30)
 
-    how = "Fix it, then use: python trainbot\\bot.py watch --again"
+    how = "Fix it, then use: bot.cmd watch --again"
     try:
         with link.Lock(HERE / "watch.lock"):
             if again:
