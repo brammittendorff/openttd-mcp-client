@@ -11,7 +11,7 @@ data/play.json keeps what was decided, so an interrupted build is finished inste
 """
 import collections, copy, dataclasses, json, math, time
 import numpy as np
-import builder, config, economy, lines, link, options, planner
+import accept, builder, config, economy, lines, link, options, planner
 import lines_base as w
 from builder import Halt
 from world import World, is_town, remember
@@ -507,18 +507,20 @@ def watch(c, state, last):
     s = c.status(); now = (s['year'], s['month'])
     if now == last: return now
     world = World(c); remember(world); y, old = world.year(), world.year(1); goods = {q['id']: q['cargo'] for q in world.stations}
-    here = world.places(); takes = {s['id']: {g[0]: g[3] for g in s['cargo']} for s in world.stations}
+    here = world.places()
     for q in state['lines']:
         if q['state'] != 'running': continue
         i, j = here.get(q['src']), here.get(q['dst']); made = next((p[1] for p in i['produces'] if p[0] == q['cargo']), 0) if i else 0
         trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if not j or j['name'] != q['b'] else f"{q['a']} makes nothing any more" if not made and not world.usual(i, q['cargo']) else ''
-        if not trouble and q.get('stations') and takes.get(q['stations'][-1], {}).get(q['cargo'], True) in (0, False): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
+        if not trouble and accept.missing(world, q): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
         if trouble != q.get('trouble', ''):
             q['trouble'] = trouble
             goal = state.get('goals', {}).get(str(q['cargo']), [])
             if trouble and q['dst'] in goal and (not j or j['name'] != q['b']): goal.remove(q['dst'])  # the next lines choose another one
             save(state)
             w.log(f"{q['a']} - {q['b']}: {trouble}. Its trains have no work; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
+        if 'does not accept' in trouble and isinstance(q['dst'], str) and not config.STOP.exists():
+            options.ask(None, accept.widen, c, world, q, crew, day_of(s)); save(state)
     for q in state['lines']:
         if q['state'] == 'running' and s['month'] == 1 and (not q.get('per_train') or q['per_train'][-1][0] < s['year']):
             full = [v['profit_last'] for v in trains_of(world, q) if v.get('age', 999) > 400]
