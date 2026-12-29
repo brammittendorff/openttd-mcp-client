@@ -9,7 +9,7 @@
 
 data/play.json keeps what was decided, so an interrupted build is finished instead of started again. data/STOP halts everything.
 """
-import collections, copy, dataclasses, json, math, time, traceback
+import collections, concurrent.futures, copy, dataclasses, json, math, time, traceback
 import numpy as np
 import accept, builder, config, economy, lines, link, options, planner
 import lines_base as w
@@ -200,19 +200,44 @@ def rough(world, price, railtype, platforms, served=()):
     return sorted(out, key=lambda r: -r[0])
 
 
-def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=()):
+class Later(Exception):
+    """The route is being planned in the background. Ask again at the next look."""
+
+
+AHEAD = {}          # (rail type, cargo, source, destination, length, attempt) -> the future of its plan, until the route has its price
+THREADS = 2         # so the computer stays usable
+POOL = concurrent.futures.ThreadPoolExecutor(THREADS)
+background = False  # True while a survey may leave the planning to the threads
+
+
+def planned(key, plan):
+    """Plan a route: now, or in the background. The search takes seconds or more, and a rich company has a hundred routes to look at."""
+    if not background and not (key in AHEAD and AHEAD[key].done()): return plan()
+    if key not in AHEAD: AHEAD[key] = POOL.submit(plan)
+    if AHEAD[key].done(): return AHEAD[key].result()
+    raise Later()
+
+
+def later(route):
+    """Whether there is no use in looking at this route now: it is being planned, or the threads have enough to do."""
+    busy = [k for k, f in AHEAD.items() if not f.done()]
+    return background and (any(k[:4] == route for k in busy) or len(busy) >= 2 * THREADS and not any(k[:4] == route for k in AHEAD))
+
+
+def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=(), attempt=0):
     """Plan and price one route for real. A text instead of a Choice says why it cannot be built."""
     kind, free, _ = planner.masks(grid, blocked); n = guess.length
     mid = lambda q: (q['tile'][0] + q['w'] // 2, q['tile'][1] + q['h'] // 2)
     both = is_town(i)
     if both: blocked = [*blocked, *((int(x), int(y)) for y, x in stations_ring(kind))]
-    sites = None if both else [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True, far=True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False, far=True)]
-    for q, found in zip((i, j), sites or ()):
-        if not found: return f"no flat free land for a {n}-tile station at {q['name']}"
-    old, planner.MAX_SPAN = planner.MAX_SPAN, min(20, max((b[3] for b in world.bridges), default=1))
-    try: plan = planner.plan_route(grid, mid(i), mid(j), railtype, n, blocked, (i['name'], j['name']), radius=15 if both else 30, sites=sites, bridges=world.bridges, speed=guess.engine['speed'])
+    # The sites are chosen here and not in a thread: that uses settings of planner.py which others change.
+    sites = [planner.find_sites(grid, free, kind, a, n, b, 15) for a, b in ((mid(i), mid(j)), (mid(j), mid(i)))] if both else [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True, far=True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False, far=True)]
+    for q, found in zip((i, j), sites):
+        if not found: return f"no flat free station site within 15 tiles of {q['name']}" if both else f"no flat free land for a {n}-tile station at {q['name']}"
+    grid['max_span'] = min(20, max((b[3] for b in world.bridges), default=1))
+    try: plan = planned((railtype, cargo, i['id'], j['id'], n, attempt), lambda: planner.plan_route(
+        grid, mid(i), mid(j), railtype, n, blocked, (i['name'], j['name']), sites=sites, bridges=world.bridges, speed=guess.engine['speed']))
     except planner.PlanError as e: return str(e)
-    finally: planner.MAX_SPAN = old
     plan = json.loads(json.dumps(plan, default=w.plain))
     if not both and (why := put_feet(c, plan, kind, free, cargo, i, j)): return why
     crew = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, dry_run=True, stop_file=config.STOP)
@@ -304,20 +329,22 @@ def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
     if key in PLANS:
         day, row = PLANS[key]
         if isinstance(row, str):
-            if today - day < 180: return row
+            if today - day < (720 if flush(world) else 180): return row  # land seldom becomes free again
         elif today - day < 400 and not footprint(row[0]) & set(map(tuple, closed)): d = value(world, cargo, i, j, amount, guess, row); return d.needs or d
+    if later(key): raise Later()
     for n in (full_length(world), 5, 4, 3):
         if n > full_length(world): continue
         blocked = list(closed)
-        for _ in range(5):
-            d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked)
+        for attempt in range(5):
+            d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked, attempt)
             if isinstance(d, str) or d.offer or d.needs: break
             blocked += [tuple(f['tile']) for f in d.plan.get('failures', [])]
         if not isinstance(d, str) and d.offer is None and not d.needs: d = d.plan['failures'][0]['error']
-        if not isinstance(d, str): PLANS[key] = today, d.row; return d.needs or d
+        if not isinstance(d, str): break
         first = first or d
-    PLANS[key] = today, first
-    return first
+    for k in [k for k in AHEAD if k[:4] == key]: AHEAD.pop(k).cancel()
+    if isinstance(d, str): PLANS[key] = today, first; return first
+    PLANS[key] = today, d.row; return d.needs or d
 
 
 def better_alone(c, world, hooks, say=lambda text: None):
@@ -361,7 +388,14 @@ def one_goal(world, rows, say):
 
 
 def survey(c, world, count, say):
-    """Really plan and price the best freight routes."""
+    """Really plan and price the best freight routes. A company with money enough for all of them plans in the background, and builds what is ready."""
+    global background
+    background = flush(world)
+    try: return _survey(c, world, count, say)
+    finally: background = False
+
+
+def _survey(c, world, count, say):
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
     known = load()['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))}; tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
@@ -369,13 +403,16 @@ def survey(c, world, count, say):
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit = time.time(), 6 if flush(world) else 20
-    rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen = 0
+    rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
     for n, (r, t) in enumerate(rows):
         MEANWHILE()  # not once a line is chosen: then the money is meant for that
         took = time.time() - began
         if len(found) >= count or took > 3 * limit or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found):
-            world.unseen = len(rows) - n if len(found) < count else 0; break  # act first: planned routes are kept, the next look goes on from here
-        _, cargo, i, j, amount, guess = r; d = priced(c, world, grid, t, cargo, i, j, amount, guess, closed)
+            world.unseen += len(rows) - n if len(found) < count else 0; break  # act first: planned routes are kept, the next look goes on from here
+        _, cargo, i, j, amount, guess = r
+        try: d = priced(c, world, grid, t, cargo, i, j, amount, guess, closed)
+        except Later: world.unseen += 1; waits.add((i['id'], cargo)); continue
+        if (i['id'], cargo) in waits: world.unseen += 1; continue  # a better destination for the same cargo is still being planned
         name = f"  {world.cargos[cargo]['name']}: {i['name']} ({amount:.0f} a month) - {j['name']}"
         if isinstance(d, str): say(f"{name}: {d}"); continue
         say(f"{name}, {d.plan['stats']['distance']} tiles: costs about {d.offer.capital:,.0f}, earns about {d.offer.net:,.0f} a year ({d.rate:.0%}). {d.offer.words()}")
@@ -1167,4 +1204,4 @@ def play(connect, act, once=False, pause=2):
             at = traceback.extract_tb(e.__traceback__)[-1]; w.log(f'halted: mistake {type(e).__name__}: {e} ({at.name}, line {at.lineno})'); rest = min(300, max(30, rest * 2))
         until = time.time() + rest
         while time.time() < until and not config.STOP.exists(): time.sleep(min(1, pause))
-    w.log('data/STOP exists: stopped')
+    POOL.shutdown(wait=False, cancel_futures=True); w.log('data/STOP exists: stopped')

@@ -1,4 +1,5 @@
 """Tests for the assessment, the choice of a first line, the loan and the paired track layout. No real game is contacted."""
+import concurrent.futures
 import json
 import os
 import sys
@@ -142,9 +143,23 @@ class Money(unittest.TestCase):
         self.assertIsNone(economy.best(economy.offers(world.World(Island(money=-195_000)), 0, 1, 200, 100, 110, lambda d: 60_000, 4)))
 
 
+class Threads:
+    """Stands in for the threads. now: a route is ready at once; otherwise when run() is called."""
+    def __init__(self, now=True): self.now, self.todo = now, []
+    def submit(self, plan):
+        f = concurrent.futures.Future(); self.todo.append((f, plan))
+        if self.now: self.run()
+        return f
+    def run(self):
+        for f, plan in self.todo:
+            try: f.set_result(plan())
+            except Exception as e: f.set_exception(e)
+        self.todo = []
+
+
 class FirstLine(unittest.TestCase):
     def setUp(self):
-        strategy.PLANS.clear()
+        strategy.PLANS.clear(); strategy.AHEAD.clear(); strategy.POOL = Threads()
         for f in Path(BOX.name).iterdir(): f.unlink()
         self.said = []
 
@@ -432,6 +447,17 @@ class FirstLine(unittest.TestCase):
         g.places[0]["rating"] = -300; keep = g.cmd; g.cmd = lambda name, a, test=True: (g.places[0].update(rating=-150) if name == "trees" else None) or keep(name, a, test)
         strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]}); self.assertEqual(g.posts[-1][1]["join"], 8)
         takes[:] = [[5, 0, 0, True]]; self.assertFalse(accept.missing(world.World(g), line))
+
+    def test_a_rich_company_plans_its_routes_in_the_background(self):
+        g = Island(); w_ = world.World(g); now = strategy._survey(g, w_, 9, self.said.append); self.assertTrue(now); strategy.PLANS.clear()
+        g.money = 5_000_000; w_ = world.World(g); strategy.POOL = threads = Threads(False); found, looks, most = [], 0, 0
+        while not found and looks < 20:
+            found = strategy.survey(g, w_, 9, self.said.append); most = max(most, len(threads.todo))
+            if not looks: self.assertEqual(found, []); self.assertGreater(w_.unseen, 0)  # so the bot looks again soon
+            threads.run(); looks += 1
+        self.assertTrue(found); self.assertLessEqual(most, 2 * strategy.THREADS)
+        for _ in range(20): strategy.survey(g, w_, 9, self.said.append); threads.run()
+        self.assertEqual(w_.unseen, 0); self.assertEqual(strategy.AHEAD, {})  # every route has its answer, and nothing stays behind
 
     def test_extra_trains_do_not_wait_for_the_planning_of_routes(self):
         g = self.two_mines(); g.money = 90_000; state, memory = strategy.load(), {"trains": strategy.day_of(g.status())}; q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; strategy.save(state)
