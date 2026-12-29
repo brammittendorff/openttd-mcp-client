@@ -340,6 +340,13 @@ class Watching(unittest.TestCase):
     def test_loading_is_no_standstill(self): self.assertEqual(self.run_days(200, lambda d, v: v.update(tile=[5, 5], loading=True)).wrong, [])
     def test_astray(self): self.assertIn('lost', self.run_days(9, lambda d, v: v.update(tile=[90 + d, 5])).wrong[0])
     def test_no_call(self): self.assertIn('no station call', self.run_days(160, lambda d, v: v.update(last_station=1)).wrong[0])
+    def test_empty_trains_may_queue_at_their_mine_but_not_on_the_main_line(self):
+        for who, main, load, fine in (('guest', (), 0, True), ('guest', {(5, 5)}, 0, False), ('host', {(5, 5)}, 0, True), ('guest', (), 9, False)):
+            W = merge.Watch({(5, 5)}, 100, {1: 200}, {1: {'tile': [9, 9], 'w': 3, 'h': 2}}, main)
+            v = {'id': 1, 'tile': [5, 5], 'last_station': 2, 'loading': False, 'stopped': False, 'in_depot': False, 'crashed': False, 'profit': 0, 'engine': 1, 'stops': [1, 2], 'load': load}
+            for d in range(200): W.see(d * 74, {who: [dict(v)]})
+            self.assertEqual(not W.wrong, fine)
+
     def test_income_over_new_year(self): self.assertEqual(self.run_days(366, lambda d, v: v.update(profit=d * 100 if d < 200 else (d - 200) * 100)).money['guest'], 19900 + 16500)
 
 

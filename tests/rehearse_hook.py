@@ -22,7 +22,7 @@ from world import World  # noqa: E402
 
 def held(fn):
     with link.Lock(config.DATA / 'link.lock', wait=60):
-        c, _ = merge.connect()
+        c, _ = merge.connect(False)
         with c: return fn(c)
 
 
