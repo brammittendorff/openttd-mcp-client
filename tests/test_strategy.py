@@ -292,6 +292,21 @@ class FirstLine(unittest.TestCase):
         mine[0]["engine"] = engine[speeds[0]]; self.assertEqual(strategy.pace(w_, state, q), (speeds[-1], [mine[0]["id"]]))
         self.assertEqual(len({e["speed"] for e in w_.locomotives(0)}), len(speeds))  # elsewhere everything can still be bought
 
+    def test_old_trains_are_replaced_only_where_that_is_allowed(self):
+        import renewal
+        g = self.two_mines(); state = strategy.load(); self.assertTrue(state["own"]); self.assertTrue(strategy.renews(state)); self.assertFalse(strategy.renews({"lines": []}))  # taken over: ask first
+        old, config.RENEW = config.RENEW, "0"
+        try: self.assertFalse(strategy.renews(state)); config.RENEW = "1"; self.assertTrue(strategy.renews({}))
+        finally: config.RENEW = old
+        q = state["lines"][0]; w_ = world.World(g); fast = max((e for e in w_.engines if e["power"]), key=lambda e: e["speed"]) | {"for_sale": True, "speed": 200}; tank = fast | {"id": 90, "speed": 64}
+        car = next(e for e in w_.engines if e["wagon"]) | {"for_sale": True}; trains = [{"id": 1, "engine": fast["id"], "profit": 0, "profit_last": 40_000}, {"id": 2, "engine": 90, "profit": 0, "profit_last": 9_000}]
+        A = type("A", (), {"q": q, "trains": trains, "specs": {fast["id"]: fast, 90: tank, car["id"]: car}, "days": 50, "make": lambda s, v: (s.specs[v["engine"]], car, 4), "change": lambda s, v, e, *r: 0 if v["engine"] == e["id"] else 15_000})
+        real, pace, renewal.look, strategy.pace = renewal.look, strategy.pace, lambda *a: [A()], lambda *a: (200, [2])
+        try:
+            o, = strategy.same_pace(g, w_, state); self.assertEqual((o.price, o.maker, o.data["todo"][str(q["id"])]), (15_000, "renewal", {"engine": fast["id"], "wagon": car["id"], "wagons": 4})); self.assertAlmostEqual(o.gain, .5 * .68 * 40_000)
+            w_.renewing = {q["id"]}; self.assertEqual(strategy.same_pace(g, w_, state), []); self.assertEqual(strategy.same_pace(g, w_, {"lines": state["lines"]}), [])
+        finally: renewal.look, strategy.pace = real, pace
+
     def test_long_lines_are_judged_on_profit_and_not_on_length(self):
         w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
         self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))

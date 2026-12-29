@@ -580,6 +580,28 @@ def fast_only(world, least):
     out = copy.copy(world); out.locomotives = lambda railtype: [e for e in world.locomotives(railtype) if e['speed'] >= least]; return out
 
 
+def renews(state):
+    """May old trains be replaced? That sells them, so in a company that the bot took over only when the player says so (OTTD_RENEW=1)."""
+    return config.RENEW == '1' if config.RENEW else bool(state.get('own'))
+
+
+def same_pace(c, world, state):
+    """Replace the few slow trains on a track by the kind the others are: they hold up everything behind them."""
+    m, out = options.module('renewal', 'look', 'step', 'do'), []
+    if not m or not renews(state): return out
+    for a in m.look(c, world, state):
+        _, slow = pace(world, state, a.q); old = [v for v in a.trains if v['id'] in slow]; fit = [v for v in a.trains if v['id'] not in slow]
+        if not old or not fit or a.q['id'] in world.renewing or a.q.get('trouble'): continue
+        kinds = [(e['id'], g['id'] if g else None, n) for e, g, n in map(a.make, fit)]; e, g, n = max(set(kinds), key=kinds.count)
+        if g is None or not a.specs[e]['for_sale'] or not a.specs[g]['for_sale']: continue
+        price = sum(a.change(v, a.specs[e], a.specs[g], n, False) for v in a.trains); lag = 1 - min(a.specs[v['engine']]['speed'] for v in old) / a.specs[e]['speed']
+        # Half of the lost speed counts, for the trains are not always right behind it.
+        gain = .5 * lag * sum(max(v['profit_last'], v['profit']) for v in fit)
+        if gain > 0 and price: out.append(options.Option('better trains', f"{a.q['a']} - {a.q['b']}: {len(old)} slow trains replaced by {a.specs[e]['name']}, which stops holding up the other {len(fit)}", price, gain, a.days, 'renewal',
+                                                          {'kind': 'trains', 'lines': [a.q['id']], 'todo': {str(a.q['id']): {'engine': e, 'wagon': g, 'wagons': n}}}))
+    return out
+
+
 def train_options(world, state, closed=()):
     """More trains where cargo piles up or is lost although trains run. The price of a single line includes the second lane, which it needs first."""
     out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places()
@@ -608,7 +630,7 @@ def train_options(world, state, closed=()):
         spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting / 2; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
         least, slow = pace(world, state, q)
-        if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help; nothing is sold without asking you.")
+        if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help" + ('.' if renews(state) else '; nothing is sold without asking you.'))
         good = [o for o in economy.offers(fast_only(world, least), plan['railtype'], q['cargo'], spare / 12 / .75, far, far * 1.15, lambda double: track, n, 1 if q['double'] else room, both=both, rated=None if both else .75)
                 if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable]
         if not good: continue
@@ -788,6 +810,8 @@ def grow(c, state, memory):
     s = c.status()
     if s.get('paused'): return
     options.ask('stations', 'look', c, state)
+    if renews(state): options.ask('renewal', 'step', c, state)
+    elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
     for sid in options.ask('stations', 'unfinished', default=()):  # a stage that was interrupted, or a way out of the first kind, which cuts off the depot
         if day_of(s) - memory.setdefault('mended', {}).get(sid, -99) >= 30: memory['mended'][sid] = day_of(s); options.ask('stations', 'finish', c, sid)
     if any(q['state'] == 'running' for q in state['lines']): options.ask(None, astray, c, World(c), state, memory)
@@ -815,14 +839,14 @@ def grow(c, state, memory):
             if q['double'] and 'main' not in state: state['main'] = q['id']; w.log(f"Main line: {q['a']} - {q['b']}. Everything that can be hooked on goes there.")
             if not isinstance(q['src'], str) and str(q['cargo']) not in state.get('goals', {}): set_goal(state, q['cargo'], q['dst'])
         save(state)
-    closed = {i for j in options.ask('jams', 'step', c, state) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])}
+    closed = {i for j in options.ask('jams', 'step', c, state) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])} | world.renewing
     options.ask(None, rooms, c, world, state, memory)
     rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in train_options(world, state, closed) if not turned_down(world, memory, o)]
     if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
         done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]
         if done: looked_after(memory); return
         world = World(c)
-    found = more + [o for o in options.offered(c, world, state, memory, patience(world)) if not turned_down(world, memory, o)]
+    found = more + [o for o in [*options.offered(c, world, state, memory, patience(world)), *options.ask(None, same_pace, c, world, state, default=())] if not turned_down(world, memory, o)]
     pick, later, wait = options.rank(found, world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
     if pick and pick.payback < patience(world) and not later:
@@ -866,6 +890,7 @@ def start(c, act):
         if act: finish(c, todo[0], state)
         return act
     if any(q['state'] == 'running' for q in state['lines']): return act
+    if act and not state['lines'] and not world.trains and 'own' not in state: state['own'] = True; save(state)  # started by the bot, so its trains are the bot's to renew
     if world.borrowable: say(f"This company has no steady income yet, so it {'takes' if act else 'would take'} the maximum loan first: {world.most_loan:,} in all.")
     if act and world.borrowable: bank(crew(c, 0, 0), world.borrowable)
     world = World(c)

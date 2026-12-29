@@ -18,7 +18,7 @@ import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
 
-PROVIDERS = ['stations']  # not renewal.py: in a long run it left trains standing in depots
+PROVIDERS = ['stations', 'renewal']
 
 
 @dataclass
@@ -69,7 +69,7 @@ def hooks(c, world, state, memory):
     if not m: return out
     for q in state['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
-        if q['state'] != 'running' or not q['double'] or q.get('hook') or q.get('trouble') or not (q['id'] == state.get('main') or q['id'] in state.get('mains', [])) or not f.exists(): continue
+        if q['state'] != 'running' or not q['double'] or q.get('hook') or q.get('trouble') or q['id'] in world.renewing or not (q['id'] == state.get('main') or q['id'] in state.get('mains', [])) or not f.exists(): continue
         main = json.loads(f.read_text(encoding='utf-8')); day, asked = strategy.day_of(world.status), memory.setdefault('asked', {})
         kept = memory.setdefault('hooks', {}); open_ = strategy.joining(world, state, main)
         for k in [k for k, (since, _) in kept.items() if k[0] == q['id'] and (k[1] not in open_ or day - since > 90)]: del kept[k]
@@ -96,9 +96,12 @@ def do(c, option, state):
 def offered(c, world, state, memory, years=4):
     """What every plugged-in module proposes now."""
     out = hooks(c, world, state, memory)
+    import strategy
     for name in PROVIDERS:
+        if name == 'renewal' and not strategy.renews(state): continue
         if m := module(name, 'options', 'do'):
             for o in ask(name, 'options', c, state, *([years] if len(inspect.signature(m.options).parameters) > 2 else []), default=()):
+                if o.data.get('kind') == 'rail': continue  # other rails cost half a year of income and are not done by the bot yet
                 o.maker = name; out.append(o)
     return out
 
