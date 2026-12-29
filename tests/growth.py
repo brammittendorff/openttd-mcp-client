@@ -1,7 +1,7 @@
 """Measures how fast `bot.py play --build` grows a company, in private worlds on this PC (see private_world.py).
 
-  python tests/growth.py run DIR --commit 9429732 --seed 3003 --years 5 --port 4021 --bridge 48021 [--year 1950] [--map 8] [--set a.b=c]
-  python tests/growth.py queue JOBS.json [--workers 2]    many runs: a list of {"dir": ..., "commit": ..., "seed": ..., ...}; finished ones are skipped
+  python tests/growth.py run DIR --commit 9429732 --seed 3003 --years 5 --port 4021 --bridge 48021 [--year 1950] [--map 8] [--set a.b=c] [--add REV:file.py]
+  python tests/growth.py queue JOBS.json    many runs: {"workers": 3, "jobs": [{"dir": ..., "commit": ..., "seed": ..., ...}]}; finished ones are skipped
   python tests/growth.py compare DIR DIR                  two runs next to each other, per year
   python tests/growth.py lines DIR                        what each line was expected to earn and what it did earn
   python tests/growth.py stop DIR                         close a world that was left open
@@ -17,7 +17,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve(); ROOT = HERE.parent.parent
 HIDDEN = {'creationflags': 0x08000000} if os.name == 'nt' else {}
-DAY, FAST = 74, 4000          # ticks in a day; speed in percent while the bot sleeps
+DAY, TICK, FAST = 74, .027, 4000  # ticks in a day; seconds in a tick; speed in percent while the bot sleeps
 LOOK = 6                      # seconds of normal time between two looks: about three game days
 RESTARTS = 8                  # how often a bot that ended by itself is started again
 OUT = 'years.jsonl'
@@ -31,6 +31,7 @@ class Recorder:
         self.clock, self.start = time.monotonic, None
         f = d / 'recorder.json'; self.m = json.loads(f.read_text()) if f.exists() else {'year': None, 'sum': {}, 'seen': {}, 'lines': {}, 'last': None}
         self.next = 0; self.link = 0.0; self.nap = 0.0; self.mark = self.clock(); self.gap = 0.0
+        self.stretch, self.napped, self.calm = 1.0, 0.0, None
 
     def patch(self, bridge_client):
         real, nap, mono, wall, me = bridge_client.BridgeClient._exchange, time.sleep, time.monotonic, time.time, self
@@ -44,7 +45,7 @@ class Recorder:
         def sleep(s):
             a = mono()
             if me.warp and s >= 1 and threading.active_count() == 1:
-                me.warp.write_text(str(FAST)); nap(s * 100 / FAST); me.warp.write_text('100'); me.shift += s - (mono() - a); me.mark = mono()
+                me.warp.write_text(str(FAST)); nap(s * 100 / FAST * me.stretch); me.warp.write_text('100'); me.shift += s - (mono() - a); me.mark = mono(); me.napped += s
             else: nap(s)
             me.nap += s
         bridge_client.BridgeClient._exchange, time.sleep = exchange, sleep
@@ -63,7 +64,7 @@ class Recorder:
         except (OSError, ValueError): known = []
         if m['year'] is not None and s['year'] != m['year']: self.close_year(ask('companies'), s, V, known)
         m['year'] = s['year']; days = max(0, min(400, (tick - m['last']) / DAY)) if m['last'] else 0; m['last'] = tick
-        T = [v for v in V if v['primary']]; self.add('days', days); self.add('cash', days * s['money']); self.add('unused_loan', days * (s['max_loan'] - s['loan']))
+        self.pace(tick); T = [v for v in V if v['primary']]; self.add('days', days); self.add('cash', days * s['money']); self.add('unused_loan', days * (s['max_loan'] - s['loan']))
         self.add('train_days', days * len(T)); seen = {}
         for v in T:
             i = str(v['id']); old = m['seen'].get(i); since = tick
@@ -91,6 +92,15 @@ class Recorder:
         self.gap = 0.0; self.flush(); (self.d / 'recorder.json').write_text(json.dumps(m))
         if s['year'] >= self.until: (self.d / 'finished').write_text('years'); os._exit(0)
 
+    def pace(self, tick):
+        """The game must pass as many days in a nap as it would at normal speed; and between naps the server must really reach normal speed."""
+        n = self.now()
+        if self.calm and tick > self.calm[0]:
+            passed, due = (tick - self.calm[0]) * TICK, n - self.calm[1]
+            if self.napped > .3 * due: self.stretch = min(12, max(.5, self.stretch * min(1.5, max(.67, due / passed)) ** .5))
+            elif not self.napped: self.add('work_s', due); self.add('work_ticks_s', passed)
+        self.calm, self.napped = (tick, n), 0.0
+
     @staticmethod
     def line_of(v, known):
         return next((q['id'] for q in known if v['stops'] and set(v['stops']) <= set(q.get('stations', []))), None)
@@ -114,7 +124,7 @@ class Recorder:
                'trains': us['vehicles'], 'rail': us['rail'], 'lines': sum(q.get('state') == 'running' for q in known), 'given_up': sum(q.get('state') == 'given up' for q in known),
                'delivered': g('delivered'), 'idle_cash': round(g('cash') / days), 'unused_loan': round(g('unused_loan') / days)}
         row |= {k: round(g(k) / td, 3) for k in ('waiting', 'loading', 'moving', 'lost', 'crashed', 'stopped')}
-        row |= {'stalls': g('stalls'), 'seen_days': round(days), 's_think': round(g('s_all') - g('s_link') - g('s_wait')), 's_link': round(g('s_link')), 's_wait': round(g('s_wait')), 'per_line': rows}
+        row |= {'speed': round(g('days') * DAY * TICK / max(g('s_all'), 1), 2), 'work_speed': round(g('work_ticks_s') / g('work_s'), 2) if g('work_s') else None, 'stalls': g('stalls'), 'seen_days': round(days), 's_think': round(g('s_all') - g('s_link') - g('s_wait')), 's_link': round(g('s_link')), 's_wait': round(g('s_wait')), 'per_line': rows}
         with open(self.d / OUT, 'a') as f: f.write(json.dumps(row, separators=(',', ':')) + '\n')
         m['sum'], m['lines'] = {}, {}
 
@@ -176,7 +186,9 @@ def run(a):
     if d.exists(): shutil.rmtree(d)  # a run that was cut off starts again: its world is gone
     (d / 'code').mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(git('archive', '--format=tar', a.commit, 'trainbot'))) as z: z.extractall(d / 'code', filter='data')
-    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set}
+    for x in a.add:  # a file that another branch has and this commit does not have yet
+        rev, name = x.split(':', 1); (d / 'code' / 'trainbot' / name).write_bytes(git('show', f'{rev}:trainbot/{name}'))
+    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add}
     (d / 'run.json').write_text(json.dumps(info)); (d / 'speed').write_text('100')
     if not a.official: os.environ['OTTD_TEST_SPEED_FILE'] = str(d / 'speed')
     exe = a.server_exe or (r'C:\Program Files\OpenTTD\openttd.exe' if a.official else str(ROOT / 'build' / 'warp' / 'openttd.exe'))
@@ -200,36 +212,41 @@ def run(a):
     print(json.dumps(info), flush=True)
 
 
-def load():
-    r = subprocess.run(['powershell', '-NoProfile', '-Command', '(Get-CimInstance Win32_Processor).LoadPercentage'], capture_output=True, text=True, **HIDDEN).stdout
-    return int(r) if r.strip().isdigit() else 0
+def room():
+    """Is there processor time and memory for another world? A starved server or bot gives wrong results."""
+    r = subprocess.run(['powershell', '-NoProfile', '-Command', '(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory'],
+                       capture_output=True, text=True, **HIDDEN).stdout.split()
+    return len(r) == 2 and float(r[0].replace(',', '.')) <= 75 and int(r[1]) >= 10 * 2 ** 20
 
 
 def queue(a):
-    """Runs jobs side by side on their own ports; starts no new one while the PC is busy. Jobs may be added to the file while it runs."""
-    slots, begun = {n: None for n in range(min(a.workers, 3))}, set()
+    """Runs jobs side by side, each on its own port. Jobs may be added to the file while it runs."""
+    ports, begun, busy = [*range(4021, 4030), *range(4051, 4060)], set(), {}
     try:
         while True:
-            jobs = [j for j in json.loads(a.jobs.read_text()) if j['dir'] not in begun and not (Path(j['dir']) / 'finished').exists()]
-            if not jobs and all(p is None or p.poll() is not None for p in slots.values()): break
-            for n, p in slots.items():
-                if (p and p.poll() is None) or not jobs or in_use(a.port + n) or in_use(a.port + 44000 + n) or load() > 70: continue
-                j = dict(jobs.pop(0)); begun.add(j['dir']); x = [sys.executable, str(HERE), 'run', j.pop('dir'), '--port', str(a.port + n), '--bridge', str(a.port + 44000 + n)]
-                for s in j.pop('set', []): x += ['--set', s]
-                if j.pop('official', False): x += ['--official']
-                for k, v in j.items(): x += ['--' + k, str(v)]
-                print(time.strftime('%H:%M:%S'), *x[3:], flush=True); slots[n] = subprocess.Popen(x, **HIDDEN); time.sleep(5)
+            plan = json.loads(a.jobs.read_text()); most = min(plan['workers'], 6)
+            jobs = [j for j in plan['jobs'] if j['dir'] not in begun and not (Path(j['dir']) / 'finished').exists()]
+            busy = {n: p for n, p in busy.items() if p.poll() is None}
+            if not jobs and not busy: break
+            if jobs and len(busy) < most and room():
+                n = next((n for n in ports if n not in busy and not in_use(n) and not in_use(n + 44000)), None)
+                if n:
+                    j = dict(jobs[0]); begun.add(j['dir']); x = [sys.executable, str(HERE), 'run', j.pop('dir'), '--port', str(n), '--bridge', str(n + 44000)]
+                    for k in ('set', 'add'):
+                        for v in j.pop(k, []): x += ['--' + k, v]
+                    if j.pop('official', False): x += ['--official']
+                    for k, v in j.items(): x += ['--' + k, str(v)]
+                    print(time.strftime('%H:%M:%S'), *x[3:], flush=True); busy[n] = subprocess.Popen(x, **HIDDEN); time.sleep(20)  # starting one costs the most
             time.sleep(5)
     finally:
-        for p in slots.values():
-            if p: p.wait()
+        for p in busy.values(): p.wait()
 
 
 # -- reading results -------------------------------------------------------------
 def rows(d): return [json.loads(x) for x in (d / OUT).read_text().splitlines()] if (d / OUT).exists() else []
 
 
-COLUMNS = ('value', 'cash', 'loan', 'result', 'trains', 'rail', 'lines', 'delivered', 'idle_cash', 'waiting', 'lost', 'crashed', 'stalls')
+COLUMNS = ('value', 'cash', 'loan', 'result', 'trains', 'rail', 'lines', 'delivered', 'idle_cash', 'waiting', 'lost', 'crashed', 'stalls', 'work_speed')
 
 
 def short(v): return '-' if v is None else f'{v:.0%}' if isinstance(v, float) else f'{v / 1000:,.0f}k' if abs(v) >= 100_000 else f'{v:,}'
@@ -253,10 +270,10 @@ def lines(a):
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); q = p.add_subparsers(required=True)
-    x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[])
-    for n, v in (('port', 4021), ('bridge', 48021), ('seed', 1), ('year', 1950), ('years', 5), ('map', 8), ('wait', 6), ('limit', 90)): x.add_argument('--' + n, type=int, default=v)
+    x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[]); x.add_argument('--add', action='append', default=[])
+    for n, v in (('port', 4021), ('bridge', 48021), ('seed', 1), ('year', 1950), ('years', 5), ('map', 8), ('wait', 6), ('limit', 150)): x.add_argument('--' + n, type=int, default=v)
     x.add_argument('--official', action='store_true'); x.add_argument('--server-exe')
-    x = q.add_parser('queue'); x.set_defaults(fn=queue); x.add_argument('jobs', type=Path); x.add_argument('--workers', type=int, default=2); x.add_argument('--port', type=int, default=4021)
+    x = q.add_parser('queue'); x.set_defaults(fn=queue); x.add_argument('jobs', type=Path)
     x = q.add_parser('compare'); x.set_defaults(fn=compare); x.add_argument('first', type=Path); x.add_argument('second', type=Path)
     x = q.add_parser('lines'); x.set_defaults(fn=lines); x.add_argument('dir', type=Path)
     x = q.add_parser('stop'); x.set_defaults(fn=lambda a: world('stop', a.dir.resolve())); x.add_argument('dir', type=Path)
