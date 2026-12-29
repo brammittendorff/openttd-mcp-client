@@ -21,7 +21,7 @@ def client(d, exe, port, bridge, company):
     c = d / 'client'; c.mkdir(parents=True, exist_ok=True)
     if not (c / 'openttd.cfg').exists():
         config(c / 'openttd.cfg', {'gui': {'autosave_interval': 0}, 'version': {'version_string': '16.0', 'ini_version': 8}})
-        config(c / 'private.cfg', {'network': {'client_name': 'trainbot'}})
+        config(c / 'private.cfg', {'network': {'client_name': os.environ.get('OTTD_BOT_NAME') or 'Emma Baker'}})
         config(c / 'secrets.cfg', {'network': {'client_secret_key': secrets.token_hex(32).upper()}})
         (d / 'bridge_token.txt').write_text(secrets.token_hex(24))
     env = {**os.environ, 'OTTD_BRIDGE_PORT': str(bridge), 'OTTD_BRIDGE_TOKEN': (d / 'bridge_token.txt').read_text()}

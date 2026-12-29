@@ -5,6 +5,7 @@ from pathlib import Path
 import psutil
 import config
 from bridge_client import BridgeClient, BridgeError
+from link import is_bot
 
 HERE, ROOT, DATA = Path(__file__).resolve().parent, config.ROOT, config.DATA
 EXE = ROOT / "build" / "out" / "openttd.exe"
@@ -160,10 +161,10 @@ class Control:
 
     # -- looking ----------------------------------------------------------
     def process(self):
-        """The bot's own game client, or None. The same check as stop_bot.ps1."""
+        """The bot's own game client, or None."""
         try:
             p = psutil.Process(int(PID_FILE.read_text(encoding="utf-8-sig")))
-            return p if os.path.normcase(p.exe()) == os.path.normcase(str(EXE)) else None
+            return p if is_bot(p, EXE) else None
         except (OSError, ValueError, psutil.Error):
             return None
 

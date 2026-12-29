@@ -292,12 +292,14 @@ def supported(c, line, V):
     A single track carries one train at a time, so there it is one on the way and one that loads."""
     if not line['double']: return 2
     import economy
+    if isinstance(line['src'], str): return max(2, len(crew_of(line, V)) - 1)  # a town: nobody knows what it can fill, so one fewer each time
     made = next((p[1] for i in c.call('industries')['industries'] if i['id'] == line['src'] for p in i['produces'] if p[0] == line['cargo']), 0)
     plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); out = plan.get('mainline', {}).get('lanes', {}).get('out')
     tiles = sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in out) + 2 * plan['stations'][0]['length'] + 7 if out else plan['stats']['distance']
     speed = {e['id']: e['speed'] for e in c.engines()}; mine = [v for v in V.values() if v['stops'] == line['stations']]
     if not mine: return 1
     # Engines that are no longer for sale are not in the list; they were slower than what is.
+    made = plan.get('supply') or made
     each = sum(v['room'] * 365 / (2 * tiles / (economy.TILES_A_DAY * speed.get(v['engine'], min(speed.values(), default=60) or 60) * .9) + 8) for v in mine) / len(mine)
     return max(1, int(made * 12 * .75 / max(each, 1) + .999) + 1)
 
@@ -334,8 +336,8 @@ def release(c, m, V, state, tick):
         if not v['in_depot'] or tick - max(p['since'], m.get('released', {}).get(str(line['id']), 0)) < 60 * DAY: continue
         if any(line['id'] in j['lines'] and not j['cleared'] for j in m['jams']): continue
         cap = m.get('caps', {}).get(str(line['id'])); m.setdefault('released', {})[str(line['id'])] = tick; keep = supported(c, line, V)
-        if cap and cap['why'] != 'queue' and tick - cap['since'] < 365 * DAY: keep = min(keep, cap['keep'])  # after a year it may try again
-        if cap: cap['keep'] = keep
+        if cap and cap['why'] != 'queue' and tick - cap['since'] < 365 * DAY: keep = cap['keep']  # after a year it may try again
+        if cap: cap['keep'] = keep = max(keep, cap['keep'])  # one poor month is no reason for fewer
         if len(crew_of(line, V)) >= keep: continue
         b = crew(c); del m['parked'][i]; save(m)
         # It left the station without finishing the order, and the depot lies on the way out: its next goal is the other end.
