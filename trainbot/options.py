@@ -18,7 +18,6 @@ import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
 
-PLATFORMS = 2     # no larger stations until a long run has shown that all trains still find their way through them
 PROVIDERS = ['stations']  # not renewal.py: in a long run it left trains standing in depots
 
 
@@ -90,22 +89,13 @@ def do(c, option, state):
     return m.hook(c, option.data['option'], state) if option.maker == 'hook' else m.do(c, option, state)
 
 
-def sensible(world, state, job):
-    """Whether a larger station can help. Trains before a loading station often wait for cargo, not for a platform."""
-    if job['after']['platforms'] > PLATFORMS: return False
-    if job['which'] == 1: return True
-    lines_ = [q for q in state['lines'] if q['state'] == 'running' and q.get('stations', [None])[0] == job['station']]
-    sizes = {e['id']: e['capacity'] for e in world.engines}; goods = {s['id']: s['cargo'] for s in world.stations}.get(job['station'], [])
-    return any(g[1] >= 2 * sizes.get(q['train']['wagon'], 0) * q['train']['wagons'] for q in lines_ for g in goods if g[0] == q['cargo'])
-
-
 def offered(c, world, state, memory, years=4):
     """What every plugged-in module proposes now."""
     out = hooks(c, world, state, memory)
     for name in PROVIDERS:
         if m := module(name, 'options', 'do'):
             for o in ask(name, 'options', c, state, *([years] if len(inspect.signature(m.options).parameters) > 2 else []), default=()):
-                if o.kind != 'station' or sensible(world, state, o.data['job']): o.maker = name; out.append(o)
+                o.maker = name; out.append(o)
     return out
 
 

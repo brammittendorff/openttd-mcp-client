@@ -413,8 +413,7 @@ def open_line(world, choice, state):
 def orders(line, plan):
     """Wait for a full load at the first station (not in a town, where people wait at both ends), pass the depot for service, unload at the other end."""
     a, z = line['stations']; full = {} if isinstance(line['src'], str) else {'full_load': True}
-    # The separate way out of a rebuilt station does not pass the depot; without an order the game picks one on the way.
-    service = [] if plan['stations'][0].get('kind') == 'through' else [{'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}}]
+    service = [] if cut_off(plan) else [{'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}}]
     return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z}}]
 
 
@@ -637,14 +636,14 @@ def looked_after(memory):
 def astray(c, world, state, memory):
     """Trains that cannot find the depot in their orders never go on to the next station: that order goes, and the game services them at any depot on their way.
 
-    Seen after a loading station got its separate way out, which does not pass the depot: its whole line drove around full for more than a year.
-    So there the depot goes out of the orders at once, and anywhere else when a train is lost for five days.
+    Seen after a loading station got a separate way out that cut off the depot: its whole line drove around full for more than a year.
+    stations.py mends such stations. Where that fails the depot goes out of the orders at once, and anywhere else when a train is lost for five days.
     """
     seen, now, did = memory.setdefault('lost', {}), day_of(world.status), False
     for q in state['lines']:
         if q['state'] != 'running': continue
         mine = trains_of(world, q); lost = [v for v in mine if v.get('lost') and not v['stopped']]; f = config.DATA / f"line_{q['id']}.json"
-        if any(v.get('orders') == 3 for v in mine) and f.exists() and json.loads(f.read_text(encoding='utf-8'))['stations'][0].get('kind') == 'through' and no_service(c, [v['id'] for v in mine]):
+        if any(v.get('orders') == 3 for v in mine) and f.exists() and cut_off(json.loads(f.read_text(encoding='utf-8'))) and no_service(c, [v['id'] for v in mine]):
             did = True; w.log(f"{q['a']} - {q['b']}: the new way out does not pass the depot, so that stop is taken out of the orders.")
         for v in mine:
             if v not in lost: seen.pop(v['id'], None)
@@ -656,6 +655,11 @@ def astray(c, world, state, memory):
         if len(old) * 2 >= len(mine) > 0 and not q.get('astray'): q['astray'] = True; save(state); w.log(f"WARNING {q['a']} - {q['b']}: {len(old)} of {len(mine)} trains are lost for a month and deliver nothing. Look at the track of this line.")
         elif q.get('astray') and not lost: q.pop('astray'); save(state); w.log(f"{q['a']} - {q['b']}: its trains find their way again.")
     return did
+
+
+def cut_off(plan):
+    """Whether the loading station still has the first kind of separate way out, from which no train can turn into the depot."""
+    return plan['stations'][0].get('kind') == 'through' and plan['stations'][0].get('ring') != 2
 
 
 def no_service(c, ids):
@@ -716,8 +720,9 @@ def grow(c, state, memory):
     s = c.status()
     if s.get('paused'): return
     options.ask('stations', 'look', c, state)
+    for sid in options.ask('stations', 'unfinished', default=()):  # a stage that was interrupted, or a way out of the first kind, which cuts off the depot
+        if day_of(s) - memory.setdefault('mended', {}).get(sid, -99) >= 30: memory['mended'][sid] = day_of(s); options.ask('stations', 'finish', c, sid)
     if any(q['state'] == 'running' for q in state['lines']): options.ask(None, astray, c, World(c), state, memory)
-    for sid in options.ask('stations', 'unfinished', default=()): options.ask('stations', 'finish', c, sid)
     for q in state['lines']:
         if q['state'] == 'building' and day_of(s) >= q.get('again', 0):
             try: finish(c, q, state); return

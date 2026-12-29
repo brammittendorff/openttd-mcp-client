@@ -246,14 +246,8 @@ class FirstLine(unittest.TestCase):
             sent.clear(); lost[0] = False; orders.update(dict.fromkeys(orders, 3)); f = config.DATA / "line_1.json"; plan = json.loads(f.read_text()); self.assertEqual(len(strategy.orders(state["lines"][0], plan)), 3)
             plan["stations"][0]["kind"] = "through"; f.write_text(json.dumps(plan)); self.assertTrue(strategy.astray(g, world.World(g), state, {})); self.assertEqual(len(sent), len(orders))
             self.assertEqual([q["name"] for q in strategy.orders(state["lines"][0], plan)], ["order_station", "order_station"])
+            plan["stations"][0]["ring"] = 2; self.assertEqual(len(strategy.orders(state["lines"][0], plan)), 3)  # mended: the depot can be reached again
         finally: strategy.Crew._post = old
-
-    def test_a_loading_station_is_not_enlarged_for_trains_that_wait_for_cargo(self):
-        import options
-        g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; real = g.stations; pile = lambda n: setattr(g, "stations", lambda: [s | {"cargo": [[1, n, 50, 0]]} for s in real()])
-        job = lambda which, platforms: {"which": which, "station": q["stations"][which], "after": {"platforms": platforms, "kind": "through"}}
-        pile(6); self.assertFalse(options.sensible(world.World(g), state, job(0, 2))); self.assertTrue(options.sensible(world.World(g), state, job(1, 2)))
-        pile(900); self.assertTrue(options.sensible(world.World(g), state, job(0, 2))); self.assertFalse(options.sensible(world.World(g), state, job(1, 4)))
 
     def test_no_more_trains_where_trains_stand_still(self):
         g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]
