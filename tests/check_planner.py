@@ -1,11 +1,12 @@
 """Independent validation of planner.py plans: replays the build steps on a virtual map and drives trains over it."""
 import sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'trainbot'))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / 'trainbot')]
 import json
 import sys
 import time
 from collections import Counter, deque
+from lanes import lane_problems
 
 STEP = {0: (-1, 0), 1: (0, 1), 2: (1, 0), 3: (0, -1)}
 # edges (NE, SE, SW, NW = 0..3) joined by each track, straight from track_type.h
@@ -77,7 +78,11 @@ def check(grid, plan):
             bad.append(f"{name} at {t} comes after signals")
         if name == "track":
             ground(t, "track")
-            claim(t, line, "track")
+            halves = rail.get(t, set()) | {a["track"]}
+            if halves not in ({2, 3}, {4, 5}):  # the two lanes may only share a tile as separate parallel halves
+                claim(t, line, "track")
+            elif len(halves) == 2 and slope(t) not in (0, 5, 7, 10, 11, 13, 14):
+                bad.append(f"two half tracks on a slope that cannot hold them at {t}")
             if t in station or t in depot or t in bridge:
                 bad.append(f"track at {t} overlaps a structure")
             if a["track"] in rail.setdefault(t, set()):
@@ -137,15 +142,15 @@ def check(grid, plan):
             bridge[t], bridge[e] = (d, e), ((d + 2) % 4, t)
         elif name == "signal":
             seen_signal = True
-            if rail.get(t) != {a["track"]}:
+            if a["track"] not in rail.get(t, ()) or rail[t] not in ({a["track"]}, {2, 3}, {4, 5}):
                 bad.append(f"signal at {t} is not on a single plain track")
                 continue
-            if t in signal:
+            if (t, a["track"]) in signal:
                 bad.append(f"two signals at {t}")
             bits = ON_TRACK[a["track"]] & (ON_TRACK[a["track"]] - 1)
             for _ in range(a["cycles"]):
                 bits = ON_TRACK[a["track"]] & ~bits
-            signal[t] = bits
+            signal[t, a["track"]] = bits
             if st["facing"] not in EDGES[a["track"]] or ALONG[a["track"], st["facing"]] != bits:
                 bad.append(f"signal at {t} does not serve direction {st['facing']}")
         else:
@@ -168,7 +173,7 @@ def check(grid, plan):
                 continue
             e = next(q for q in EDGES[k] if q != (d + 2) % 4)
             nh = heading(d, e)
-            if bend(h, nh) > 1 or (t in signal and signal[t] != ALONG[k, e]):
+            if bend(h, nh) > 1 or ((t, k) in signal and signal[t, k] != ALONG[k, e]):
                 continue
             out.append((nxt(t, e), e, nh))
         return out
@@ -198,6 +203,23 @@ def check(grid, plan):
         got = reach((one["depot"][0] + STEP[one["depot_dir"]][0], one["depot"][1] + STEP[one["depot_dir"]][1]), one["depot_dir"])
         if not all(g <= got for g in targets):
             bad.append(f"depot at {one['town']} cannot reach {two['town']}")
+
+    problems, apart = lane_problems(plan)
+    bad += problems
+    if apart != plan["stats"]["not_adjacent"]:
+        bad.append(f"{apart} tiles are not adjacent, the plan reports {plan['stats']['not_adjacent']}")
+    # nothing may have to stop with its tail on a junction place
+    for slot in plan["mainline"]["slots"]:
+        for name in ("out", "back"):
+            lane, (i, j) = plan["mainline"]["lanes"][name], slot[name]
+            room = 0
+            for q in range(i, len(lane)):
+                x, y, d, e, span = lane[q]
+                here = [k for (t, k) in signal if t == (x, y) and not span and {d ^ 2, e} == set(EDGES[k])]
+                if here and room < plan["mainline"]["train_length"]:
+                    bad.append(f"signal at {(x, y)} makes a train wait on the junction place of {name}")
+                    break
+                room += q > j and (span + 2 if span else 1 if d == e else 0.5)
 
     # each line as laid: every piece must hand over to the next one without a sharp turn
     for line in ("out", "back"):

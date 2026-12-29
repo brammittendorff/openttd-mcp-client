@@ -16,15 +16,17 @@ def _read(path):
     return out
 
 
-_env = {**_read(ROOT / ".env"), **os.environ}
+_env = {**_read(Path(os.environ.get("BOT_ENV") or ROOT / ".env")), **os.environ}  # BOT_ENV: another settings file, for tests
 get = lambda name, default="": _env.get(name) or default
 
 SERVER = get("OTTD_SERVER")                          # numeric "ip:port": the game reports the address it is really connected to
 COMPANY = int(get("OTTD_COMPANY", "1")) - 1          # .env uses the number shown in the game, the code counts from 0
 PORT = int(get("OTTD_BRIDGE_PORT", "47990"))
-RAILTYPE = int(get("BOT_RAILTYPE", "0"))             # 0 rail, 1 electric, 2 monorail, 3 maglev
-BUDGET = int(get("BOT_LINE_BUDGET", "4000000"))      # most the bot may spend on one line
-RESERVE = int(get("BOT_RESERVE", "9000000"))         # cash that always stays in the company
+_opt = lambda name: int(v) if (v := get(name)) else None
+# Optional overrides. Empty: the bot decides from what it finds in the game (see world.fill_settings).
+RAILTYPE = _opt("BOT_RAILTYPE")                      # 0 rail, 1 electric, 2 monorail, 3 maglev
+BUDGET = _opt("BOT_LINE_BUDGET")                     # most the bot may spend on one line
+RESERVE = _opt("BOT_RESERVE")                        # cash that always stays in the company
 MAX_TRAINS = int(get("BOT_MAX_TRAINS", "985"))
 UPKEEP = get("BOT_UPKEEP", "0") == "1"                # let `bot.py watch` also look after the trains
 STOPPED_DAYS = max(1, int(get("BOT_STOPPED_DAYS", "90")))   # game days a train must stand stopped before it is started

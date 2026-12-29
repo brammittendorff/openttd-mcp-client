@@ -21,6 +21,7 @@ class FakeGame:
     def __init__(self, money=10_000_000, address=LOCAL, company=2, delay=2):
         self.money, self.address, self.company, self.delay = money, address, company, delay
         self.grid, self.st, self.veh, self.queue, self.posts = {}, [], {}, [], []
+        self.prices = {"buy": 5000, "clone": 100000, "attach": 0, "start_stop": 0, "order_station": 0}
         self.fail, self.busy, self.cost, self.drop, self.next, self.on_post = {}, {}, 1000, 0, 100, None
 
     def _tick(self):
@@ -69,7 +70,7 @@ class FakeGame:
                 return {"ok": False, "error": "train in the way"}
         if name == "signal" and not (self.row(*t)[0] >> 4 == 1 and self.row(*t)[6] >> a["track"] & 1):
             return {"ok": False, "error": "there is no railway track"}
-        cost = {"buy": 5000, "clone": 100000, "attach": 0, "start_stop": 0, "order_station": 0}.get(name, self.cost)
+        cost = self.prices.get(name, self.cost)
         if test:
             return {"ok": True, "cost": cost}
         if cost > self.money:

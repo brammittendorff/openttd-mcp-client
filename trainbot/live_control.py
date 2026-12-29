@@ -327,6 +327,7 @@ class Control:
 
         def go():
             self.offer = None; self.ready()
+            self.settings()
             # A folder of its own: the real queue is never touched, so nothing here can ever be built by accident.
             box = DATA / "price"; box.mkdir(parents=True, exist_ok=True)
             for old in box.glob("*.json"):
@@ -357,6 +358,12 @@ class Control:
                     offer["ok"] = True
             self.offer = offer
         self.start_job("price", f"checking the price of {a} - {b}", go)
+
+    def settings(self):
+        """What .env leaves empty is decided from the state of the game."""
+        import world
+        with BridgeClient(port=config.PORT, token_file=config.TOKEN_FILE) as c:
+            world.fill_settings(c)
 
     def fleet(self, plan, trains):
         """Price of the trains, asked from the game without buying."""
