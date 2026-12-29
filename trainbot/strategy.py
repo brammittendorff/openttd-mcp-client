@@ -690,7 +690,7 @@ def settle(c, state):
         far = lambda v, t: abs(v['tile'][0] - t[0]) + abs(v['tile'][1] - t[1]) >= CLEAR; ends = [(p['tile'][0] + dx, p['tile'][1] + dy) for p in plan['stations'][:2] for dx in (0, p['length'] if not p['axis'] else 2) for dy in (0, p['length'] if p['axis'] else 2)]
         for i, t in list(s['at'].items()):
             v = all_.get(i)
-            if not v or v['crashed'] or far(v, t) and all(far(v, e) for e in ends) and not v['stopped']: del s['at'][i]
+            if not v or v['crashed'] or v['stopped'] and v.get('in_depot') or far(v, t) and all(far(v, e) for e in ends) and not v['stopped']: del s['at'][i]
         save(state)
         if s['at'] or not any(not v['stopped'] and not v['crashed'] for v in all_.values()): continue
         b = crew(c, s['more'] * q['train_cost'] * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = q['train']

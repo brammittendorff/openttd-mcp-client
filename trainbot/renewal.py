@@ -26,7 +26,7 @@ The caller holds data/link.lock, like for every use of the link.
 import json, time
 from dataclasses import dataclass
 
-import builder, config, economy, merge, planner, stations
+import builder, config, economy, jams, merge, planner, stations
 import lines_base as w
 from builder import DIRS, Halt
 from options import Option
@@ -407,9 +407,9 @@ def _forgotten(c, memory):
 
 def _follow(vs, memory):
     """The game gives a train a new number when it renews the engine. A train stopped in a depot that was not there when we sent another one is that one."""
-    ids = {str(v['id']) for v in vs}
+    ids, rest = {str(v['id']) for v in vs}, jams.parked()
     for i in [i for i in memory['sent'] if i not in ids]:
-        r = memory['sent'][i]; n = next((v for v in vs if v['stopped'] and v['in_depot'] and v['stops'] == r['stops'] and str(v['id']) not in memory['sent'] and v['id'] not in r['ids']), None)
+        r = memory['sent'][i]; n = next((v for v in vs if v['stopped'] and v['in_depot'] and v['stops'] == r['stops'] and str(v['id']) not in memory['sent'] and v['id'] not in r['ids'] and v['id'] not in rest), None)
         if n: del memory['sent'][i]; memory['sent'][str(n['id'])] = r
 
 
@@ -497,7 +497,7 @@ def _trains(c, b, job, memory, state):
     for q in state['lines']:
         i = str(q['id'])
         if i not in job['todo']: continue
-        wish = _wish(job['todo'][i]); mine = _fleet(c, q); job['count'].setdefault(i, len(mine)); wrong = [v for v in mine if not _right(v, wish, kinds)]
+        wish = _wish(job['todo'][i]); rest = jams.parked(); mine = [v for v in _fleet(c, q) if v['id'] not in rest]; job['count'].setdefault(i, len(mine)); wrong = [v for v in mine if not _right(v, wish, kinds)]
         price = lambda v: (v['engine'] != wish[0]) * kinds[wish[0]]['cost'] + sum(u != wish[1] for u in _cars(v, kinds)) * kinds[wish[1]]['cost']
         was = job.setdefault('old', {}).get(i, {}); now = {str(v['id']): [price(v), v['value'] if v['engine'] != wish[0] else 0] for v in wrong}
         for k in was.keys() - now.keys(): job['spent'] += was[k][0]; job['sold'] = job.get('sold', 0) + was[k][1]; w.log(f"renewal: {q['a']} - {q['b']}: train {k} is replaced, {len(wrong)} to go")
@@ -515,7 +515,7 @@ def _trains(c, b, job, memory, state):
 
 def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     """Hang the missing wagons behind trains that stand in a depot, and call the next ones in."""
-    _follow(mine, memory); sent = memory['sent']; plan = _plan(q)
+    rest = jams.parked(); _follow(mine, memory); sent = memory['sent']; plan = _plan(q)
     for v in mine:
         if str(v['id']) not in sent or not (v['stopped'] and v['in_depot']): continue
         try:
@@ -529,7 +529,7 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     free = max(1, len(mine) // 3) - sum(r['line'] == q['id'] for r in sent.values())
     for v in _fleet(c, q):
         if free <= 0: break
-        if str(v['id']) in sent or v['stopped'] or _is(v, wish, kinds): continue
+        if str(v['id']) in sent or v['stopped'] or v['id'] in rest or _is(v, wish, kinds): continue
         if _passes_depot(v, plan): free -= _send(b, v, q['id'], memory, tick)
 
 

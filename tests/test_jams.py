@@ -239,6 +239,29 @@ class Jams(unittest.TestCase):
         self.days(9); self.assertEqual(self.g.sent, [('to_depot', {'vehicle': 1})]); self.g.trains[1].update(stopped=True, in_depot=True, to_depot=False); self.days(400)
         self.assertEqual(self.g.sent, [('to_depot', {'vehicle': 1})]); self.assertTrue(jams.advice(1)['add_trains']); self.assertEqual(jams.parked(), {1})
 
+    # -- together with renewal.py
+    def renamed(self, i, n): self.g.trains[n] = self.g.trains.pop(i) | {'id': n}
+
+    def test_a_resting_train_that_the_game_renews_is_not_forgotten(self):
+        self.crowd(12); self.days(60); rest = sorted(jams.parked())
+        for k, i in enumerate(rest): self.renamed(i, 900 + k)
+        self.g.train(950, [12, 12], in_depot=True, stopped=True, stops=[3, 4]); self.days(3); self.assertEqual(jams.parked(), {900 + k for k in range(len(rest))}); self.g.trains.pop(950)
+        self.g.made = 400
+        for v in self.g.trains.values():
+            if not v['stopped']: v['speed'] = 50
+        self.days(400); self.assertLess(len(jams.parked()), len(rest)); self.assertTrue(any(i >= 900 and not v['stopped'] for i, v in self.g.trains.items()))
+
+    def test_two_records_never_take_the_same_train(self):
+        self.g.train(9, [12, 12], in_depot=True, stopped=True); r = {'line': 1, 'since': 0, 'order': None, 'stops': [1, 2], 'ids': [1, 2]}; m = {'parked': {'1': dict(r)}, 'held': {'2': dict(r)}}
+        jams.follow(m, {9: self.g.trains[9]}); self.assertEqual((list(m['parked']), list(m['held'])), (['9'], ['2']))
+        import renewal; self.addCleanup(setattr, renewal, 'STATE', renewal.STATE); renewal.STATE = self.dir / 'renewal.json'
+        (self.dir / 'renewal.json').write_text(json.dumps({'sent': {'9': {}}})); m = {'parked': {'1': dict(r)}}; jams.follow(m, {9: self.g.trains[9]}); self.assertEqual(list(m['parked']), ['1'])
+
+    def test_no_train_is_put_aside_while_its_line_is_renewed(self):
+        import renewal; self.addCleanup(setattr, renewal, 'STATE', renewal.STATE); renewal.STATE = self.dir / 'renewal.json'
+        (self.dir / 'renewal.json').write_text(json.dumps({'jobs': [{'lines': [1]}]})); self.crowd(12); self.days(60); self.assertEqual(jams.parked(), set())
+        (self.dir / 'renewal.json').write_text('{}'); self.days(60); self.assertTrue(jams.parked())
+
     # -- the frame
     def test_stop_file_and_wrong_game(self):
         self.g.train(1, [30, 10]).train(2, [34, 10]).wait(1, {'by': [2], 'held': True}).wait(2, {'by': [1], 'held': True}, {'open': True})

@@ -293,7 +293,7 @@ def act(c, m, j, d, V, rows, state, tick):
         if not test.get('ok') or test.get('cost', 0) > 0: j['tried'].append(key); continue
         # Written down first: turning twice would undo it, so a step is never repeated after a lost reply.
         j['tried'].append(key); j['acted'] = tick
-        if cmd['name'] == 'to_depot': m['parked'][str(cmd['args']['vehicle'])] = resting(state, V[cmd['args']['vehicle']], tick)
+        if cmd['name'] == 'to_depot': m['parked'][str(cmd['args']['vehicle'])] = resting(state, V[cmd['args']['vehicle']], tick, V)
         save(m); r = b._post(cmd); w.log('jam:', words if r.get('ok') else f"{words}: refused, {r.get('error')}")
         if r.get('ok'):
             if d['kind'] == 'stopped':  # that was the trouble, so the lines need no fewer trains
@@ -305,7 +305,25 @@ def act(c, m, j, d, V, rows, state, tick):
     j['rest'] = tick + REST * DAY; w.log(f"jam: {j['place']} is still stuck at {tuple(j['tile'])} and I know no more safe steps. Somebody has to look at it.")
 
 
-def resting(state, v, tick): return {'line': line_of(state, v)['id'], 'since': tick, 'order': v['order'] if v['loading'] else None}
+def resting(state, v, tick, V): return {'line': line_of(state, v)['id'], 'since': tick, 'order': v['order'] if v['loading'] else None, 'stops': v['stops'], 'ids': sorted(V)}
+
+
+def follow(m, V):
+    """The game renews an engine when the train enters a depot, and the train then has a new number. Without this it would stand there for good.
+    It is the one stopped in a depot with the same orders that was not there when we sent the old one, and that nobody else put aside."""
+    import renewal
+    theirs = set(renewal.load()['sent'])
+    for k in ('parked', 'held'):
+        for i in [i for i in m.get(k, {}) if int(i) not in V and m[k][i].get('stops')]:
+            r = m[k][i]; known = {*m.get('parked', {}), *m.get('held', {}), *theirs}
+            n = next((v['id'] for v in V.values() if v['stopped'] and v['in_depot'] and v['stops'] == r['stops'] and v['id'] not in r['ids'] and str(v['id']) not in known), None)
+            if n is not None: del m[k][i]; m[k][str(n)] = r
+
+
+def renewing():
+    """Lines whose trains renewal.py is working on: it stops some in a depot itself, so nobody else puts trains aside there."""
+    import renewal
+    return {i for j in renewal.load()['jobs'] for i in j['lines']}
 def crew_of(line, V): return [v for v in V.values() if v['stops'] == line['stations'] and not v['stopped'] and not (v['to_depot'] and str(v['id']) in load().get('parked', {}))]
 
 
@@ -328,8 +346,10 @@ def supported(c, line, V):
 
 def trim(c, m, V, state, tick):
     """Bring a line back to the number of trains its cargo supports: all that wait in the depot at once, others when they stand in the station and one waits behind them."""
+    busy = renewing()
     for n, cap in m.get('caps', {}).items():
         keep = cap['keep']
+        if int(n) in busy: continue
         line = next((q for q in state['lines'] if str(q['id']) == n), None)
         if line is None: continue
         mine = crew_of(line, V); over = len(mine) - keep; still = [v for v in mine if m['trains'][str(v['id'])]['still']]
@@ -341,7 +361,7 @@ def trim(c, m, V, state, tick):
         for name, v in go:
             if name == 'start_stop' and not next((u['speed'] == 0 and not u['stopped'] and u['tile'] == v['tile'] for u in b.c.vehicles() if u['id'] == v['id']), False): continue
             if not c.cmd(name, {'vehicle': v['id']}, test=True).get('ok'): continue
-            m['parked'][str(v['id'])] = resting(state, v, tick); save(m)
+            m['parked'][str(v['id'])] = resting(state, v, tick, V); save(m)
             if b._post({'name': name, 'args': {'vehicle': v['id']}}).get('ok'): done.append(v['id'])
             else: m['parked'].pop(str(v['id']))
         if done: w.log('jam:', f"train{'s' * (len(done) > 1)} {', '.join(map(str, done))} rest in the depot:", f"there is no work for them at {line['a']}" if cap['why'] in ('queue', 'stalled') else f"the way to {line['b']} is too busy")
@@ -349,7 +369,10 @@ def trim(c, m, V, state, tick):
 
 def release(c, m, V, state, tick):
     """Bring resting trains back one by one when there is work for them again."""
+    busy = renewing()
     for i, p in list(m['parked'].items()):
+        if p.get('why') == 'slow' and p['line'] in busy and int(i) in V and V[int(i)]['stopped'] and V[int(i)]['in_depot']:
+            b = crew(c); del m['parked'][i]; save(m); b._start(int(i)); w.log(f'jam: train {i} drives again to get its better engine'); return
         if p.get('why') == 'slow' and int(i) in V and V[int(i)]['stopped']: continue  # until somebody gives it another line or engine
         v, line = V.get(int(i)), next((q for q in state['lines'] if q['id'] == p['line']), None)
         if v is None or line is None: del m['parked'][i]; continue
@@ -416,14 +439,16 @@ def spacing(c, m, V, state, tick):
 
 def slow_ones(c, m, V, state, tick):
     """An engine that much faster ones queue behind goes to rest as soon as it is empty."""
+    busy = renewing()
     for n, b in m.get('spacing', {}).items():
         q = next((q for q in state['lines'] if str(q['id']) == n), None)
+        if int(n) in busy: continue
         for i, seen in list(b['slow'].items()):
             v = V.get(int(i))
             if q is None or v is None or v['stops'] != q['stations']: del b['slow'][i]; continue
             if sum(seen) < HELD_UP or v['load'] or v['order'] or v['to_depot'] or v['stopped'] or len(crew_of(q, V)) < 3: continue
             if not c.cmd('to_depot', {'vehicle': v['id']}, test=True).get('ok'): continue
-            m['parked'][i] = resting(state, v, tick) | {'why': 'slow'}; save(m)
+            m['parked'][i] = resting(state, v, tick, V) | {'why': 'slow'}; save(m)
             if crew(c)._post({'name': 'to_depot', 'args': {'vehicle': v['id']}}).get('ok'):
                 del b['slow'][i]; w.log(f"jam: train {i} on {q['a']} - {q['b']} is much slower than the trains behind it and goes to rest. It is not sold; a faster engine would do its work.")
             else: del m['parked'][i]
@@ -431,7 +456,7 @@ def slow_ones(c, m, V, state, tick):
 
 def gaps(c, m, V, state, tick):
     """While a line runs in a bunch, a loaded train waits in the depot beside the source until the one before it is far enough away."""
-    held = m.setdefault('held', {})
+    held, busy = m.setdefault('held', {}), renewing()
     for i in [i for i, h in held.items() if int(i) not in V or not V[int(i)]['stopped'] and not V[int(i)]['to_depot'] and tick - h['since'] > 5 * DAY]: del held[i]
     for q in state['lines']:
         b = m.get('spacing', {}).get(str(q['id'])); own = [i for i, h in held.items() if h['line'] == q['id']]
@@ -442,7 +467,7 @@ def gaps(c, m, V, state, tick):
         if ready and far >= gap:
             i = ready[0]; v = V[int(i)]; del held[i]; b['last'] = far = tick; save(m)
             crw._post({'name': 'skip_to', 'args': {'vehicle': int(i), 'position': v['orders'] - 1}}); crw._start(int(i)); far = 0; b['gone'] = {**b.get('gone', {}), i: tick}
-        if not b['on']: continue
+        if not b['on'] or q['id'] in busy: continue
         depot = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8'))['stations'][0]['depot']; gone = b['gone'] = {i: t for i, t in b.get('gone', {}).items() if int(i) in V and V[int(i)]['order']}
         for v in mine:
             i = str(v['id']); full = v['loading'] and v['last_station'] == q['stations'][0] and v['load'] >= v['room']
@@ -450,7 +475,7 @@ def gaps(c, m, V, state, tick):
             if i in held or i in gone or v['stopped'] or not (full or leaves): continue
             if far >= gap and not ready: b['last'] = tick; gone[i] = tick; far = 0; continue
             if not c.cmd('to_depot', {'vehicle': v['id']}, test=True).get('ok'): continue
-            held[i] = {'line': q['id'], 'since': tick}; save(m)
+            held[i] = {'line': q['id'], 'since': tick, 'stops': v['stops'], 'ids': sorted(V)}; save(m)
             if not crw._post({'name': 'to_depot', 'args': {'vehicle': v['id']}}).get('ok'): del held[i]
 
 
@@ -479,11 +504,12 @@ def step(c, state):
     m, tick = memory(s), s['tick']
     if 0 <= tick - m['tick'] < LOOK * DAY:
         if m.get('held') or any(b['on'] for b in m.get('spacing', {}).values()):  # trains leave between two looks
-            try: gaps(c, m, {v['id']: v for v in c.vehicles() if v['primary']}, state, tick)
+            V = {v['id']: v for v in c.vehicles() if v['primary']}; follow(m, V)
+            try: gaps(c, m, V, state, tick)
             finally: save(m)
         return closed(m, state)
     trains = [v for v in c.vehicles() if v['primary']]; V = {v['id']: v for v in trains}
-    remember(m, tick, trains); m['tick'] = tick
+    follow(m, V); remember(m, tick, trains); m['tick'] = tick
     try: spacing(c, m, V, state, tick); slow_ones(c, m, V, state, tick); gaps(c, m, V, state, tick)
     finally: save(m)
     m['queues'] = {n: m.get('queues', {}).get(n, tick) for n, g in idle(m, V, state).items() if len(g) >= 3}
