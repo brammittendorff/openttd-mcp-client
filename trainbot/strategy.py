@@ -631,7 +631,7 @@ def watch(c, state, last):
            'costs': y['costs'], 'built': y['built'], 'result_last_year': old['result'],
            'train_profit': sum(v['profit'] for v in world.trains), 'train_profit_last': sum(v['profit_last'] for v in world.trains)}
     with open(config.DATA / 'history.jsonl', 'a', encoding='utf-8') as f: f.write(json.dumps(row) + '\n')
-    waiting = ', '.join(f"{g[1]} waiting at {q['a']} ({g[2]}% rating)" for q in state['lines'] if 'stations' in q for g in goods.get(q['stations'][0], []) if g[0] == q['cargo'])
+    waiting = ', '.join(f"{g[1]} waiting at {q['a']} ({g[2]}% rating)" for q in state['lines'] if q.get('stations') for g in goods.get(q['stations'][0], []) if g[0] == q['cargo'])
     w.log(f"{s['month']}-{s['year']}: cash {world.money:,}, loan {world.loan:,}, {len(world.trains)} trains, income {y['income']:,}, costs {y['costs']:,}, "
           f"trains earned {row['train_profit']:,} this year, {row['train_profit_last']:,} last year; {waiting}")
     return now
@@ -715,7 +715,7 @@ def train_options(world, state, closed=()):
     for q in state['lines']:
         if q['state'] != 'running' or q.get('trouble') or q['src'] not in here or q['id'] in closed or q.get('settle'): continue
         mine = trains_of(world, q); wagon = next((e for e in world.engines if e['id'] == q['train']['wagon']), None)
-        if not mine and 'stations' in q:  # crashed or gone, while the track is paid for: the cheapest line there is
+        if not mine and q.get('stations'):  # crashed or gone, while the track is paid for: the cheapest line there is
             plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, made = plan['stats']['distance'], next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
             good = [o for o in economy.offers(world, plan['railtype'], q['cargo'], plan.get('supply') or made, far, far * 1.15, lambda double: 0, plan['stations'][0]['length'], 2, both=isinstance(q['src'], str))
                     if o.double == q['double'] and o.net * patience(world) > o.capital and o.need <= world.spendable]
