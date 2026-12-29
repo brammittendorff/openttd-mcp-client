@@ -632,6 +632,7 @@ def train_options(world, state, closed=()):
         # A mine that seldom sees a train gives little of its output, and then little waits too: what counts is how much is lost.
         rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
         if room < 1 or waiting < cap and lost < 2 * cap: continue
+        if waiting < cap and q['adds']: continue  # the rating follows slowly: without cargo in sight the last train must have made its round first
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
@@ -641,7 +642,8 @@ def train_options(world, state, closed=()):
         least, slow = pace(world, state, q)
         if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help" + ('.' if renews(state) else '; nothing is sold without asking you.'))
         good = [o for o in economy.offers(fast_only(world, least), plan['railtype'], q['cargo'], spare / 12 / .75, far, far * 1.15, lambda double: track, n, 1 if q['double'] else room, both=both, rated=None if both else .75)
-                if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable]
+                if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable
+                and 2 * o.wagons * o.wagon['capacity'] >= max(v.get('room') or cap for v in mine)]  # a tiny train takes as much of the track as a full one
         if not good: continue
         o = max(good, key=lambda o: o.worth)
         out.append(options.Option('trains', f"{waiting} waiting at {q['a']}" + (f', {lost:,.0f} a year lost' if lost else '') + f": {o.trains} more {o.engine['name']} with {o.wagons} {o.wagon['name']}" + ('' if q['double'] else ' and the second lane'),

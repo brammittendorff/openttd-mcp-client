@@ -380,6 +380,11 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(strategy.load()["lines"][0]["trains"], now); self.assertFalse(any(v["stopped"] for v in g.veh.values()))
         strategy.grow(g, strategy.load(), {}); self.assertEqual(len(g.veh), now)  # the new ones make their first round first
 
+    def test_a_low_rating_alone_buys_one_train_a_round(self):
+        g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 0, 20, 0]]} for s in real()]
+        q["adds"] = []; w_ = world.World(g); o, = strategy.train_options(w_, state); self.assertIn("0 waiting", o.text); self.assertGreaterEqual(2 * o.data["offer"].wagons, q["train"]["wagons"])
+        q["adds"] = [strategy.day_of(w_.status) - 20]; self.assertEqual(strategy.train_options(w_, state), []); q["adds"] = [strategy.day_of(w_.status) - 400]; self.assertEqual(len(strategy.train_options(w_, state)), 1)
+
     def single_line(self):
         """A company whose only line is single track."""
         real = economy.offers
