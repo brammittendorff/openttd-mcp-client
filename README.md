@@ -162,6 +162,18 @@ trips of about 440 tiles 18 trains of 3 tiles ran freely, with 250 tiles only 12
 three quarters of the lowest figure and refuses more. It counts the real number of platforms; that more platforms carry more trains is assumed, not
 measured.
 
+A separate line that is already there can move onto the main line. The bot looks at this by itself and offers it only when the source is expected to earn
+at least half as much again and the price is back within a few years:
+
+```
+python trainbot/move.py options                  # what could move now, and why the other lines stay
+python trainbot/move.py status
+python trainbot/move.py back --build             # undo the last move
+```
+
+The branch starts at the old station when that is possible. The old trains go to their depot and are not sold, and the old track stays. After a year on
+trial the bot compares: a line that earned less than before goes back by itself, as does one with a lost, crashed or stuck train.
+
 ## Tests
 
 `python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py` and `test_renewal.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
