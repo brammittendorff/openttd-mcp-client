@@ -18,6 +18,7 @@ import sys
 import time
 
 import config
+import economy
 import link
 import tracks
 from bridge_client import BridgeError
@@ -134,7 +135,7 @@ def world(c):
 
 def reserved_tiles(but=None):
     """Tiles of other merges, and of lines the bot is building right now."""
-    out = set().union(*(tiles_of(S['steps'] + S['gates'] + S['cuts']) for S in State.all() if S['id'] != but and S['state'] != 'dropped'))
+    out = set().union(*(tiles_of(S['steps'] + S['gates'] + S['cuts']) for S in State.all() if S['id'] != but and S['state'] not in ('planned', 'dropped')))
     for f in config.DATA.glob('claim_*.json'):
         if time.time() - f.stat().st_mtime < 400: out |= {tuple(t) for t in json.loads(f.read_text())}
     for f in config.DATA.glob('mainline_*.json'):  # the second lane of a line that has only one yet
@@ -144,14 +145,37 @@ def reserved_tiles(but=None):
     return out
 
 
-def too_busy(c, on, host, adding, dest=None):
-    """Why this many more trains on the track of `host` is too much, or None."""
-    n = sum(len(l.trains) for l in on) + adding
-    return f'{n} trains would share the track; more than {MAX_TOGETHER} was not shown to pay.' if n > MAX_TOGETHER else None
+# How much of the possible may be used before trains wait for each other. ASSUMED from headway and platform times, not measured yet.
+USE = .6
+STOP = 6                  # days a train stands at a platform to unload
+
+
+class Load:
+    """What already runs over a main line: trains a day on a lane and at each end station."""
+
+    def __init__(self, lane, end): self.lane, self.end, self.full = lane, end, ''
+
+    def room(self, summary, speed, length, shared=True):
+        """Trains of one more line that still fit. summary: of its plan; shared: does it use an end station of the main line?"""
+        v = economy.TILES_A_DAY * (speed or 100) * .85; trip = summary['round_trip'] / v + 2 * STOP
+        lane = USE * v / (3 * length + 2); end = USE * 2 / (STOP + 2 * (length + 8) / v)  # signals a train apart; two platforms, way in and out of them
+        self.full = f'the main line is full: {self.lane:.3f} of {lane:.3f} trains a day on the track, {self.end:.3f} of {end:.3f} at its busier end station'
+        return max(0, int(min([lane - self.lane] + [end - self.end] * shared) * trip))
+
+
+def load_of(engines, M, L):
+    """Load of main line M by all lines L that use its track or its stations."""
+    speed = {e['id']: e['speed'] for e in engines}; own = {p['tile'] for w in M.ways.values() for p in w}; lane, ends = 0, {M.a: 0, M.b: 0}
+    for l in L:
+        if not l.trains: continue
+        flow = len(l.trains) / (l.length / (economy.TILES_A_DAY * .85 * min(speed.get(v['engine']) or 100 for v in l.trains)) + 2 * STOP)
+        if l.id == M.id or sum(p['tile'] in own for w in l.ways.values() for p in w) > 10: lane += flow
+        for s in ends: ends[s] += flow * (s in (l.a, l.b))
+    return Load(lane, max(ends.values()))
 
 
 def in_use(): return {i for S in State.all() if S['state'] not in ('planned', 'dropped') for i in (S['guest'], S['host_id'])}
-def train_length(line): return max(2, max(math.ceil(v['parts'] / 2) for v in line.trains))
+def train_length(line): return max(2, max(math.ceil(v['length'] / 16 if 'length' in v else v['parts'] / 2) for v in line.trains))
 
 
 def gain(own, new):
@@ -252,7 +276,7 @@ def price(c, steps):
     for i in range(0, len(steps), 200):
         for s, r in zip(steps[i:i + 200], c.test_many([command(s) for s in steps[i:i + 200]])):
             if r.get('ok'): cost += max(0, r['cost'])
-            elif s['name'] != 'signal' and 'already' not in r.get('error', '').lower(): return None
+            elif s['name'] != 'signal' and 'already' not in (e := r.get('error', '').lower()) and 'train in the way' not in e: return None
     return cost
 
 
@@ -318,10 +342,10 @@ def assemble(net, G, H, facts, rt):
 class Worker:
     """Carries out one merge. All posting goes through the guarded builder of the bot."""
 
-    def __init__(self, c, S, build=False, builder=None):
+    def __init__(self, c, S, build=False, builder=None, budget=None, reserve=None):
         self.c, self.S, self.dry = c, S, not build
         if builder is None:
-            builder = self.maker()(c, config.BUDGET - S['spent'], company=config.COMPANY, server=config.SERVER, live=True, dry_run=self.dry, reserve=config.RESERVE,
+            builder = self.maker()(c, (config.BUDGET or 0) - S['spent'] if budget is None else budget, company=config.COMPANY, server=config.SERVER, live=True, dry_run=self.dry, reserve=(config.RESERVE or 0) if reserve is None else reserve,
                            log_file=config.DATA / 'merge_log.jsonl', stop_file=config.STOP)
             builder.use({'steps': [s for s in S['steps'] + S['gates'] + S['cuts'] + S['old'] + S['host']] + [{'name': 'track', 'args': {'tile': g['args']['tile'], 'track': g['on']}} for g in S['gates']]})
         self.b, self.base = builder, S['spent']
@@ -453,7 +477,7 @@ class Worker:
 
 
 class Watch:
-    """Judges trains from what the bridge shows. The game's own 'train is lost' flag is not in it, so lost means: away from its track, or no station call for long."""
+    """Judges trains from what the bridge shows. Lost means: the game says so (newer clients tell), away from its track, or no station call for long."""
     STAND = 15   # days on one tile outside a station
     ASTRAY = 5   # days seen away from the known track
 
@@ -466,18 +490,19 @@ class Watch:
         for who, vs in lines.items():
             self.days[who] = self.days.get(who, 0) + len(vs) * dt / DAY
             for v in vs:
-                i = v['id']; now.add(i); q = self.v.setdefault(i, {'tile': None, 'moved': t, 'call': t, 'st': v['last_station'], 'near': t, 'profit': v['profit'], 'speed': 0, 'stand': 0})
+                i = v['id']; now.add(i); q = self.v.setdefault(i, {'tile': None, 'moved': t, 'call': t, 'st': v['last_station'], 'near': t, 'found': t, 'profit': v['profit'], 'speed': 0, 'stand': 0})
                 if q['tile'] != v['tile'] or v['loading'] or v['stopped'] or v['in_depot']: q['moved'] = t
                 if q['st'] != v['last_station'] or v['loading']:
                     if q['st'] != v['last_station']: self.calls[who] = self.calls.get(who, 0) + 1
                     q['call'] = t
                 if v['stopped']: q['call'] = t
                 if tuple(v['tile']) in self.near: q['near'] = t
+                if not v.get('lost'): q['found'] = t
                 gain = v['profit'] - q['profit']; self.money[who] = self.money.get(who, 0) + (gain if gain > -3000 else v['profit'])  # the counter restarts at new year
                 q.update(tile=v['tile'], st=v['last_station'], profit=v['profit']); q['stand'] = max(q['stand'], t - q['moved'])
                 limit = max(150, 3 * self.longest / tiles_per_day(self.speed.get(v['engine']) or 100))
                 why = ('crashed' if v['crashed'] else f'stands still for {(t - q["moved"]) // DAY} days' if t - q['moved'] > self.STAND * DAY else
-                       f'no station call for {(t - q["call"]) // DAY} days' if t - q['call'] > limit * DAY else 'lost: away from its track' if t - q['near'] > self.ASTRAY * DAY else None)
+                       f'no station call for {(t - q["call"]) // DAY} days' if t - q['call'] > limit * DAY else 'lost' if t - q['found'] > self.ASTRAY * DAY else 'lost: away from its track' if t - q['near'] > self.ASTRAY * DAY else None)
                 if why and len(self.wrong) < 20: self.wrong.append(f'{who} train {i} at {tuple(v["tile"])}: {why}')
         for i in set(self.v) - now: del self.v[i]  # renewed or sold
 
@@ -523,8 +548,11 @@ def worker(S):
 
 
 def connect():
+    import world as now
     from bot import connect
-    return connect()
+    c, s = connect()
+    if config.BUDGET is None or config.RESERVE is None: now.fill_settings(c)
+    return c, s
 
 
 def visit():

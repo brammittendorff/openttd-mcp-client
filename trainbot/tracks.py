@@ -129,25 +129,33 @@ class Line:
 
 
 def groups(vehicles):
-    """{(station, station): [trains]} by the stations trains with shared orders were last seen at; the bridge does not tell the orders themselves."""
-    by = {}
+    """{(station, station): [trains]} by their orders. An older client does not tell orders; then by the stations that trains with shared orders were last seen at."""
+    by, out = {}, {}
     for v in vehicles:
         if v['primary']: by.setdefault(v['shared'], []).append(v)
-    out = {}
     for vs in by.values():
-        st = {v['last_station'] for v in vs} - {65535}
+        st = set(vs[0]['stops']) if 'stops' in vs[0] else {v['last_station'] for v in vs} - {65535}
         out.setdefault(tuple(sorted(st)), []).extend(vs)
     return out
 
 
 def trains_of(a, b, vehicles, hubs=(), memory=None):
     """Trains of line a-b now. Ids change when a train is renewed, so they are never stored.
-    hubs: stations several lines use; one call there says too little. memory: a dict kept by the caller to learn over several looks."""
+    Only for a client that does not tell orders: hubs are stations several lines use, where one call says too little; memory is a dict kept
+    by the caller to learn over several looks."""
     known = {} if memory is None else memory
     for v in vehicles:
-        if v['primary'] and v['last_station'] != 65535: known.setdefault(v['shared'], set()).add(v['last_station'])
-    mine = {g for g, st in known.items() if st <= {a, b} and (len(st) == 2 or not st & set(hubs))}
+        if v['primary'] and 'stops' in v: known[v['shared']] = set(v['stops'])
+        elif v['primary'] and v['last_station'] != 65535: known.setdefault(v['shared'], set()).add(v['last_station'])
+    told = {v['shared'] for v in vehicles if 'stops' in v}
+    mine = {g for g, st in known.items() if st <= {a, b} and (len(st) == 2 or st and g not in told and not st & set(hubs))}
     return [v for v in vehicles if v['primary'] and v['shared'] in mine]
+
+
+def line_between(railway, a, b, trains=()):
+    """The line between two stations as it lies on the map, or None."""
+    out, back = railway.routes(a).get(b), railway.routes(b).get(a); n = {k: v['name'] for k, v in railway.stations.items()}
+    return Line(a, b, (n[a], n[b]), out, back, list(trains)) if out and back else None
 
 
 def read_lines(grid, company, stations, vehicles):

@@ -72,7 +72,7 @@ class Game:
     def test_many(self, cmds): return [self.cmd(q['name'], q['args']) for q in cmds]
 
     def cmd(self, name, a, test=True):
-        if name in ('buy', 'clone', 'attach', 'order_station', 'start_stop', 'to_depot'): return {'ok': True, 'cost': 50} if test else self.trains(name, a)
+        if name in ('buy', 'clone', 'attach', 'order_station', 'order_service', 'start_stop', 'to_depot'): return {'ok': True, 'cost': 50} if test else self.trains(name, a)
         x, y = a['tile']; r = self.m[y, x]; k = r[0] >> 4
         if name in ('station', 'depot') and k not in (0, 4): return {'ok': False, 'error': 'in the way'}
         if name in ('track', 'track_line'):
@@ -117,7 +117,8 @@ class Game:
             if loose: loose['parts'] += 1
             else: self.train(new, 65535, a['tile'], primary=False, parts=1, engine=a['engine'])
         elif name == 'attach': V[a['to']]['parts'] += V[a['vehicle']]['parts']; self.veh.remove(V[a['vehicle']])
-        elif name == 'order_station': V[a['vehicle']]['orders'] += 1; self.full.append((a['position'], a['full_load']))
+        elif name == 'order_service': V[a['vehicle']]['orders'] += 1
+        elif name == 'order_station': V[a['vehicle']]['orders'] += 1; self.full.append((a['position'], a.get('full_load', False)))
         elif name == 'clone': self.veh.append(V[a['vehicle']] | {'id': new, 'tile': list(a['tile']), 'stopped': True, 'in_depot': True, 'last_station': 65535})
         elif name == 'start_stop': v = V[a['vehicle']]; v['stopped'] ^= True; v['in_depot'] = v['stopped']
         elif name == 'to_depot': V[a['vehicle']].update(stopped=True, in_depot=True)
@@ -283,9 +284,13 @@ class Merge(unittest.TestCase):
 
 
 class Hooks(unittest.TestCase):
+    planned = None
+
     def setUp(self):
         for f in merge.FOLDER.glob('*'): f.unlink()
-        (Path(TMP.name) / 'STOP').unlink(missing_ok=True); self.g = scene(); self.S = hook.plan(self.g, 'Newtown', '1-2', 'S2', trains=3, cargo=1)
+        (Path(TMP.name) / 'STOP').unlink(missing_ok=True); self.g = scene()
+        if not Hooks.planned: Hooks.planned = json.dumps(hook.town(self.g, 'Newtown', '1-2', 'S2', trains=3) | {'cargo': 1})
+        self.S = merge.State(json.loads(Hooks.planned)).save()
 
     def work(self, build=True): return Merge.work(self, build)
     def lines(self): return {l.id: l for l in tracks.read_lines(self.g.grid(), ME, self.g.stations(), self.g.vehicles())[1]}
@@ -299,8 +304,8 @@ class Hooks(unittest.TestCase):
         old = self.lines()['1-2'].length; self.work().reserve(); self.assertEqual(self.lines()['1-2'].length, old); self.assertEqual(len(self.g.veh), 4)
         home = self.g.st[-1]['id']; R = tracks.Railway(self.g.grid(), ME, self.g.stations()); self.assertEqual((set(R.routes(home)), home in R.routes(2)), ({2}, False))
         self.work().switch(); R = tracks.Railway(self.g.grid(), ME, self.g.stations()); self.assertEqual((set(R.routes(home)), home in R.routes(2)), ({2}, True))
-        new = [v for v in self.g.veh if v['id'] > 4]; self.assertEqual(([v['stopped'] for v in new], {(v['orders'], v['parts'], v['shared']) for v in new}), ([False] * 3, {(2, 10, 5)}))
-        self.assertEqual(self.g.full, [(0, True), (1, False)])  # waits for a full load at the mine only
+        new = [v for v in self.g.veh if v['id'] > 4]; self.assertEqual(([v['stopped'] for v in new], {(v['orders'], v['parts'], v['shared']) for v in new}), ([False] * 3, {(3, 10, 5)}))
+        self.assertEqual(self.g.full, [(0, True), (2, False)])  # waits for a full load at the mine only
         self.work().switch(); self.assertEqual(len(self.g.veh), 7)
         for v in new: v['last_station'] = 2
         self.work().back(); self.assertEqual((all(v['stopped'] for v in new), [v['stopped'] for v in self.g.veh[:4]]), (True, [False] * 4)); self.assertEqual(self.lines()['1-2'].length, old)
@@ -315,7 +320,7 @@ class Hooks(unittest.TestCase):
         g = Game(); g.station(1, 10, 40); g.station(2, 235, 40)
         for x in range(15, 235): g.rail(x, 40, 0)
         g.train(1, 1, shared=1); g.train(2, 2, shared=1)
-        with self.assertRaisesRegex(SystemExit, 'only one track'): hook.plan(g, 'Newtown', '1-2', 'S2')
+        with self.assertRaisesRegex(SystemExit, 'only one track'): hook.town(g, 'Newtown', '1-2', 'S2')
 
     def test_missing_lane_is_kept_free(self):
         (Path(TMP.name) / 'mainline_1.json').write_text(json.dumps({'built': ['out'], 'lanes': {'out': [[5, 5, 2, 2, 0]], 'back': [[9, 6, 0, 0, 0], [8, 6, 0, 0, 3]]}}))
