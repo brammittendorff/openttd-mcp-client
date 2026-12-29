@@ -1,0 +1,104 @@
+"""Works out where the world is at: year, trains that exist now, money, towns, industries, other companies, server limits.
+
+Read-only. Nothing here assumes an era or a climate: every number comes from the game that is running.
+"""
+import config
+
+
+def reserve_for(status, engines, running, own_trains):
+    """Cash that must stay in the company: half a year of fixed costs, at least one cheap engine, growing with wealth."""
+    if config.RESERVE is not None: return config.RESERVE
+    price = min((e['cost'] for e in engines if not e['wagon'] and e['cost']), default=10_000)
+    interest = status.get('loan', 0) * status['limits']['interest'] / 100
+    return int(max(price, (running + interest) / 2, status['money'] * .03))
+
+
+class World:
+    """One look at the game. Take a new one before every decision."""
+
+    def __init__(self, c):
+        s = self.status = c.status()
+        self.engines, self.trains, self.stations = c.engines(), [v for v in c.vehicles() if v['primary']], c.stations()
+        self.cargos = {q['id']: q for q in c.call('cargos')['cargos']}
+        self.industries, self.towns = c.call('industries')['industries'], c.call('towns')['towns']
+        self.bridges = c.call('bridges')['bridges']
+        r = c.call('companies'); self.companies, self.years = r['companies'], r['years']
+        self.limits, self.money, self.loan = s['limits'], s['money'], s['loan']
+        self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
+
+    @property
+    def borrowable(self): return max(0, self.status['max_loan'] - self.loan)
+
+    @property
+    def spendable(self):
+        """What may be invested now, loan included, without touching the reserve."""
+        free = max(0, self.money + self.borrowable - self.reserve)
+        return min(free, config.BUDGET) if config.BUDGET is not None else free
+
+    def railtypes(self):
+        """Rail types we may build that have an engine to run on them."""
+        have = {t for t in range(64) if self.status['railtypes'] >> t & 1 and self.locomotives(t)}
+        return sorted(have & {config.RAILTYPE} if config.RAILTYPE is not None else have)
+
+    def locomotives(self, railtype):
+        return [e for e in self.engines if not e['wagon'] and e['power'] and e['speed'] and e['railtypes'] >> railtype & 1]
+
+    def wagon(self, railtype, cargo):
+        """The largest, then lightest wagon for a cargo, or None. Wagons that must be refitted count too."""
+        w = [e for e in self.engines if e['wagon'] and e['capacity'] and e['railtypes'] >> railtype & 1 and (e['cargo'] == cargo or e['refit'] >> cargo & 1)]
+        return max(w, key=lambda e: (e['cargo'] == cargo, e['capacity'] / e['length'], -e['weight']), default=None)
+
+    def routes(self):
+        """(cargo, producing industry, accepting industry, amount a month that nobody carries yet)."""
+        for i in self.industries:
+            if i['platform']: continue
+            for cargo, made, carried in i['produces']:
+                if made <= carried or self.cargos[cargo]['town']: continue
+                for j in self.industries:
+                    if j is not i and cargo in j['accepts'] and not j['platform']: yield cargo, i, j, made - carried
+
+    def year(self, n=0):
+        """Our books of n years ago."""
+        y = self.years[n] if n < len(self.years) else {}
+        g = lambda *k: sum(y.get(x, 0) for x in k)
+        income = g('train_income', 'road_income', 'aircraft_income', 'ship_income')
+        cost = -g('train_running', 'road_running', 'aircraft_running', 'ship_running', 'property', 'interest', 'other')
+        return {'income': income, 'costs': cost, 'built': -g('construction', 'new_vehicles'), 'result': income - cost}
+
+    def report(self):
+        """The assessment in plain words."""
+        s, L, name = self.status, self.limits, lambda q: self.cargos[q]['name']
+        out = [f"It is {s['day']}-{s['month']}-{s['year']} on a map of {s['map'][0]} x {s['map'][1]} tiles.",
+               f"We have {self.money:,} in cash and a loan of {self.loan:,} (at most {s['max_loan']:,}, {L['interest']}% interest). "
+               f"{self.reserve:,} stays in reserve, so {self.spendable:,} can be invested, borrowed money included."]
+        y, last = self.year(), self.year(1)
+        out.append(f"We run {len(self.trains)} trains. Result this year {y['result']:,} (income {y['income']:,}), last year {last['result']:,}.")
+        rts = self.railtypes()
+        if not rts: out.append('No rail type has an engine for it, so no trains can run yet.')
+        for t in rts:
+            loco = sorted(self.locomotives(t), key=lambda e: e['speed'])
+            out.append(f"Engines for rail type {t}: " + '; '.join(f"{e['name']}, {e['speed']} km/h, {e['power']} hp, costs {e['cost']:,} and {e['running']:,} a year, {e['reliability']}% reliable" for e in loco) + '.')
+        big = sorted(self.towns, key=lambda t: -t['population'])
+        out.append(f"{len(big)} towns; the largest: " + ', '.join(f"{t['name']} ({t['population']:,})" for t in big[:4]) + '.')
+        made = {}
+        for i in self.industries:
+            for cargo, n, carried in i['produces']:
+                if n: m = made.setdefault(cargo, [0, 0, 0]); m[0] += 1; m[1] += n; m[2] += carried
+        out.append('Industries make each month: ' + ', '.join(f"{name(q)} {m[1]:,} at {m[0]} places ({m[2] * 100 // m[1]}% carried)" for q, m in sorted(made.items(), key=lambda x: -x[1][1])) + '.')
+        near = sum(i['own_stations'] > 0 for i in self.industries); other = sum(i['other_stations'] > 0 for i in self.industries)
+        out.append(f"{near} industries have a station of ours, {other} one of somebody else.")
+        rivals = [q for q in self.companies if not q['ours']]
+        out.append(f"{len(rivals)} other companies" + (f", the largest worth {max(q['value'] for q in rivals):,} with at most {max(q['vehicles'] for q in rivals)} vehicles." if rivals else '.'))
+        out.append(f"Server limits: trains up to {L['train_length']} tiles long and {L['trains']} in number, stations spread {L['station_spread']} tiles, breakdowns {['off', 'reduced', 'normal'][min(2, L['breakdowns'])]}.")
+        return out
+
+
+def fill_settings(c):
+    """For the commands that build passenger lines between towns: decide the settings that .env leaves empty."""
+    if None not in (config.RAILTYPE, config.BUDGET, config.RESERVE): return
+    w = World(c)
+    if config.RAILTYPE is None:
+        afford = lambda t: max((e['speed'] for e in w.locomotives(t) if e['cost'] * 4 <= max(w.spendable, 1)), default=0)
+        config.RAILTYPE = max(w.railtypes(), key=afford, default=0)
+    if config.RESERVE is None: config.RESERVE = w.reserve
+    if config.BUDGET is None: config.BUDGET = max(0, w.money - w.reserve)

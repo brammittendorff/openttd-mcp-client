@@ -379,13 +379,17 @@ class Builder:
             self._buy({"name": "attach", "args": {"vehicle": wid, "to": vid}},
                       lambda: (u := self._vehicle(vid)) and u["parts"] > have)
         for pos in range(self._vehicle(vid)["orders"], len(stops)):
-            self._buy({"name": "order_station", "args": {"vehicle": vid, "station": stops[pos], "position": pos, "full_load": full_load}},
+            stop = stops[pos] if isinstance(stops[pos], dict) else {"name": "order_station", "args": {"station": stops[pos], "full_load": full_load}}
+            self._buy({"name": stop["name"], "args": {**stop["args"], "vehicle": vid, "position": pos}},
                       lambda: (u := self._vehicle(vid)) and u["orders"] > pos)
         self._start(vid)
         return vid
 
-    def trains(self, plan, count, *, template=None, full_load=False, pass_cargo=0, mail_cargo=2):
-        """Buy `count` trains at the first station's depot; `template` is an existing train to copy."""
+    def trains(self, plan, count, *, template=None, full_load=False, pass_cargo=0, mail_cargo=2, stops=None):
+        """Buy `count` trains at the first station's depot; `template` is an existing train to copy.
+
+        stops: orders as bridge commands without vehicle and position; the two stations when left out.
+        """
         out = {"status": "dry_run", "dry_run": self.dry_run, "trains": []}
         try:
             a, b = plan["stations"][:2]
@@ -406,7 +410,7 @@ class Builder:
                 raise Halt("failed", f"station not built yet: {missing}")
             first = template
             if first is None:
-                first = self._first_train(depot, pick, [ids[tuple(a["tile"])], ids[tuple(b["tile"])]], full_load)
+                first = self._first_train(depot, pick, stops or [ids[tuple(a["tile"])], ids[tuple(b["tile"])]], full_load)
                 out["trains"].append(first)
             while len(out["trains"]) < count:
                 before = {v["id"] for v in self.c.vehicles()}
