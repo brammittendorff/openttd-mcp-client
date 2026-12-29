@@ -433,6 +433,9 @@ class FirstLine(unittest.TestCase):
         d.offer = max((o for o in d.offers if o.need <= w_.spendable), key=lambda o: o.worth); state = strategy.load(); line = strategy.open_line(w_, d, state); strategy.build(g, line, state)
         self.assertEqual(line["state"], "running"); self.assertTrue(any(n == "station" and p.get("join") == line["stations"][0] and list(p["tile"]) == a["foot"] for n, p in g.posts))
 
+    def test_the_loan_goes_back_as_soon_as_it_is_not_needed(self):
+        g = self.two_mines(); self.assertGreater(g.loan, 0); g.money = 650_000 + g.loan; strategy.grow(g, strategy.load(), {}); self.assertEqual(g.loan, 0)
+
     def test_a_line_whose_trains_are_replaced_gets_new_ones_of_the_new_kind(self):
         g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         w_ = world.World(g); o, = strategy.train_options(w_, state); o = o.data["offer"]; w_.renewing = {q["id"]}; self.assertEqual(strategy.train_options(w_, state), [])  # other rails are on their way

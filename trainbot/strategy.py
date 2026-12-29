@@ -952,6 +952,7 @@ def grow(c, state, memory):
     global MEANWHILE
     def MEANWHILE(): more_trains(c, state, memory)
     MEANWHILE(); s = c.status()
+    if s['loan'] and s['money'] - s['loan'] > 2 * s['max_loan']: bank(crew(c, 0, 0), -s['loan']); s = c.status()  # the interest buys nothing any more
     money = s['money'] - s['loan']
     # Look again when there is clearly more money than at the last look that found nothing, or after two months.
     if 'looked' in memory and money < memory['money'] and day_of(s) - memory['looked'] < (30 if memory.get('goal') else 60): return
