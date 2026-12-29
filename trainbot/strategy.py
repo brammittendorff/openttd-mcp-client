@@ -37,6 +37,7 @@ def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, trie
     rect = lambda s: [*np.min([s.at(u, v) for u in range(length) for v in (0, 1)], axis=0).tolist(), *((length, 2) if s.d % 2 == 0 else (2, length))]
     areas = c.call('catchment', list=[rect(s) for s in found])['areas'] if found else []
     good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
+    if town and not load: good = [s for s, a in zip(found, areas) if a['accepts'].get(str(cargo), 0) >= SURE] or good
     if far and not good and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
         W[:] = 0
         for a, b in at: W[b, a] = 1
@@ -50,6 +51,7 @@ def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, trie
     return sorted(good, key=lambda s: -s.houses)[:keep]
 
 
+SURE = 12     # eighths of acceptance in a town: 8 is enough today, but one house that goes would end it
 FOOT = 1_000  # what the tile beside the industry costs with the land it needs
 
 
@@ -67,8 +69,8 @@ def feet(c, kind, free, there, cargo, load, size):
     near = [(a, b) for b in range(max(1, y - 6), min(h - 1, y + size + 6)) for a in range(max(1, x - 6), min(w_ - 1, x + size + 6)) if free[b, a] and not busy[b - 1:b + 2, a - 1:a + 2].any()]; out = []
     for k in range(0, len(near), 256):
         areas = c.call('catchment', list=[[a, b, 1, 1] for a, b in near[k:k + 256]])['areas']
-        out += [t for t, q in zip(near[k:k + 256], areas) if (there['id'] in q['industries'] if load else q['accepts'].get(str(cargo), 0) >= 8)]
-    return out
+        out += [(t, q['accepts'].get(str(cargo), 0)) for t, q in zip(near[k:k + 256], areas) if (there['id'] in q['industries'] if load else q['accepts'].get(str(cargo), 0) >= 8)]
+    return ([t for t, n in out if n >= SURE] if is_town(there) and not load else []) or [t for t, _ in out]
 
 
 def put_feet(c, plan, kind, free, cargo, i, j):
@@ -596,7 +598,7 @@ def unpaid(world, q):
     far = json.loads(f.read_text(encoding='utf-8'))['stats']['distance'] if f.exists() else 100
     slow = min((e['speed'] for e in world.engines if e['id'] in {v['engine'] for v in trains_of(world, q)}), default=64); days = today - q['paid']
     made = max((p[1] for i in world.industries if i['id'] == q['src'] for p in i['produces'] if p[0] == q['cargo']), default=0)
-    fill = 30 * max((v.get('room', 0) for v in trains_of(world, q)), default=0) / (.4 * made) if made else 0  # one train at a small source waits for months
+    fill = 30 * max((v.get('room', 0) for v in trains_of(world, q)), default=0) / (.4 * made) if made and len(mine) < 3 else 0  # one train at a small source waits for months
     return days if days > max(120, 2 * (2.4 * far / (economy.TILES_A_DAY * slow * .85) + 30 + min(fill, 180))) else 0
 
 

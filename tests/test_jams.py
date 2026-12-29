@@ -52,6 +52,8 @@ class Post:
     def __init__(self, c): self.c = c
     def _post(self, cmd): return self.c.cmd(cmd['name'], cmd['args'], test=False)
     def _start(self, i): self._post({'name': 'start_stop', 'args': {'vehicle': i}})
+    def _wait(self, check): return check()
+    def _vehicle(self, i): return self.c.trains.get(i)
 
 
 class Jams(unittest.TestCase):
@@ -255,6 +257,12 @@ class Jams(unittest.TestCase):
             return real(name, a, test)
         sent = []; self.g.cmd = cmd; self.days(200); gone = [i for i, v in self.g.trains.items() if v['stopped'] or v.get('to_depot')]
         self.assertTrue(gone); self.assertLessEqual(set(gone), jams.parked())
+
+    def test_a_train_half_out_of_its_depot_is_not_put_to_rest(self):
+        self.crowd(12); self.g.trains[12]['in_depot'] = False; self.days(60)
+        self.assertFalse(self.g.trains[12]['stopped']); self.assertNotIn(12, jams.parked()); self.assertGreater(len(jams.parked()), 3)
+        i = min(jams.parked()); self.g.trains[i]['in_depot'] = False; self.days(6)  # one that an older version left like that
+        self.assertFalse(self.g.trains[i]['stopped']); self.assertNotIn(i, jams.parked())
 
     def test_a_factory_is_judged_by_its_year(self):
         (config.DATA / 'made.json').write_text(json.dumps({'5 1': [300] * 12})); self.g.made = 0; old = self.g.call

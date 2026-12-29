@@ -348,6 +348,11 @@ def supported(c, line, V):
     return max(1, int(made * 12 * .75 / max(each, 1) + .999) + 1)
 
 
+def inside(b, i):
+    """Whether a train that was just stopped stands wholly in its depot."""
+    b._wait(lambda: (v := b._vehicle(i)) and v['stopped']); return bool((b._vehicle(i) or {}).get('in_depot'))
+
+
 def trim(c, m, V, state, tick):
     """Bring a line back to the number of trains its cargo supports: all that wait in the depot at once, others when they stand in the station and one waits behind them."""
     busy = renewing()
@@ -367,14 +372,17 @@ def trim(c, m, V, state, tick):
             if name == 'start_stop' and not next((u['speed'] == 0 and not u['stopped'] and u['tile'] == v['tile'] for u in b.c.vehicles() if u['id'] == v['id']), False): continue
             if not c.cmd(name, {'vehicle': v['id']}, test=True).get('ok'): continue
             m['parked'][str(v['id'])] = resting(state, v, tick, V); save(m)
-            if b._post({'name': name, 'args': {'vehicle': v['id']}}).get('ok'): done.append(v['id'])
-            else: m['parked'].pop(str(v['id']))
+            if not b._post({'name': name, 'args': {'vehicle': v['id']}}).get('ok'): m['parked'].pop(str(v['id'])); continue
+            if name == 'start_stop' and not inside(b, v['id']): b._start(v['id']); m['parked'].pop(str(v['id'])); continue  # it was half out already, and would block the way for all
+            done.append(v['id'])
         if done: w.log('jam:', f"train{'s' * (len(done) > 1)} {', '.join(map(str, done))} rest in the depot:", f"there is no work for them at {line['a']}" if cap['why'] in ('queue', 'stalled') else f"{line['b']} does not take their cargo" if cap['why'] == 'no taker' else f"the way to {line['b']} is too busy")
 
 
 def release(c, m, V, state, tick):
     """Bring resting trains back one by one when there is work for them again."""
     busy = renewing()
+    for i in [i for i in m['parked'] if int(i) in V and V[int(i)]['stopped'] and not V[int(i)]['in_depot']]:
+        del m['parked'][i]; save(m); crew(c)._start(int(i)); w.log(f'jam: train {i} was put to rest half out of its depot and stands in the way, so it drives again'); return
     for i, p in list(m['parked'].items()):
         if p.get('why') == 'slow' and p['line'] in busy and int(i) in V and V[int(i)]['stopped'] and V[int(i)]['in_depot']:
             b = crew(c); del m['parked'][i]; save(m); b._start(int(i)); w.log(f'jam: train {i} drives again to get its better engine'); return
