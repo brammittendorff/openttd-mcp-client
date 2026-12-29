@@ -16,7 +16,7 @@ TILE_RAIL, TILE_ROAD, TILE_STATION, TILE_BRIDGE = 1, 2, 5, 9
 SIGNAL_BIT = {(0, 0): 8, (0, 2): 4, (1, 1): 8, (1, 3): 4, (2, 0): 8, (2, 3): 4,
               (3, 1): 2, (3, 2): 1, (4, 2): 4, (4, 3): 8, (5, 1): 1, (5, 0): 2}
 SIGNAL_MASK = {0: 12, 1: 12, 2: 12, 3: 3, 4: 12, 5: 3}
-TRANSIENT = re.compile(r"(train|vehicle|ship|aircraft) in the way|road works in progress", re.I)
+TRANSIENT = re.compile(r"(train|vehicle|ship|aircraft) in the way|road works in progress|\(paused\?\)", re.I)
 ALREADY = re.compile(r"already (built|flat)", re.I)
 
 

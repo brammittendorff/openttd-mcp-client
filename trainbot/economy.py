@@ -3,6 +3,7 @@ import math
 from dataclasses import dataclass, field
 
 TILES_A_DAY = .036          # per km/h: a train at 100 km/h covers 3.6 tiles a day
+HORIZON = 730               # days: money that starts coming in later than this is hardly worth waiting for
 PERIOD = 2.5                # days in one transit period of the cargo payment
 
 
@@ -28,12 +29,12 @@ def speed_on(engine, tonnes, on_slope, slope):
 class Offer:
     """One way to run a line, with what it costs and earns in a year."""
     engine: dict; wagon: dict; wagons: int; trains: int; double: bool; length: int
-    capital: float = 0; net: float = 0; carried: float = 0; days: float = 0; train_cost: float = 0
+    capital: float = 0; net: float = 0; carried: float = 0; days: float = 0; train_cost: float = 0; first: float = 0
     score: float = field(default=-math.inf)
 
     def words(self):
         return (f"{self.trains} x {self.engine['name']} with {self.wagons} {self.wagon['name']}, {'double' if self.double else 'single'} track, "
-                f"round trip {self.days:.0f} days, {self.carried:,.0f} a year")
+                f"round trip {self.days:.0f} days, {self.carried:,.0f} a year, first income after about {self.first:.0f} days")
 
 
 def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platform, max_trains=12):
@@ -58,16 +59,16 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
             cap = n * load; stop = 4  # days to load or unload once the cargo is there
             for double in (False, True):
                 for k in range(1, (max_trains if double else 1) + 1):
-                    trip = there + back + 2 * stop; possible = k * cap * 365 / trip
-                    # Always a train waiting gives a good station rating, long gaps a poor one.
-                    rating = min(.70, .48 + .22 * min(1, possible / max(supply * 12 * .7, 1)))
-                    carried = min(possible, supply * 12 * rating)
-                    o = Offer(e, wagon, n, k, double, platform, days=trip, carried=carried)
+                    trip = there + back + 2 * stop; away = max(0, trip / k - stop)
+                    # The station rating falls while no train stands there (measured: about 35% with one train that is away for 90 days).
+                    rating = max(.25, .75 - .0045 * away); fill = cap / max(supply / 30.4 * rating, .01)
+                    possible = k * cap * 365 / trip; carried = min(possible, supply * 12 * rating)
+                    o = Offer(e, wagon, n, k, double, platform, days=trip, carried=carried, first=fill + there + stop)
                     o.train_cost = e['cost'] + n * wagon['cost']; o.capital = line_cost(double) + k * o.train_cost
                     life = max(5, e['life'] / 365)
                     o.net = income(cargo, carried, distance, there + stop) - k * (e['running'] + n * wagon['running'] + o.train_cost / life) \
                         - o.capital * world.limits['interest'] / 100 - line_cost(double) * .01
-                    o.score = o.net / (o.capital + money) if o.capital <= money else -math.inf
+                    o.score = o.net * max(.1, 1 - o.first / HORIZON) / (o.capital + money / 4) if o.capital <= money else -math.inf
                     yield o
                     if possible > supply * 12 * .7 * 1.3: break
 

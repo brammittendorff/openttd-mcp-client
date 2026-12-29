@@ -73,14 +73,15 @@ def rough(world, price, railtype, platforms, coal):
 
 
 def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=()):
-    """Plan and price one route for real; None when it cannot be built."""
+    """Plan and price one route for real. A text instead of a Choice says why it cannot be built."""
     kind, free, _ = planner.masks(grid, blocked); n = guess.length
     mid = lambda q: (q['tile'][0] + q['w'] // 2, q['tile'][1] + q['h'] // 2)
     sites = [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False)]
-    if not all(sites): return None
+    for q, found in zip((i, j), sites):
+        if not found: return f"no flat free land for a {n}-tile station at {q['name']}"
     old, planner.MAX_SPAN = planner.MAX_SPAN, min(20, max((b[3] for b in world.bridges), default=1))
     try: plan = planner.plan_route(grid, mid(i), mid(j), railtype, n, blocked, (i['name'], j['name']), sites=sites, bridges=world.bridges, speed=guess.engine['speed'])
-    except planner.PlanError: return None
+    except planner.PlanError as e: return str(e)
     finally: planner.MAX_SPAN = old
     plan = json.loads(json.dumps(plan, default=w.plain))
     crew = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, dry_run=True, stop_file=config.STOP)
@@ -92,7 +93,7 @@ def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=()):
     if price[False] == math.inf: return Choice(cargo, i, j, plan, None)
     s = plan['stats']; tiles = sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in plan['mainline']['lanes']['out']) + 2 * n + 7
     o = economy.best(economy.offers(world, railtype, cargo, amount, s['distance'], tiles, price.__getitem__, n))
-    return Choice(cargo, i, j, plan, o) if o else None
+    return Choice(cargo, i, j, plan, o) if o else f"needs about {price[False] + guess.train_cost:,.0f}, more than there is"
 
 
 def choose(c, world, say=print):
@@ -108,9 +109,10 @@ def choose(c, world, say=print):
             _, cargo, i, j, amount, guess = r; blocked = []
             for _ in range(5):
                 d = detail(c, world, grid, t, cargo, i, j, amount, guess, blocked)
-                if d is None or d.offer: break
+                if isinstance(d, str) or d.offer: break
                 blocked += [tuple(f['tile']) for f in d.plan['failures']]
-            if d is None or d.offer is None: say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}: no route, or not enough money"); continue
+            if isinstance(d, str) or d.offer is None:
+                say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}: {d if isinstance(d, str) else d.plan['failures'][0]['error']}"); continue
             say(f"  {world.cargos[cargo]['name']}: {i['name']} ({amount:.0f} a month) - {j['name']}, {d.plan['stats']['distance']} tiles: costs about "
                 f"{d.offer.capital:,.0f}, earns about {d.offer.net:,.0f} a year ({d.rate:.0%}). {d.offer.words()}")
             found.append(d)
@@ -176,6 +178,7 @@ def build(c, line, state):
     world = World(c); b = crew(c, 0, world.reserve); b.use(plan); b.pick = line['train']
     ours = [v for v in world.trains if v['id'] not in line['before']]
     e = b.estimate(steps); todo = e['cost'] * 1.06 + 150 * e['unpriced']
+    if e['failures'] and not e['existing']: line['state'] = 'given up'; line['reason'] = e['failures'][0]['error']; save(state)
     if e['failures']: raise Halt('failed', e['failures'][0]['error'], tile=e['failures'][0]['tile'])
     trains = max(0, line['trains'] - sum(not v['stopped'] for v in ours)) * line['train_cost']
     b.budget = int((todo + trains) * 1.25 + 5_000)
@@ -202,7 +205,7 @@ def build(c, line, state):
 
 
 def watch(c, state, last):
-    """Report once a game month, and give the bank back what is not needed."""
+    """Report once a game month. Once the line earns, give the bank back what is not needed."""
     s = c.status(); now = (s['year'], s['month'])
     if now == last: return now
     world = World(c); y, old = world.year(), world.year(1); goods = {q['id']: q['cargo'] for q in world.stations}
@@ -213,13 +216,19 @@ def watch(c, state, last):
     waiting = ', '.join(f"{g[1]} waiting at {q['a']} ({g[2]}% rating)" for q in state['lines'] if 'stations' in q for g in goods.get(q['stations'][0], []) if g[0] == q['cargo'])
     w.log(f"{s['month']}-{s['year']}: cash {world.money:,}, loan {world.loan:,}, {len(world.trains)} trains, income {y['income']:,}, costs {y['costs']:,}, "
           f"trains earned {row['train_profit']:,} this year, {row['train_profit_last']:,} last year; {waiting}")
-    if world.loan and world.money - 2 * world.reserve >= s['loan_interval']: bank(crew(c, 0, world.reserve), 2 * world.reserve - world.money)
+    if world.loan and y['income'] + old['income'] > 0 and world.money - 2 * world.reserve >= s['loan_interval']: bank(crew(c, 0, world.reserve), 2 * world.reserve - world.money)
     return now
 
 
 def start(c, act):
     """Assess, then finish an open line or choose and build one. False when there is nothing to watch."""
-    state, world = load(), World(c); say = lambda t: print(t, flush=True); say('\n'.join(world.report()))
+    state, world, say = load(), World(c), lambda t: print(t, flush=True)
+    if act and world.status.get('paused'):
+        say('The game is paused; the bot waits until it runs.')
+        while c.status().get('paused'):
+            if config.STOP.exists(): raise Halt('stopped', 'data/STOP exists')
+            time.sleep(1)
+    say('\n'.join(world.report()))
     todo = [q for q in state['lines'] if q['state'] == 'building']
     if todo:
         say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'play --build finishes it.'))
@@ -235,8 +244,7 @@ def start(c, act):
         try: build(c, line, state); return True
         except Halt as h:
             w.log('halted:', h.status, h.reason)
-            if h.status != 'failed': raise
-            if line['state'] == 'building': line['state'] = 'given up'; save(state)
+            if line['state'] != 'given up': raise  # part of it stands: the next start finishes it
     return False
 
 
@@ -247,8 +255,13 @@ def play(connect, act, once=False, pause=5):
         with link.Lock(config.DATA / 'link.lock', wait=60):
             c, _ = connect()
             with c: return fn(c)
-    if not held(lambda c: start(c, act)) or once: return
+    try:
+        if not held(lambda c: start(c, act)) or once: return
+    except Halt as h: w.log('halted:', h.status, h.reason, '- run play --build again to go on'); raise SystemExit(1)
     last = None
     while not config.STOP.exists():
-        last = held(lambda c: watch(c, load(), last)); time.sleep(pause)
+        try: last = held(lambda c: watch(c, load(), last))
+        except link.Busy: pass  # another command is at work
+        except Halt as h: w.log('halted:', h.status, h.reason)
+        time.sleep(pause)
     w.log('data/STOP exists: stopped')

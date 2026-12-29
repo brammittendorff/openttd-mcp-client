@@ -93,9 +93,13 @@ class World:
         return out
 
 
+AUTO = {n for n in ('RAILTYPE', 'BUDGET', 'RESERVE') if getattr(config, n) is None}
+
+
 def fill_settings(c):
-    """For the commands that build passenger lines between towns: decide the settings that .env leaves empty."""
-    if None not in (config.RAILTYPE, config.BUDGET, config.RESERVE): return
+    """For the commands that build passenger lines between towns: decide the settings that .env leaves empty, from the state of now."""
+    if not AUTO: return
+    for n in AUTO: setattr(config, n, None)
     w = World(c)
     if config.RAILTYPE is None:
         afford = lambda t: max((e['speed'] for e in w.locomotives(t) if e['cost'] * 4 <= max(w.spendable, 1)), default=0)

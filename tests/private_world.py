@@ -4,7 +4,7 @@
   python tests/private_world.py stop DIR
 
 The bot client founds a new company with the normal starting loan; nobody gives it money. DIR/bot.env holds the settings for bot.py:
-set BOT_ENV=DIR/bot.env first. --speed above 100 only works with a test build of the server (see tests/fast_server.patch).
+set BOT_ENV=DIR/bot.env first. --speed above 100 only works with a test build of the server (see --speed in tests/fast_server.patch).
 """
 import argparse, os, secrets, subprocess, sys, time
 from pathlib import Path
@@ -46,7 +46,15 @@ def start(a):
     (d / 'server.pid').write_text(str(p.pid)); time.sleep(a.wait)
     client(d, a.exe, a.port, a.bridge, None)
     (d / 'bot.env').write_text(f'OTTD_SERVER=127.0.0.1:{a.port}\nOTTD_COMPANY=1\nOTTD_BRIDGE_PORT={a.bridge}\nBOT_DATA={d}\n')
-    print('started', d)
+    sys.path.insert(0, str(ROOT / 'trainbot'))
+    from bridge_client import BridgeClient, BridgeError
+    for _ in range(90):  # until the client is in its new company
+        try:
+            with BridgeClient(a.bridge, d / 'bridge_token.txt') as c:
+                if c.status().get('money') is not None: print('ready', d); return
+        except BridgeError: pass
+        time.sleep(1)
+    sys.exit(f'The client did not get into the game, see {d}')
 
 
 def stop(a):
