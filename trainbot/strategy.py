@@ -595,6 +595,7 @@ def train_options(world, state, closed=()):
         both = isinstance(q['src'], str)
         waiting = min(next((g[1] for g in goods.get(s, []) if g[0] == q['cargo']), 0) for s in (q['stations'] if both else q['stations'][:1]))
         made = plan.get('supply') or next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
+        if here[q['src']].get('turns'): made = world.usual(here[q['src']], q['cargo'])  # a factory works in batches: only its year counts
         pairs = min(p.get('platforms', 2) for p in plan['stations'][:2]) / 2  # a larger station handles more trains
         room = min(int(min(12 * pairs, trip / 5 * pairs, q.get('room', 99))) - len(mine), world.slots, 3)
         # A mine that seldom sees a train gives little of its output, and then little waits too: what counts is how much is lost.
@@ -604,7 +605,7 @@ def train_options(world, state, closed=()):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
         q.pop('stuck', None); carried = sum(v.get('room') or cap for v in mine) * 365 / trip
-        spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting; track = 0 if q['double'] else track_cost(q)
+        spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting / 2; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
         least, slow = pace(world, state, q)
         if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help; nothing is sold without asking you.")
