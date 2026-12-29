@@ -347,7 +347,7 @@ class Worker:
         if builder is None:
             builder = self.maker()(c, (config.BUDGET or 0) - S['spent'] if budget is None else budget, company=config.COMPANY, server=config.SERVER, live=True, dry_run=self.dry, reserve=(config.RESERVE or 0) if reserve is None else reserve,
                            log_file=config.DATA / 'merge_log.jsonl', stop_file=config.STOP)
-            builder.use({'steps': [s for s in S['steps'] + S['gates'] + S['cuts'] + S['old'] + S['host']] + [{'name': 'track', 'args': {'tile': g['args']['tile'], 'track': g['on']}} for g in S['gates']]})
+            builder.use({'steps': [s for s in S['steps'] + S['gates'] + S['cuts'] + S['old'] + S['host'] + S.get('known', [])] + [{'name': 'track', 'args': {'tile': g['args']['tile'], 'track': g['on']}} for g in S['gates']]})
         self.b, self.base = builder, S['spent']
 
     def maker(self):
@@ -465,7 +465,7 @@ class Worker:
         S = self.S; speed = {e['id']: e['speed'] for e in self.c.engines()}; near = {tuple(t) for t in S['route']}
         for s in self.c.stations():
             if s['id'] in S['stations'] + S['host_stations']: x, y = s['tile']; near |= {(i, j) for i in range(x - 20, x + s['w'] + 20) for j in range(y - 20, y + s['h'] + 20)}
-        W = Watch(near, S['longest'], speed); t0 = said = None; known = {}
+        main = {tuple(t) for q in S.get('lanes', []) for t in q}; W = Watch(near, S['longest'], speed, {s['id']: s for s in self.c.stations()}, main); t0 = said = None; known = {}
         while True:
             t, V = read(); t0, said = t if t0 is None else t0, t if said is None else said
             lines = {'guest': self.guests(V, known), 'host': tracks.trains_of(*S['host_stations'], V, S['hubs'], known)}
@@ -481,9 +481,15 @@ class Watch:
     STAND = 15   # days on one tile outside a station
     ASTRAY = 5   # days seen away from the known track
 
-    def __init__(self, near, longest, speed):
+    def __init__(self, near, longest, speed, stations=None, main=()):
+        self.stations, self.main = stations or {}, main
         self.near, self.longest, self.speed, self.wrong, self.t0, self.t = near, longest, speed, [], None, None
         self.v, self.calls, self.days, self.money = {}, {}, {}, {}
+
+    def queues(self, who, v):
+        """Empty and near the station where it loads: it waits for cargo. For a hooked train that is no excuse on the main line itself."""
+        s = self.stations.get(v['stops'][0]) if v.get('stops') else None; (x, y), (u, w) = v['tile'], s['tile'] if s else (0, 0)
+        return bool(s) and not v['load'] and u - 25 <= x < u + s['w'] + 25 and w - 25 <= y < w + s['h'] + 25 and (who == 'host' or (x, y) not in self.main)
 
     def see(self, t, lines):
         self.t0 = t if self.t0 is None else self.t0; dt = t - (self.t or t); self.t = t; now = set()
@@ -496,6 +502,7 @@ class Watch:
                     if q['st'] != v['last_station']: self.calls[who] = self.calls.get(who, 0) + 1
                     q['call'] = t
                 if v['stopped']: q['call'] = t
+                if self.queues(who, v): q['moved'] = q['call'] = t
                 if tuple(v['tile']) in self.near: q['near'] = t
                 if not v.get('lost'): q['found'] = t
                 gain = v['profit'] - q['profit']; self.money[who] = self.money.get(who, 0) + (gain if gain > -3000 else v['profit'])  # the counter restarts at new year
@@ -547,11 +554,12 @@ def worker(S):
     return hook.Hook
 
 
-def connect():
+def connect(fill=True):
+    """fill: fix the settings that .env leaves empty now. Not for work that plans with borrowed money, whose budget grows."""
     import world as now
     from bot import connect
     c, s = connect()
-    if config.BUDGET is None or config.RESERVE is None: now.fill_settings(c)
+    if fill and (config.BUDGET is None or config.RESERVE is None): now.fill_settings(c)
     return c, s
 
 
