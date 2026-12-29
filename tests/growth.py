@@ -263,12 +263,22 @@ def compare(a):
 
 
 def lines(a):
-    R = rows(a.dir); f = a.dir / 'estimates.jsonl'
+    """Per line: the estimate, then per year what it got. 'left' is what the cargo that stayed behind would have paid at a 70% rating, before the price of more trains."""
+    R = rows(a.dir); f = a.dir / 'estimates.jsonl'; total = {}
     for e in (json.loads(x) for x in f.read_text().splitlines()) if f.exists() else ():
+        hope = e['income'] - e['running']; pays = e['income'] / max(e['carried'], 1)
         print(f"line {e['line']} {e['cargo']} {e['distance']} tiles, {e['trains']} x {e['engine']} + {e['wagons']}, {'double' if e['double'] else 'single'}, {e['when'][1]}-{e['when'][0]}, made {e['made']} a month; "
-              f"expected: income less running {e['income'] - e['running']:,}, net {e['net']:,}, capital {e['capital']:,}, carried {e['carried']:,}, round trip {e['round_trip']} days")
+              f"expected: income less running {hope:,}, capital {e['capital']:,}, carried {e['carried']:,}, round trip {e['round_trip']} days")
         for r in R:
-            if q := r['per_line'].get(str(e['line'])): print('   ', r['year'], json.dumps(q))
+            if not (q := r['per_line'].get(str(e['line']))): continue
+            left = round(max(0, 8.4 * (e['made'] or 0) - q['delivered']) * pays); whole = r['year'] > e['when'][0]
+            print(f"    {r['year']} earned {q['profit']:>8,} ({q['profit'] / max(hope, 1):.0%} of estimate{'' if whole else ', part of a year'}), {q['trains']} trains, delivered {q['delivered']:,}, "
+                  f"rating {q['rating']}%, {q['heap']} waiting, trains standing {q['waiting']:.0%}, loading {q['loading']:.0%}, left {left:,}")
+            if whole:
+                t = total.setdefault((r['year'], 'above 100k' if e['capital'] > 100_000 else 'below 100k'), [0] * 5)
+                for k, v in enumerate((1, e['capital'], hope, q['profit'], left)): t[k] += v
+    for (year, size), (n, price, hope, got, left) in sorted(total.items()):
+        print(f"{year}, {n} lines {size}: price {price:,}, expected {hope:,}, earned {got:,} ({got / max(hope, 1):.0%} of estimate, {got / price:.0%} of price), left {left:,}")
 
 
 if __name__ == '__main__':
