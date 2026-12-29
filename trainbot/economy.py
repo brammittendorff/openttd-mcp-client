@@ -82,9 +82,12 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
                 for k in range(1, (max_trains if double else 1) + 1):
                     trip = there + back + 2 * stop; away = max(0, trip / k - stop)
                     # The station rating falls while no train stands there (measured: about 35% with one train that is away for 90 days).
-                    rating = max(.25, .75 - .0045 * away); fill = cap / max(supply / 30.4 * rating, .01)
+                    rating = max(.25, .75 - .0045 * away)
+                    # Between towns no train stands waiting, so fewer people come (measured: 34 to 52% with one to three trains), and the first months are quiet.
+                    if both: rating = max(.15, .5 - .003 * away)
+                    fill = cap / max(supply / 30.4 * rating, .01)
                     possible = k * cap * 365 / trip; carried = min(possible, supply * 12 * rating)
-                    o = Offer(e, wagon, n, k, double, platform, rate=rate, days=trip, carried=carried, first=(stop if both else fill) + there + stop)
+                    o = Offer(e, wagon, n, k, double, platform, rate=rate, days=trip, carried=carried, first=(90 if both else fill) + there + stop)
                     if both: carried *= 2; o.carried = carried
                     o.train_cost = e['cost'] + n * wagon['cost']; o.capital = line_cost(double) + k * o.train_cost
                     life = max(5, e['life'] / 365)
