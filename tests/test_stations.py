@@ -354,6 +354,19 @@ class Load(unittest.TestCase):
         st.look(game, state, [self.train(1, 7) | {"load": 90}], 9000)
         self.assertEqual(st.proving(), [])
 
+    def test_three_sources_alone_are_no_reason_to_rebuild(self):
+        game = Yard()
+        state = Rebuild.lines(self, game)
+        state["lines"] = [state["lines"][0] | {"cargo": 1, "train": {"wagon": 9, "wagons": 5}}] * 3
+        train = self.train(1, 6) | {"engine": 1, "length": 48, "profit": 9000, "profit_last": 9000}
+        world = SimpleNamespace(engines=[{"id": 9, "capacity": 20, "speed": 0}, {"id": 1, "speed": 112}], stations=[], trains=[train], limits={"interest": 2})
+        real, st.earns = st.earns, lambda *a: 20_000
+        try:
+            row = next(r for r in st.status(game, state, 0, world) if r["station"] == 7)
+        finally:
+            st.earns = real
+        self.assertEqual(row["advice"], "fine", row)
+
     def test_trains_that_queue_for_cargo_do_not_need_platforms(self):
         line = {"cargo": 1, "train": {"wagon": 9, "wagons": 5}}
         for waiting, wanted in ((59, False), (150, True)):

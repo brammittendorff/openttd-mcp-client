@@ -533,12 +533,14 @@ def status(c, state, more=0, world=None):
                 gain = each * (trains * (wait - detour) + max(0, min(room, max(more, math.ceil(trains / 4))) - now)) - job['price'] * world.limits['interest'] / 100
                 best = {'price': job['price'], 'trains': room, 'gain': round(gain), 'job': job, 'will': round(can, 1)}
                 if can >= need: break
-            if best is None: row.update(advice=other, reason=why + '. More platforms would not help, the track to the entry is the limit')
+            if best is None and soon < WARN: pass
+            elif best is None: row.update(advice=other, reason=why + '. More platforms would not help, the track to the entry is the limit')
+            elif soon < WARN and (best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK): row['reason'] += '. A separate way in and out does not pay yet: it makes every trip longer'
             elif best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK: row.update(advice=other, reason=why + f". Enlarging for {best['price']:,} would take too long to pay back")
             else:
                 a = best['job']['after']
                 row.update(best, advice='enlarge', reason=why + f". {a['platforms']} platforms of {a['length']} tiles" + (' with a separate way in and out' if a['kind'] == 'through' else '') + f" handle {best['will']}")
-        except NoRoom as e: row.update(advice=other, reason=why + f'. No room to enlarge: {e}')
+        except NoRoom as e: row.update(advice=other if soon >= WARN else 'fine', reason=why + f'. No room to enlarge: {e}')
     return sorted(out, key=lambda r: -r['soon'])
 
 
