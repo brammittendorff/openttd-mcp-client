@@ -294,7 +294,7 @@ def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     picks.sort(key=lambda d: -d.rate); income = daily(world)
     if world.ahead:  # everything on one scale: years until the price is back, the time to save for it included
         wait = lambda o: (o.need - world.spendable) / income / 365
-        dear = [(o.payback + wait(o), wait(o) * 365, o, d) for d in found for o in d.offers if world.spendable < o.need <= world.spendable + world.ahead]
+        dear = [(o.payback + wait(o), wait(o) * 365, o, d) for d in found for o in d.offers if o.payback < patience(world) and world.spendable < o.need <= world.spendable + world.ahead]
         if dear and min(dear, key=lambda q: q[0])[0] < min(.9 * picks[0].offer.payback if picks else math.inf, versus):
             pay, days, o, d = min(dear, key=lambda q: q[0]); memory['short'] = max(1_000, o.need - world.spendable)
             return [], (f"Saving about {days:.0f} days for {d.src['name']} - {d.dst['name']}: {o.capital:,.0f}, earns about {o.net:,.0f} a year and is back in {pay:.1f} years"
@@ -574,7 +574,6 @@ def grow(c, state, memory):
             for v in trains_of(World(c), q):
                 if v['stopped'] and list(v['tile']) == list(plan['stations'][0]['depot']): b._start(v['id'])
             q['adding'] = False; save(state)
-    if options.ask('renewal', 'step', c, state): return
     money = s['money'] - s['loan']
     # Look again when there is clearly more money than at the last look that found nothing, or after two months.
     if 'looked' in memory and money < memory['money'] and day_of(s) - memory['looked'] < 60: return

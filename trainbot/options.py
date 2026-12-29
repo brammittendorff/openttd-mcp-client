@@ -5,7 +5,6 @@ A module in PROVIDERS offers investments:
   options(c, state) -> list of Option       (or options(c, state, years): what pays back within so many) reads only; price and gain (profit a year) in pounds, days until the money starts to come in
   do(c, option, state)                      builds it, keeps play.json up to date, raises builder.Halt when it could not
 jams.step(c, state) -> ids of lines that must not get more trains; it may also clear a jam.
-renewal.step(c, state) goes on with trains on their way to a depot; it is called on every round. renewal.committed(): money its open work still needs.
 A module that is not there yet is skipped.
 """
 import importlib
@@ -17,8 +16,7 @@ import config
 import lines_base as w
 from builder import Halt
 
-PROVIDERS = ['stations', 'renewal']
-RAILS = {1}      # rail types renewal may convert to: only the change that was seen to work in a real game
+PROVIDERS = ['stations']  # not renewal.py: in a long run it left trains standing in depots
 
 
 @dataclass
@@ -85,7 +83,7 @@ def offered(c, world, state, memory, years=4):
     for name in PROVIDERS:
         if m := module(name, 'options', 'do'):
             for o in ask(name, 'options', c, state, *([years] if len(inspect.signature(m.options).parameters) > 2 else []), default=()):
-                if o.data.get('kind') != 'rail' or o.data.get('railtype') in RAILS: o.maker = name; out.append(o)
+                o.maker = name; out.append(o)
     return out
 
 
