@@ -128,10 +128,20 @@ without steady income first takes the maximum loan and builds the lines (up to t
 reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line.
 `BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that it keeps going without a fixed number of lines: whenever there is spare cash it adds trains where cargo waits, or builds the next line.
 
-**Renewal** (`trainbot/renewal.py`) is the part of the growth loop that keeps the trains modern. Trains near their maximum age are replaced one at a
-time, in the depot they pass anyway, with their orders and cargo; a train is never sold without its successor. Better engines, longer trains and other
-rails (electric, monorail, maglev) are offered to the loop when they pay back. For monorail and maglev all trains of the line first gather in the
-depot; if the money for track and trains together is not there by then, they simply drive on. `data/renewal.json` remembers open work.
+**Renewal** (`trainbot/renewal.py`) is the plug-in of the growth loop that keeps the trains modern. Only one system replaces trains: the game itself.
+The bot leaves the company setting "autorenew vehicle when it gets old" on and sets it to six months before the maximum age, with the cash reserve as the money it must leave.
+The game then buys the same engine again during a normal service visit, in one command that keeps orders and cargo. So the train never stands still, and
+it goes on when the bot is not running. A second system that stops trains to renew them would get in its way: the game gives a renewed train a new
+number, and the bot would lose track of it.
+
+The bot adds the choices the game cannot make. It names a follower for an engine that is no longer sold, and lets the game swap engines or wagons of one line
+for better ones when that pays back. Only to make trains longer, it stops them in their depot, a third of the line at most; one that is left there
+is started again after a few days and reported in the log.
+
+Rails: for electric rail the track goes first, the old trains keep running on it. For monorail and maglev all trains of all lines that share the rails
+first gather in the depots. If the money for track and trains together is not there by then, they simply drive on. Otherwise the track is converted and
+every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
+as they are, and the log says why. `data/renewal.json` remembers open work.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
 `tests/private_world.py` starts a private test world on your own PC.
