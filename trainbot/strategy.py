@@ -103,6 +103,14 @@ def lay_feet(b, plan, line):
                     (config.DATA / f"line_{line['id']}.json").write_text(json.dumps(plan), encoding='utf-8')
 
 
+def scrap(b, plan):
+    """Clear what was built for a line that failed. First the joined tiles: with those a station is not recognised."""
+    for s in b.log_built:
+        if 'join' not in s['args'] or b._tile(s['args']['tile'])[0] >> 4 != builder.TILE_STATION: continue
+        b.c.cmd('clear', {'tile': list(s['args']['tile'])}, test=False); b._wait(lambda: b._tile(s['args']['tile'])[0] >> 4 != builder.TILE_STATION)
+    b.log_built = [s for s in b.log_built if 'join' not in s['args']]; lines.scrap(b)
+
+
 def stations_ring(kind):
     """(y, x) of every tile next to a station, corners included."""
     s = kind == 5; ring = np.zeros_like(s)
@@ -542,14 +550,14 @@ def build(c, line, state):
     if any(s.get('foot') for s in plan['stations']):  # what can be refused comes first, before the track is paid for
         first = b.build(dict(plan, steps=[q for q in steps if q['name'] == 'station'])) if not line.get('stations') else {'status': 'done'}
         if first['status'] == 'done':
-            try: named(); lay_feet(b, plan, line)
+            try: named(); lay_feet(b, plan, line); steps = [q for q in steps if q['name'] != 'station']  # with a tile more they no longer look as planned
             except Halt as h:
-                if h.status == 'failed' and not ours and not any(b.exists(q) for q in steps if q['name'] == 'track'): lines.scrap(b); line.pop('stations', None); line['state'] = 'given up'; line['reason'] = h.reason; save(state)
+                if h.status == 'failed' and not ours and not any(b.exists(q) for q in steps if q['name'] == 'track'): scrap(b, plan); line.pop('stations', None); line['state'] = 'given up'; line['reason'] = h.reason; save(state)
                 raise
     r = b.build(dict(plan, steps=steps)); w.log('track', r['status'], 'built', r.get('built'), 'spent', r['spent'], r.get('reason', ''))
     if r['status'] != 'done':
         if r['status'] == 'failed' and line.get('doubling'): lines.scrap(b); keep_single(line, r.get('reason'), state); return
-        if r['status'] == 'failed': lines.scrap(b); line['state'] = 'given up'; line['reason'] = r.get('reason'); save(state)
+        if r['status'] == 'failed': scrap(b, plan); line['state'] = 'given up'; line['reason'] = r.get('reason'); save(state)
         raise Halt(r['status'], r.get('reason'), tile=r.get('avoid'))
     f = config.DATA / f"mainline_{line['id']}.json"; main = json.loads(f.read_text(encoding='utf-8'))
     main['built'] = ['out', 'back'] if line['double'] else ['out']; f.write_text(json.dumps(main), encoding='utf-8')
