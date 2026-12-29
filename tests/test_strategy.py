@@ -414,7 +414,7 @@ class FirstLine(unittest.TestCase):
         g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001))
         # The tile beside an industry, refused after the track cost trees: trees, and at once again.
         g.places[0]["rating"] = -300; keep = g.cmd; g.cmd = lambda name, a, test=True: (g.places[0].update(rating=-150) if name == "trees" else None) or keep(name, a, test)
-        self.assertTrue(strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]})); self.assertEqual(g.posts[-1][1]["join"], 8)
+        strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]}); self.assertEqual(g.posts[-1][1]["join"], 8)
         takes[:] = [[5, 0, 0, True]]; self.assertFalse(accept.missing(world.World(g), line))
 
     def test_extra_trains_do_not_wait_for_the_planning_of_routes(self):

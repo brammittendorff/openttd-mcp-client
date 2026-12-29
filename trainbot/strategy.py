@@ -76,25 +76,31 @@ def put_feet(c, plan, kind, free, cargo, i, j):
         r = [*s['tile'], *((s['platforms'], s['length']) if s['axis'] else (s['length'], s['platforms']))]; a = c.call('catchment', list=[r])['areas'][0]
         if q['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8: continue
         at = [t for t in feet(c, kind, free, q, cargo, load, 13 if is_town(q) else max(q['w'], q['h'])) if t not in used and within(r, t, spread(c))]
-        if not at: return f"no free tile beside {q['name']} for a station farther away"
-        s['foot'] = list(min(at, key=lambda t: abs(t[0] - r[0]) + abs(t[1] - r[1])))
+        for t in sorted(at, key=lambda t: abs(t[0] - r[0]) + abs(t[1] - r[1]))[:20]:
+            test = c.cmd('station', {'tile': list(t), 'railtype': plan['railtype'], 'axis': 0, 'platforms': 1, 'length': 1}, test=True)
+            if test.get('ok') or 'authority' in str(test.get('error')): s['foot'] = list(t); break  # an angry council gets trees when it is built
+        else: return f"no free tile beside {q['name']} for a station farther away"
     return ''
 
 
 def lay_feet(b, plan, line):
-    """Join the tiles beside the industries, before any train is bought. True when something was built."""
-    did = False
-    for sid, s in zip(line['stations'], plan['stations']):
-        if s.get('foot') and b._tile(s['foot'])[0] >> 4 != builder.TILE_STATION:
-            put = lambda: b._buy({'name': 'station', 'args': {'tile': s['foot'], 'railtype': plan['railtype'], 'axis': 0, 'platforms': 1, 'length': 1, 'join': sid}}, lambda: b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION); did = True
-            try: put()
+    """Join the tiles beside the industries, before any track is paid for."""
+    for n, (sid, s) in enumerate(zip(line['stations'], plan['stations'])):
+        if not s.get('foot') or b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION: continue
+        for last in (False, True):
+            step = {'name': 'station', 'args': {'tile': s['foot'], 'railtype': plan['railtype'], 'axis': 0, 'platforms': 1, 'length': 1, 'join': sid}}
+            try: b._buy(step, lambda: b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION); b.log_built.append(step); break
             except Halt as h:
-                if 'authority' not in str(h.reason): raise
-                world = World(b.c); town = min(world.towns, key=lambda t: apart(t, {'tile': s['foot']})); n = accept.plant(b.c, world, town, crew)  # the track cost trees
-                w.log(f"{line['a']} - {line['b']}: the council of {town['name']} refuses a station tile ({town['rating']}), so {n} trees were planted there")
-                if not n: raise
-                put()
-    return did
+                if last or h.status != 'failed': raise
+                world = World(b.c)
+                if 'authority' in str(h.reason):
+                    town = min(world.towns, key=lambda t: apart(t, {'tile': s['foot']})); trees = accept.plant(b.c, world, town, crew)
+                    w.log(f"{line['a']} - {line['b']}: the council of {town['name']} refuses a station tile ({town['rating']}), so {trees} trees were planted there")
+                    if not trees: raise
+                else:  # the land has changed since it was planned
+                    kind, free, _ = planner.masks(planner.grid_from_bridge(b.c._exchange, tuple(world.status['map']))); here = world.places(); s.pop('foot')
+                    if put_feet(b.c, plan, kind, free, line['cargo'], here[line['src']], here[line['dst']]) or not s.get('foot'): raise
+                    (config.DATA / f"line_{line['id']}.json").write_text(json.dumps(plan), encoding='utf-8')
 
 
 def stations_ring(kind):
@@ -530,6 +536,16 @@ def build(c, line, state):
     if (short := todo + trains + world.reserve - world.money) > 0:
         if short > world.borrowable: raise Halt('budget', f'{short:,.0f} more is needed than there is, and the bank lends only {world.borrowable:,}')
         bank(b, short)
+    def named():
+        if not line.get('stations'):
+            ids = {tuple(s['tile']): s['id'] for s in c.stations()}; line['stations'] = [ids[tuple(s['tile'])] for s in plan['stations']]; save(state)
+    if any(s.get('foot') for s in plan['stations']):  # what can be refused comes first, before the track is paid for
+        first = b.build(dict(plan, steps=[q for q in steps if q['name'] == 'station'])) if not line.get('stations') else {'status': 'done'}
+        if first['status'] == 'done':
+            try: named(); lay_feet(b, plan, line)
+            except Halt as h:
+                if h.status == 'failed' and not ours and not any(b.exists(q) for q in steps if q['name'] == 'track'): lines.scrap(b); line.pop('stations', None); line['state'] = 'given up'; line['reason'] = h.reason; save(state)
+                raise
     r = b.build(dict(plan, steps=steps)); w.log('track', r['status'], 'built', r.get('built'), 'spent', r['spent'], r.get('reason', ''))
     if r['status'] != 'done':
         if r['status'] == 'failed' and line.get('doubling'): lines.scrap(b); keep_single(line, r.get('reason'), state); return
@@ -537,9 +553,7 @@ def build(c, line, state):
         raise Halt(r['status'], r.get('reason'), tile=r.get('avoid'))
     f = config.DATA / f"mainline_{line['id']}.json"; main = json.loads(f.read_text(encoding='utf-8'))
     main['built'] = ['out', 'back'] if line['double'] else ['out']; f.write_text(json.dumps(main), encoding='utf-8')
-    if not line.get('stations'):
-        ids = {tuple(s['tile']): s['id'] for s in c.stations()}; line['stations'] = [ids[tuple(s['tile'])] for s in plan['stations']]; save(state)
-    lay_feet(b, plan, line); stands(World(c), plan, line); save(state)
+    named(); stands(World(c), plan, line); save(state)
     now, stops = World(c), orders(line, plan); ours = trains_of(now, line)
     cap = line['train']['wagons'] * next((e['capacity'] for e in now.engines if e['id'] == line['train']['wagon']), 0)
     for v in ours: b._start(v['id'])
@@ -699,6 +713,7 @@ def train_options(world, state, closed=()):
         if not mine or not wagon or q.get('no_double'): continue
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], plan['stations'][0]['length']
         wish = world.wishes.get(q['id'])  # its trains are being replaced: new ones are of the new kind at once
+        if not q['double'] and (wish or q['id'] in world.renewing): continue  # a train on its way to the depot would lose its way by the new one-way lanes
         cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
         today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
         # A few at most in one round trip, and spread over it: trains that are added together stay together and queue at both ends.
