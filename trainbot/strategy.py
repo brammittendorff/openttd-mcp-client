@@ -55,7 +55,9 @@ SURE = 12     # eighths of acceptance in a town: 8 is enough today, but one hous
 FOOT = 1_000  # what the tile beside the industry costs with the land it needs
 
 
-def spread(c): return c.status()['limits']['station_spread']
+def spread(c):
+    if not hasattr(c, 'spread'): c.spread = c.status()['limits']['station_spread']  # asked for every site, and each question waits for the next moment of the game
+    return c.spread
 
 
 def within(r, t, most):
