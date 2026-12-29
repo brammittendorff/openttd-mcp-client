@@ -1,0 +1,83 @@
+name: build
+on:
+  push:
+    branches: [main, build-package]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: powershell   # Windows PowerShell 5.1, the one every Windows PC has
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Unit tests
+        run: python tests\test_builder.py
+      # The finished client, reused while nothing in client/ changes. A release is always built from scratch.
+      - name: Client cache
+        id: client
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/out/openttd.exe
+            build/out/baseset
+            build/out/lang
+            build/out/ai
+            build/out/game
+            build/out/licences
+          key: client-${{ hashFiles('client/**') }}
+      - name: Build the client
+        if: ${{ steps.client.outputs.cache-hit != 'true' }}
+        run: client\build.ps1 -Vcpkg $env:VCPKG_INSTALLATION_ROOT -Jobs $env:NUMBER_OF_PROCESSORS
+      - name: Package
+        run: .\package.ps1
+      - name: Smoke test of the package
+        run: tests\smoke.ps1
+        timeout-minutes: 20
+      - name: Sources for the licence
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        run: |
+          $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest 'https://cdn.openttd.org/opengfx-releases/7.1/opengfx-7.1-source.tar.xz' -OutFile build\opengfx-7.1-source.tar.xz -UseBasicParsing
+          if ((Get-FileHash build\opengfx-7.1-source.tar.xz).Hash -ne '5322524ffd854cb65d1a4f156d84a3573c4156d08c3757aafd1b8fa3cda41f5a') { throw 'OpenGFX source is not the expected file' }
+          Copy-Item build\openttd-16.0-source.tar.xz, build\opengfx-7.1-source.tar.xz .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: openttd-trainbot-win64
+          path: |
+            openttd-trainbot-win64.zip
+            openttd-16.0-source.tar.xz
+            opengfx-7.1-source.tar.xz
+          if-no-files-found: error
+          retention-days: 14
+  release:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the package and publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh run download "${{ github.run_id }}" -n openttd-trainbot-win64
+          sha256sum -- *.zip *.tar.xz > SHA256SUMS.txt
+          gh release create "$TAG" --verify-tag --prerelease --title "$TAG" --notes "Experimental. Download openttd-trainbot-win64.zip, unpack it and follow README.md. The source archives are there for the licences only; you do not need them." openttd-trainbot-win64.zip *.tar.xz SHA256SUMS.txt
