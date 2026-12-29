@@ -287,7 +287,7 @@ class FirstLine(unittest.TestCase):
 
     def test_saves_a_little_for_a_much_better_line(self):
         g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)]), industry(5, "Bad mine", (100, 140), [(1, 30, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
-        g.years = [{"train_income": 200_000}, {"train_income": 300_000}]; g.money = 70_000; memory = {}
+        g.years = [{"train_income": 200_000}, {"train_income": 300_000}]; g.money = 30_000; memory = {}
         strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertIn("Saving about", self.said[-2]); self.assertIn("Good mine", self.said[-2])
         self.assertEqual(len(strategy.load()["lines"]), 1); self.assertGreater(memory["short"], 0)
         g.money = 300_000; strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertEqual(strategy.load()["lines"][-1]["a"], "Good mine")

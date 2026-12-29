@@ -76,8 +76,8 @@ def track_price(c, grid, free, railtype):
 class Choice:
     """A priced plan with its best train."""
     def __init__(self, cargo, src, dst, plan, offers):
-        if any(o.double and o.score > 0 for o in offers): offers = [o for o in offers if o.double]  # later lines can hook on to a double main line
         self.cargo, self.src, self.dst, self.plan, self.offers, self.offer = cargo, src, dst, plan, economy.ladder(offers), economy.best(offers)
+        self.doubles = economy.ladder(o for o in offers if o.double)
     @property
     def rate(self): return self.offer.net / self.offer.capital
 
@@ -258,10 +258,10 @@ def main_line(c, world, say):
     by_all, by_itself = sorted(rows, key=lambda r: -r[0]), sorted(rows, key=lambda r: r[-1].payback)
     for _, price, t, cargo, i, j, amount, guess in by_all[:6] + [r for r in by_itself[:4] if r not in by_all[:6]]:
         d = priced(c, world, grid, t, cargo, i, j, amount, guess)
-        if isinstance(d, str) or not d.offer.double: continue
+        if isinstance(d, str) or not d.doubles: continue
         lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']])
         d.price = price; d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
-        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth_at(.8) - o.bonus)
+        d.offer = max(d.doubles, key=lambda o: o.worth_at(.8) - o.bonus)
         # What it earns now counts in full; other sources need more money first, and what a factory makes of the cargo comes a year later.
         d.total = d.offer.worth_at(.8) - .7 * d.offer.bonus + .5 * sum(q[0] for q in d.along); found.append(d)
         say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}, {d.plan['stats']['distance']} tiles: earns about {d.offer.net:,.0f} a year itself, {len(d.along)} more sources can join"
@@ -285,9 +285,7 @@ def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     if memory is not None and day_of(world.status) - memory.setdefault('since', day_of(world.status)) < 2 * SAVE: world.ahead = max(0, daily(world)) * SAVE
     say('Lines:'); found = survey(c, world, 12, say)
     if not found: return [], 'No line can be built with this money.'
-    if 'main' in load() and options.module('hook', 'hook_options'):
-        # Single tracks from one mine to one factory are no use to others: a further line is a main line itself, or the money waits for one.
-        for d in found: d.offers = [o for o in d.offers if o.double]
+    # A single line is fine when that is what pays back fastest: the lane beside it stays free, and it is laid as soon as cargo waits.
     groups = {}
     for d in found: groups.setdefault((d.src['id'], d.cargo), []).append(d)
     rows = [[o for d in g for o in d.offers] for g in groups.values()]; owner = {id(o): d for g in groups.values() for d in g for o in d.offers}
@@ -572,6 +570,7 @@ def grow(c, state, memory):
             try: finish(c, q, state); return
             except Halt as h:  # try again later and use the money elsewhere in the meantime
                 if h.status in ('stopped', 'refused'): raise
+                if h.status == 'budget': q['again'] = day_of(s) + 10; save(state); continue  # only the money is not there yet
                 n = q['tries'] = q.get('tries', 0) + 1; q['again'] = day_of(s) + 20 * n; w.log(f"{q['a']} - {q['b']} is not finished: {h.reason}. Try {n} of 4.")
                 if n >= 4: give_up(c, q, h.reason)
                 save(state)

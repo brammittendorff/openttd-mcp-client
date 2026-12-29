@@ -98,7 +98,7 @@ SEPARATE = 1.25   # a separate line must pay back this much faster than a hook-u
 
 def rank(found, money, daily, longest=90):
     """(option to take now, option worth saving for, days to save). Fastest payback first; saving only when it wins including the wait."""
-    now = min((o for o in found if o.price <= money), key=lambda o: o.payback, default=None)
+    now = min((o for o in found if o.price * 1.03 + 1_000 <= money), key=lambda o: o.payback, default=None)
     later, wait = None, 0
     for o in found:
         days = (o.price - money) / daily if daily > 0 else float('inf')
