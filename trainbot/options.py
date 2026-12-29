@@ -10,6 +10,7 @@ A module that is not there yet is skipped.
 import importlib
 import inspect
 import json
+import time
 import traceback
 from dataclasses import dataclass, field
 
@@ -65,7 +66,7 @@ def ask(name, function, *args, default=None):
 def hooks(c, world, state, memory):
     """New sources that can join one of our main lines. Planning one takes seconds, so only the most promising few at a time."""
     import strategy
-    m, out = module('hook', 'hook_options', 'hook'), []
+    m, out, began = module('hook', 'hook_options', 'hook'), [], time.time()
     if not m: return out
     for q in state['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
@@ -75,7 +76,7 @@ def hooks(c, world, state, memory):
         for k in [k for k, (since, _) in kept.items() if k[0] == q['id'] and (k[1] not in open_ or day - since > 90)]: del kept[k]
         out += [o for k, (_, o) in kept.items() if k[0] == q['id']]  # planned at an earlier look
         ids = [i for i in open_ if day - asked.get((q['id'], i), -AGAIN) >= AGAIN and (q['id'], i) not in kept][:1 if strategy.flush(world) else ASK]
-        if not ids: continue
+        if not ids or time.time() - began > 6: continue  # the other main lines get their turn at the next look
         try: found = m.hook_options(c, strategy.fast_only(world, strategy.pace(world, state, q)[0]), main, ids)
         except Halt as h: w.log(f"{q['a']} - {q['b']} takes no other lines now: {h.reason}"); continue
         for i in set(ids) - {o.src['id'] for o in found}: asked[q['id'], i] = day
