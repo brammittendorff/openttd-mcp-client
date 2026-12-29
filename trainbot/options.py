@@ -1,0 +1,86 @@
+"""The things a company can put its money in, compared on one scale. Other modules plug in here.
+
+hook.hook_options(c, world, mainline) and hook.hook(c, option, state) connect new sources to a main line; hook.resume(c, line, state) finishes one.
+A module in PROVIDERS offers investments:
+  options(c, state) -> list of Option       reads only; price and gain (profit a year) in pounds, days until the money starts to come in
+  do(c, option, state)                      builds it, keeps play.json up to date, raises builder.Halt when it could not
+jams.step(c, state) -> ids of lines that must not get more trains; it may also clear a jam.
+renewal.step(c, state) -> True when it changed something.
+A module that is not there yet is skipped.
+"""
+import importlib
+import json
+from dataclasses import dataclass, field
+
+import config
+import lines_base as w
+from builder import Halt
+
+PROVIDERS = ['stations']
+
+
+@dataclass
+class Option:
+    kind: str; text: str; price: float; gain: float; days: float = 0
+    maker: str = ''  # name of the module whose do() builds it
+    data: dict = field(default_factory=dict)
+
+    @property
+    def payback(self): return self.price / self.gain + self.days / 365 if self.gain > 0 else float('inf')
+
+
+_told = set()
+
+
+def module(name, *needs):
+    """A plugged-in module, or None when it is missing or has another shape."""
+    try: m = importlib.import_module(name)
+    except ImportError as e:
+        if e.name != name and name not in _told: _told.add(name); w.log(f'{name} cannot be used: {e}')
+        return None
+    return m if all(hasattr(m, n) for n in needs) else None
+
+
+ASK, AGAIN = 2, 180  # sources planned in one look, and days before a refused one is tried again
+
+
+def hooks(c, world, state, memory):
+    """New sources that can join one of our main lines. Planning one takes seconds, so only the most promising few at a time."""
+    import strategy
+    m, out = module('hook', 'hook_options', 'hook'), []
+    if not m: return out
+    for q in state['lines']:
+        f = config.DATA / f"mainline_{q['id']}.json"
+        if q['state'] != 'running' or not q['double'] or q.get('hook') or q.get('trouble') or not (q['id'] == state.get('main') or q['id'] in state.get('mains', [])) or not f.exists(): continue
+        main = json.loads(f.read_text(encoding='utf-8')); day, asked = strategy.day_of(world.status), memory.setdefault('asked', {})
+        ids = [i for i in strategy.joining(world, state, main) if day - asked.get((q['id'], i), -AGAIN) >= AGAIN][:ASK]
+        if not ids: continue
+        try: found = m.hook_options(c, world, main, ids)
+        except Halt as h: w.log(f"{q['a']} - {q['b']} takes no other lines now: {h.reason}"); continue
+        for i in set(ids) - {o.src['id'] for o in found}: asked[q['id'], i] = day
+        out += [Option('hook', f"{o.src['name']} onto the main line {q['a']} - {q['b']}: {o.reason}", o.capital, o.profit, o.offer.first, 'hook', {'option': o}) for o in found]
+    return out
+
+
+def do(c, option, state):
+    m = module(option.maker)
+    return m.hook(c, option.data['option'], state) if option.maker == 'hook' else m.do(c, option, state)
+
+
+def offered(c, world, state, memory):
+    """What every plugged-in module proposes now."""
+    out = hooks(c, world, state, memory)
+    for name in PROVIDERS:
+        if m := module(name, 'options', 'do'):
+            for o in m.options(c, state): o.maker = name; out.append(o)
+    return out
+
+
+def rank(found, money, daily, longest=90):
+    """(option to take now, option worth saving for, days to save). Fastest payback first; saving only when it wins including the wait."""
+    now = min((o for o in found if o.price <= money), key=lambda o: o.payback, default=None)
+    later, wait = None, 0
+    for o in found:
+        days = (o.price - money) / daily if daily > 0 else float('inf')
+        if 0 < days <= longest and o.payback + days / 365 < min((x.payback for x in (now, later) if x), default=float('inf')): later, wait = o, days
+    return now, later, wait

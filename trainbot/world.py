@@ -70,6 +70,11 @@ class World:
                 for j in self.industries:
                     if j is not i and cargo in j['accepts'] and not j['platform']: yield cargo, i, j, made - carried
 
+    @property
+    def slots(self):
+        """How many more trains the server allows."""
+        return max(0, self.limits['trains'] - len(self.trains))
+
     def year(self, n=0):
         """Our books of n years ago."""
         y = self.years[n] if n < len(self.years) else {}
