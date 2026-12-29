@@ -228,6 +228,9 @@ def choose(c, world, say=print, most=3):
     """The lines that together earn most for the money there is, and why."""
     say('Lines:'); found = survey(c, world, 12, say)
     if not found: return [], 'No line can be built with this money.'
+    if 'main' in load() and options.module('hook', 'hook_options'):
+        # Single tracks from one mine to one factory are no use to others: a further line is a main line itself, or the money waits for one.
+        for d in found: d.offers = [o for o in d.offers if o.double]
     groups = {}
     for d in found: groups.setdefault((d.src['id'], d.cargo), []).append(d)
     rows = [[o for d in g for o in d.offers] for g in groups.values()]; owner = {id(o): d for g in groups.values() for d in g for o in d.offers}
@@ -536,7 +539,8 @@ def expand(c, act, state, say, most=3, memory=None):
     built, tries = 0, 0
     while tries < 5 and built < most:
         world = World(c); picks, why = choose(c, world, say, most - built)
-        picks = [d for d in picks if d.offer.net * PAYBACK > d.offer.capital]; say(why if picks or why.startswith('No ') else 'No line pays back soon enough.')
+        picks = [d for d in picks if d.offer.net * PAYBACK > d.offer.capital]
+        say(why if picks or why.startswith('No ') else 'No line pays back soon enough.')
         if picks and memory is not None and (later := worth_waiting(world, picks[0])) and day_of(world.status) - memory.setdefault('since', day_of(world.status)) < 120:
             o, days = later; memory['short'] = max(1_000, o.need - world.spendable)
             say(f"{picks[0].src['name']} - {picks[0].dst['name']}: waiting about {days:.0f} days for a double track line that earns {o.net:,.0f} a year instead of {picks[0].offer.net:,.0f}.")
@@ -556,6 +560,7 @@ def expand(c, act, state, say, most=3, memory=None):
                 if not fits: break  # look at everything afresh
                 again.offer = max(fits, key=lambda o: o.worth); d = again
             line = open_line(world, d, state)
+            if d.offer.double and 'main' in state: state.setdefault('mains', []).append(line['id'])  # others can join this one too
             if str(d.cargo) not in state.get('goals', {}): set_goal(state, d.cargo, line['dst']); save(state)
             try: build(c, line, state); built += 1
             except Halt as h:
