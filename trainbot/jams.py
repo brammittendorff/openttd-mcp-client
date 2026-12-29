@@ -333,7 +333,10 @@ def supported(c, line, V):
     if not line['double']: return 2
     import economy
     if isinstance(line['src'], str): return max(2, len(crew_of(line, V)) - 1)  # a town: nobody knows what it can fill, so one fewer each time
-    made = next((p[1] for i in c.call('industries')['industries'] if i['id'] == line['src'] for p in i['produces'] if p[0] == line['cargo']), 0)
+    at = next((i for i in c.call('industries')['industries'] if i['id'] == line['src']), {'produces': []}); made = next((p[1] for p in at['produces'] if p[0] == line['cargo']), 0)
+    if at.get('turns'):  # a factory works in batches: one month says nothing, its year does
+        import world
+        made = max(made, world.usual(at, line['cargo']))
     plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); out = plan.get('mainline', {}).get('lanes', {}).get('out')
     tiles = sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in out) + 2 * plan['stations'][0]['length'] + 7 if out else plan['stats']['distance']
     speed = {e['id']: e['speed'] for e in c.engines()}; mine = [v for v in V.values() if v['stops'] == line['stations']]
@@ -380,12 +383,14 @@ def release(c, m, V, state, tick):
         if not v['stopped']:
             if not v['to_depot'] and tick - p['since'] > 5 * DAY: del m['parked'][i]  # somebody started it
             continue
-        if not v['in_depot'] or tick - max(p['since'], m.get('released', {}).get(str(line['id']), 0)) < 60 * DAY: continue
+        if not v['in_depot'] or tick - max(p['since'], m.get('released', {}).get(str(line['id']), 0)) < 30 * DAY: continue
         if any(line['id'] in j['lines'] and not j['cleared'] for j in m['jams']) or line.get('trouble') and line.get('refused'): continue
         cap = m.get('caps', {}).get(str(line['id'])); m.setdefault('released', {})[str(line['id'])] = tick; keep = supported(c, line, V)
         if cap and cap['why'] != 'queue' and tick - cap['since'] < 365 * DAY: keep = cap['keep']  # after a year it may try again
         if cap: cap['keep'] = keep = max(keep, cap['keep'])  # one poor month is no reason for fewer
-        if len(crew_of(line, V)) >= keep: continue
+        lies = sum(g[1] for s in c.stations() if s['id'] == line['stations'][0] for g in s['cargo'] if g[0] == line['cargo'])
+        if len(crew_of(line, V)) >= keep and lies < 3 * v['room']: continue  # what lies there counts for more than what was calculated
+        if cap: cap['keep'] = max(cap['keep'], len(crew_of(line, V)) + 1)
         b = crew(c); del m['parked'][i]; save(m)
         # It left the station without finishing the order, and the depot lies on the way out: its next goal is the other end.
         if v['order'] == p['order']: b._post({'name': 'skip_to', 'args': {'vehicle': int(i), 'position': next_stop(v)}})

@@ -27,6 +27,12 @@ def remember(world):
     f.write_text(json.dumps(known), encoding='utf-8')
 
 
+def usual(industry, cargo):
+    """What a factory made a month over the last year. It stands still in months in which nothing is brought, which is no reason for alarm."""
+    f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() and industry.get('turns') else {}
+    rows = known.get(f"{industry['id']} {cargo}", []); return sum(rows) / len(rows) if rows else 0
+
+
 def is_town(place): return isinstance(place['id'], str)
 
 
@@ -95,10 +101,7 @@ class World:
                                  'produces': t.get('supply', []), 'accepts': sorted(self.town_takes.get(t['id'], ()))} for t in self.towns if 'id' in t}
         return {i['id']: i for i in self.industries} | towns
 
-    def usual(self, industry, cargo):
-        """What a factory made a month over the last year. It stands still in months in which nothing is brought, which is no reason for alarm."""
-        f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() and industry.get('turns') else {}
-        rows = known.get(f"{industry['id']} {cargo}", []); return sum(rows) / len(rows) if rows else 0
+    def usual(self, industry, cargo): return usual(industry, cargo)
 
     def town_routes(self, served, most=12):
         """(cargo, town, town, amount a month at each end that nobody carries yet), between the largest towns with room for one more line.

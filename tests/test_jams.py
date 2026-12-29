@@ -242,6 +242,17 @@ class Jams(unittest.TestCase):
     def test_a_line_that_is_being_moved_is_left_alone(self):
         self.line['state'] = 'moving'; self.g.train(1, [30, 10]).wait(1); self.days(200); self.assertEqual(self.g.sent, [])
 
+    def test_resting_trains_return_when_cargo_piles_up(self):
+        self.crowd(12); self.days(60); parked = len(jams.parked()); self.assertGreater(parked, 3); self.g.waiting = 600
+        for v in self.g.trains.values():
+            if not v['stopped']: v['speed'] = 50
+        self.days(200); self.assertLess(len(jams.parked()), parked - 2)
+
+    def test_a_factory_is_judged_by_its_year(self):
+        (config.DATA / 'made.json').write_text(json.dumps({'5 1': [300] * 12})); self.g.made = 0; old = self.g.call
+        self.g.call = lambda op, **a: {'industries': [{'id': 5, 'produces': [[1, 0]], 'turns': [[2, 1, 256]]}]} if op == 'industries' else old(op, **a)
+        self.crowd(12); V = {v['id']: v for v in self.g.vehicles()}; self.assertGreater(jams.supported(self.g, self.line, V), 5)
+
     def test_slow_engine_rests_when_it_is_empty(self):
         self.g.train(1, [30, 10], speed=64, engine=8, order=2, load=60)
         for i in range(2, 6): self.g.train(i, [30 - 2 * i, 10], speed=60, order=2, load=60)
