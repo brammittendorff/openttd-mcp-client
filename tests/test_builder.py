@@ -50,6 +50,10 @@ class FakeGame:
         self._tick()
         return [dict(v) for v in self.veh.values()]
 
+    def call(self, op):
+        # Arctic and tropic give these cargoes other numbers, so the bot has to ask.
+        return {"cargos": [{"id": 1, "label": "COAL"}, {"id": 2, "label": "MAIL"}, {"id": 0, "label": "PASS"}]}
+
     def engines(self):
         def e(i, name, wagon, cargo, speed, cap, cost):
             return {"id": i, "name": name, "wagon": wagon, "railtypes": 4, "cargo": cargo, "speed": speed, "capacity": cap, "cost": cost}

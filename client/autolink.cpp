@@ -195,13 +195,11 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	/* The bank, with the buttons of the finance window. */
 	if (name == "borrow") return Run<Commands::IncreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
 	if (name == "repay") return Run<Commands::DecreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
-	/* Replace one engine type by another at the next depot visit, as in the autoreplace window. */
+	/* Replace one engine type by another at the next depot visit, as in the autoreplace window. when_old: only near its maximum age. */
 	if (name == "replace_engine") {
 		const GroupID group = a.contains("group") ? GroupID{a.at("group").get<uint16_t>()} : ALL_GROUP;
-		return Run<Commands::SetAutoreplace>(test, group, EngineID{a.at("old").get<uint16_t>()}, a.contains("new") ? EngineID{a.at("new").get<uint16_t>()} : EngineID::Invalid(), false);
+		return Run<Commands::SetAutoreplace>(test, group, EngineID{a.at("old").get<uint16_t>()}, a.contains("new") ? EngineID{a.at("new").get<uint16_t>()} : EngineID::Invalid(), a.value("when_old", false));
 	}
-	/* Replace the vehicles of one train that stands in a depot, by the rules above. The old and the new train change places in one command. */
-	if (name == "autoreplace") return Run<Commands::AutoreplaceVehicle>(test, veh());
 	/* Put one train in a group; without "group" in a new one. */
 	if (name == "group") {
 		return Run<Commands::AddVehicleToGroup>(test, a.contains("group") ? GroupID{a.at("group").get<uint16_t>()} : NEW_GROUP, veh(), false, VehicleListIdentifier{});
@@ -249,6 +247,12 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 		o.MakeGoToDepot(GetDepotIndex(t), OrderDepotTypeFlags{OrderDepotTypeFlag::PartOfOrders, OrderDepotTypeFlag::Service}, OrderNonStopFlag::NonStop);
 		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
 	}
+	/* The depot visit in the orders: stop there every time, or only pass by for service. Counts for all trains that share the orders. */
+	if (name == "order_depot") {
+		return Run<Commands::ModifyOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), MOF_DEPOT_ACTION, static_cast<uint16_t>(a.at("stop").get<bool>() ? OrderDepotAction::Stop : OrderDepotAction::Service));
+	}
+	/* Let one train go on with another of its orders. */
+	if (name == "skip_order") return Run<Commands::SkipToOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()));
 	if (name == "order_unbunch") {
 		TileIndex t = ArgTile(a);
 		if (!IsRailDepotTile(t) || !IsTileOwner(t, _local_company)) throw std::runtime_error("no depot of ours there");

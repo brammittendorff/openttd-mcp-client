@@ -309,9 +309,13 @@ class Builder:
         return out
 
     # -- trains -----------------------------------------------------------
-    def choose(self, railtype, length, pass_cargo=0, mail_cargo=2):
+    def _cargo(self, label):
+        """The number of a cargo in this climate, or None."""
+        return next((q["id"] for q in self.c.call("cargos")["cargos"] if q["label"] == label), None)
+
+    def choose(self, railtype, length, pass_cargo=None, mail_cargo=None):
         """
-        Fastest engine for the rail type, and passenger and mail wagons for it. The default cargo numbers are temperate.
+        Fastest engine for the rail type, and passenger and mail wagons for it. Without numbers the cargoes are looked up by their label.
         Wagons: the fastest (0 = no limit), then the largest.
         """
         usable = [e for e in self.c.engines() if e["railtypes"] >> railtype & 1]
@@ -322,7 +326,8 @@ class Builder:
             return max(w, key=lambda e: (e["speed"] or 1 << 30, e["capacity"]), default=None)
         if not engines:
             raise Halt("failed", f"no engine available for rail type {railtype}")
-        pax, mail = wagon(pass_cargo), wagon(mail_cargo)
+        pax = wagon(self._cargo("PASS") if pass_cargo is None else pass_cargo)
+        mail = wagon(self._cargo("MAIL") if mail_cargo is None else mail_cargo)
         if not pax:
             raise Halt("failed", f"no passenger wagon available for rail type {railtype}")
         return {"engine": max(engines, key=lambda e: (e["speed"], -e["cost"])), "pax": pax, "mail": mail, "max_parts": 2 * length}
@@ -391,7 +396,7 @@ class Builder:
         self._start(vid)
         return vid
 
-    def trains(self, plan, count, *, template=None, full_load=False, pass_cargo=0, mail_cargo=2, stops=None):
+    def trains(self, plan, count, *, template=None, full_load=False, pass_cargo=None, mail_cargo=None, stops=None):
         """Buy `count` trains at the first station's depot; `template` is an existing train to copy.
 
         stops: orders as bridge commands without vehicle and position; the two stations when left out.

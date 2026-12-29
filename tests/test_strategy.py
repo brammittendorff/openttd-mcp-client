@@ -12,6 +12,7 @@ os.environ.update(BOT_ENV=str(Path(BOX.name) / "none"), BOT_DATA=BOX.name, OTTD_
 
 import numpy as np
 
+import accept
 import check_planner
 import config
 import economy
@@ -156,7 +157,7 @@ class FirstLine(unittest.TestCase):
     def test_dry_run_changes_nothing(self):
         g = Island(); self.assertFalse(self.start(g, act=False))
         self.assertEqual((g.posts, strategy.STATE.exists()), ([], False))
-        text = "\n".join(self.said); self.assertIn("It is 1-1-1950", text); self.assertIn("Main line: Mine - Plant", text)
+        text = "\n".join(self.said); self.assertIn("It is 1-1-1950", text); self.assertIn("Choice: Mine - Plant", text)
 
     def test_coal_line_is_built_and_loads_fully_at_the_mine_only(self):
         g = Island(); self.assertTrue(self.start(g))
@@ -181,17 +182,14 @@ class FirstLine(unittest.TestCase):
         g = Island(money=900_000); self.start(g); self.assertNotIn("borrow", [n for n, _ in g.posts]); self.assertEqual(g.loan, 100_000)
         g = Island(); g.years = [{}, {"train_income": 90_000, "property": -5000}]; self.assertEqual(world.World(g).borrowable, 0)
 
-    def test_starts_with_one_double_main_line_where_most_can_join(self):
-        # Mine B alone earns as much as Mine A, but another mine lies beside its way to the plant.
-        g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 135), [(1, 160, 0)]), industry(3, "Mine C", (40, 118), [(1, 160, 0)]),
-                               industry(2, "Plant", (125, 78), takes=[1])])
-        self.start(g); state = strategy.load(); q = state["lines"]
-        self.assertEqual([(x["a"], x["state"], x["double"]) for x in q], [("Mine B", "running", True)]); self.assertEqual((state["main"], state["goals"]), (1, {"1": [2]}))
-        self.assertIn("Mine C (", "\n".join(self.said)); self.assertGreaterEqual(g.money, 8000)
+    def test_starts_with_long_double_lines_for_the_whole_loan(self):
+        g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 135), [(1, 160, 0)]), industry(2, "Plant", (125, 78), takes=[1])])
+        self.start(g); state = strategy.load(); q = state["lines"]; self.assertTrue(all(x["state"] == "running" and x["double"] for x in q), q)
+        self.assertEqual((state["main"], state["goals"]), (1, {"1": [2]})); self.assertIn("track_price", state); self.assertEqual(g.loan, 300_000); self.assertGreaterEqual(g.money, 8000)
         self.assertEqual(json.loads((config.DATA / "line_1.json").read_text())["stations"][0]["length"], 7)
 
-    def test_separate_lines_when_no_main_line_can_be_paid(self):
-        g = Island(money=-160_000); self.start(g); self.assertIn("No double main line can be paid", "\n".join(self.said))
+    def test_a_single_line_when_no_double_one_can_be_paid(self):
+        g = Island(money=-160_000); self.start(g); self.assertFalse(any(x["double"] for x in strategy.load()["lines"])); self.assertNotIn("main", strategy.load())
 
     def test_one_shared_destination_for_a_cargo_unless_it_earns_clearly_less(self):
         strategy.save({"lines": [], "goals": {"1": [2]}}); o = lambda net: type("O", (), {"net": net}); at = lambda i, n: {"id": i, "name": n}
@@ -203,12 +201,44 @@ class FirstLine(unittest.TestCase):
         import options
         O = options.Option; a, b, big = O("trains", "a", 10_000, 20_000), O("hook", "b", 30_000, 90_000, 90), O("station", "c", 100_000, 900_000)
         self.assertEqual(options.rank([a, b], 50_000, 100)[:2], (a, None)); self.assertEqual(options.rank([a, big], 90_000, 1000), (a, big, 10)); self.assertEqual(options.rank([b, big], 90_000, 1)[0], b)
-        done = []; m = type(sys)("hook"); found = type("H", (), {"src": {"id": 1, "name": "Mine B"}, "reason": "near", "capital": 20_000, "profit": 80_000, "offer": type("F", (), {"first": 50})})
+        done = []; m = type(sys)("hook"); found = type("H", (), {"cargo": 1, "src": {"id": 1, "name": "Mine B"}, "reason": "near", "capital": 20_000, "profit": 80_000, "offer": type("F", (), {"first": 50})})
         m.hook_options = lambda c, w_, main, ids: [found]; m.hook = lambda c, o, state: done.append(o.src["name"])
         g = self.two_mines(); g.money = 200_000; g.works[1]["produces"] = [[1, 160, 0]]; strategy.joining, near = lambda *a: [1], strategy.joining; sys.modules["hook"] = m
         try: strategy.grow(g, strategy.load(), {})
         finally: del sys.modules["hook"]; strategy.joining = near
         self.assertEqual(done, ["Mine B"])
+        # A farm has more than one cargo: the one with a line is not offered again because the other one is still free.
+        g = self.two_mines(); state = strategy.load(); state["lines"].append({"id": 9, "state": "running", "src": 1, "cargo": 1, "a": "Mine B", "b": "X", "double": True}); sys.modules["hook"] = m; strategy.joining = lambda *a: [1]
+        try:
+            memory = {}; self.assertEqual(options.hooks(g, world.World(g), state, memory), []); self.assertEqual(memory["hooks"], {}); self.assertTrue(memory["asked"])
+            with self.assertRaises(Halt): options.do(g, O("hook", "again", 1, 1, 0, "hook", {"option": found}), state)
+        finally: del sys.modules["hook"]; strategy.joining = near
+
+    def test_the_best_source_is_not_hooked_on_for_a_fraction_of_what_it_can_earn(self):
+        g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; w_ = world.World(g); src = next(i for i in w_.industries if i["id"] == 1)
+        far = max(strategy.apart(i, j) for q, i, j, a in w_.routes() if i["id"] == 1)
+        hook = lambda distance, room: type("H", (), {"cargo": 1, "src": src, "plan": {"railtype": 0, "cost": 20_000, "distance": distance, "fits": 5, "room": room, "summary": {"round_trip": 2.2 * distance}}})
+        g.money = 900_000; rich = world.World(g); self.assertEqual(strategy.better_alone(g, rich, [hook(far // 4, 1)], self.said.append), {1}); self.assertIn("is not hooked on", self.said[-1])
+        self.assertEqual(strategy.better_alone(g, rich, [hook(far, 6)]), set())  # the same distance with enough trains: the cheap hook-up wins
+        g.money = -290_000; self.assertEqual(strategy.better_alone(g, world.World(g), [hook(far // 4, 1)]), set())  # its own line cannot be paid soon
+
+    def test_one_more_train_is_not_judged_as_if_it_were_alone(self):
+        import economy
+        w_ = world.World(self.two_mines()); best = lambda **k: max((o for o in economy.offers(w_, 0, 1, 40, 150, 170, lambda double: 0, 5, 1, **k) if o.double and o.net > 0), key=lambda o: o.net, default=None)
+        self.assertGreater(best(rated=.75).carried, 1.5 * best().carried); self.assertAlmostEqual(best(rated=.75).carried, 40 * 12 * .75, delta=80)
+
+    def test_land_of_an_unfinished_hook_up_is_kept_and_farm_fields_are_dear(self):
+        import shutil; (config.DATA / "merge").mkdir(parents=True, exist_ok=True); self.addCleanup(shutil.rmtree, config.DATA / "merge"); (config.DATA / "merge" / "hook_9_9.json").write_text(json.dumps({"steps": [{"name": "track", "args": {"tile": [9, 9], "track": 1}}]}))
+        line = {"id": 77, "state": "building", "hook": "hook_9_9", "double": True}; strategy.save({"lines": [line]}); self.assertIn((9, 9), strategy.reserved())
+        strategy.save({"lines": [line | {"state": "given up"}]}); self.assertNotIn((9, 9), strategy.reserved())
+        import numpy as np
+        g = {"type": np.array([[0, 0, 0x40, 0]]), "m5": np.array([[3, 3 << 2 | 3, 0, 2 << 2]])}; self.assertEqual(planner.ground(g).tolist(), [[0, 20, 3, 7]])
+
+    def test_lost_track_is_laid_again_only_on_open_land(self):
+        g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]; plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(strategy.mend(g, w_, q), 0); x, y = next(s["args"]["tile"] for s in plan["steps"][60:] if s["name"] == "track"); row = g.row(x, y); old = list(row)
+        n = sum(s["name"] == "track" and s["args"]["tile"] == [x, y] for s in plan["steps"]); row[0] = 0x30; self.assertEqual(strategy.mend(g, w_, q), 0); self.assertEqual(row[0], 0x30)
+        row[:] = [0] * len(row); self.assertEqual(strategy.mend(g, w_, q), n); self.assertEqual(g.row(x, y)[0] >> 4, 1); self.assertEqual(g.row(x, y)[0], old[0])
 
     def test_a_route_is_planned_once(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; real, n = planner.plan_route, []
@@ -218,9 +248,8 @@ class FirstLine(unittest.TestCase):
         finally: planner.plan_route = real
         self.assertGreater(had, 0); self.assertEqual(len(n), had); self.assertEqual([(d.src["id"], round(d.offer.net)) for d in first], [(d.src["id"], round(d.offer.net)) for d in again])
         d = first[0]; self.assertIsNotNone(strategy.again(g, world.World(g), d)); x, y = d.plan["mainline"]["lanes"]["out"][9][:2]; strategy.reserved, real = lambda: {(x, y)}, strategy.reserved
-        try: self.assertIsNone(strategy.again(g, world.World(g), d))
+        try: self.assertIsNone(strategy.again(g, world.World(g), d, False))
         finally: strategy.reserved = real
-        self.assertEqual([k for k in strategy.PLANS if k[2] == d.src["id"] and k[3] == d.dst["id"]], [])
 
     def test_a_kept_route_is_dropped_when_we_built_there_since(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; pick = lambda: strategy.choose(g, world.World(g), self.said.append)[0][0]
@@ -229,9 +258,11 @@ class FirstLine(unittest.TestCase):
         for tile, kind, word in (((x, y), 0x50, "station on"), ((x + w_, y + h - 1), 0x50, "station next to"), (track, 0x10, "track on its way")):
             row = g.row(*tile); old = row[0]; row[0] = kind
             strategy.lines.Pipe.estimate = lambda *a: {"failures": [], "cost": 1000, "unpriced": 0}  # the price of the game sees no harm
-            try: self.assertIn(word, strategy.taken(g, d.plan)); self.assertIsNone(strategy.again(g, world.World(g), d))
+            try: self.assertIn(word, strategy.taken(g, d.plan)); self.assertIsNone(strategy.again(g, world.World(g), d, False))
             finally: row[0] = old; strategy.lines.Pipe.estimate = dry
-            self.assertNotIn((d.src["id"], d.dst["id"]), [k[2:] for k in strategy.PLANS]); self.assertEqual(strategy.taken(g, d.plan), ""); d = pick()
+            self.assertEqual(strategy.taken(g, d.plan), "")
+        row = g.row(*track); row[0] = 0x10; new = strategy.again(g, world.World(g), d); self.assertEqual(strategy.taken(g, new.plan), "")  # the same line goes around it
+        self.assertEqual((new.src, new.dst, new.offer.double, new.offer.trains), (d.src, d.dst, d.offer.double, d.offer.trains)); self.assertNotIn(tuple(track), strategy.footprint(new.plan))
 
     def test_what_fails_makes_room_for_the_next(self):
         import options
@@ -243,6 +274,58 @@ class FirstLine(unittest.TestCase):
         strategy.add_trains = buy; memory = {}
         try: strategy.grow(g, strategy.load(), memory); self.assertEqual(done, ["A", "B", "C"]); strategy.grow(g, strategy.load(), memory); self.assertEqual(done[3:], ["B", "C"])
         finally: strategy.train_options, strategy.add_trains = real, add
+
+    def test_trains_that_cannot_find_their_depot_go_on(self):
+        g = self.two_mines(); real, sent = g.vehicles, []; state, memory = strategy.load(), {}; orders, lost = {v["id"]: 3 for v in real()}, [True]
+        g.vehicles = lambda: [v | {"lost": lost[0], "to_depot": orders[v["id"]] == 3, "orders": orders[v["id"]], "order": 1, "stopped": False} for v in real()]
+        def post(self_, q): sent.append(q["name"]); orders[q["args"]["vehicle"]] = 2
+        old, strategy.Crew._post = strategy.Crew._post, post
+        try:
+            self.assertFalse(strategy.astray(g, world.World(g), state, memory)); self.assertEqual(sent, [])  # a moment is no reason
+            w_ = world.World(g); w_.status = w_.status | {"month": 4}; self.assertTrue(strategy.astray(g, w_, state, memory)); self.assertEqual(sent, ["order_delete_depot"] * len(orders))
+            self.assertFalse(strategy.astray(g, w_, state, memory)); self.assertTrue(state["lines"][0]["astray"])
+            # A loading station with a separate way out: at once, before any train is lost, and new trains do not get the stop at all.
+            sent.clear(); lost[0] = False; orders.update(dict.fromkeys(orders, 3)); f = config.DATA / "line_1.json"; plan = json.loads(f.read_text()); self.assertEqual(len(strategy.orders(state["lines"][0], plan)), 3)
+            plan["stations"][0]["kind"] = "through"; f.write_text(json.dumps(plan)); self.assertTrue(strategy.astray(g, world.World(g), state, {})); self.assertEqual(len(sent), len(orders))
+            self.assertEqual([q["name"] for q in strategy.orders(state["lines"][0], plan)], ["order_station", "order_station"])
+            plan["stations"][0]["ring"] = 2; self.assertEqual(len(strategy.orders(state["lines"][0], plan)), 3)  # mended: the depot can be reached again
+        finally: strategy.Crew._post = old
+
+    def test_no_slow_engine_on_a_track_with_fast_ones(self):
+        g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; w_ = world.World(g); speeds = sorted({e["speed"] for e in w_.engines if e["power"]}); self.assertGreater(len(speeds), 1)
+        engine = {s: next(e["id"] for e in w_.engines if e["power"] and e["speed"] == s) for s in speeds}; mine = strategy.trains_of(w_, q)
+        for v in mine: v["engine"] = engine[speeds[-1]]
+        least, slow = strategy.pace(w_, state, q); self.assertEqual((least, slow), (speeds[-1], [])); self.assertEqual({e["speed"] for e in strategy.fast_only(w_, least).locomotives(0)}, {speeds[-1]})
+        mine[0]["engine"] = engine[speeds[0]]; self.assertEqual(strategy.pace(w_, state, q), (speeds[-1], [mine[0]["id"]]))
+        self.assertEqual(len({e["speed"] for e in w_.locomotives(0)}), len(speeds))  # elsewhere everything can still be bought
+
+    def test_old_trains_are_replaced_only_where_that_is_allowed(self):
+        import renewal
+        g = self.two_mines(); state = strategy.load(); self.assertTrue(state["own"]); self.assertTrue(strategy.renews(state)); self.assertFalse(strategy.renews({"lines": []}))  # taken over: ask first
+        old, config.RENEW = config.RENEW, "0"
+        try: self.assertFalse(strategy.renews(state)); config.RENEW = "1"; self.assertTrue(strategy.renews({}))
+        finally: config.RENEW = old
+        q = state["lines"][0]; w_ = world.World(g); fast = max((e for e in w_.engines if e["power"]), key=lambda e: e["speed"]) | {"for_sale": True, "speed": 200}; tank = fast | {"id": 90, "speed": 64}
+        car = next(e for e in w_.engines if e["wagon"]) | {"for_sale": True}; trains = [{"id": 1, "engine": fast["id"], "profit": 0, "profit_last": 40_000}, {"id": 2, "engine": 90, "profit": 0, "profit_last": 9_000}]
+        A = type("A", (), {"q": q, "trains": trains, "specs": {fast["id"]: fast, 90: tank, car["id"]: car}, "days": 50, "make": lambda s, v: (s.specs[v["engine"]], car, 4), "change": lambda s, v, e, *r: 0 if v["engine"] == e["id"] else 15_000})
+        real, pace, renewal.look, strategy.pace = renewal.look, strategy.pace, lambda *a: [A()], lambda *a: (200, [2])
+        try:
+            o, = strategy.same_pace(g, w_, state); self.assertEqual((o.price, o.maker, o.data["todo"][str(q["id"])]), (15_000, "renewal", {"engine": fast["id"], "wagon": car["id"], "wagons": 4})); self.assertAlmostEqual(o.gain, .5 * .68 * 40_000)
+            w_.renewing = {q["id"]}; self.assertEqual(strategy.same_pace(g, w_, state), []); self.assertEqual(strategy.same_pace(g, w_, {"lines": state["lines"]}), [])
+        finally: renewal.look, strategy.pace = real, pace
+
+    def test_long_lines_are_judged_on_profit_and_not_on_length(self):
+        w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
+        self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))
+
+    def test_goes_on_looking_before_it_rests_and_says_why_money_is_idle(self):
+        g = self.two_mines(); g.works[1]["produces"] = []; g.money = 3_000_000; memory, told = {}, []; real, log = strategy.expand, strategy.w.log
+        def nothing(c, act, state, say, most, mem, *a): say("  Coal: X - Y: no flat free land"); say("No line pays back soon enough."); say("Nothing is built."); mem["unseen"] = left[0]; return False
+        left = [5]; strategy.expand = nothing; strategy.w.log = lambda *a: told.append(" ".join(map(str, a)))
+        try:
+            state = strategy.load(); strategy.grow(g, state, memory); self.assertNotIn("looked", memory); left[0] = 0; strategy.grow(g, state, memory); self.assertIn("looked", memory)
+        finally: strategy.expand = real; strategy.w.log = log
+        self.assertTrue(any("lies idle" in t for t in told)); self.assertTrue(any("no flat free land" in t for t in told))
 
     def test_no_more_trains_where_trains_stand_still(self):
         g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]
@@ -272,7 +355,7 @@ class FirstLine(unittest.TestCase):
 
     def test_other_freight_when_there_is_no_coal(self):
         g = Island(industries=[industry(0, "Forest", (20, 20), [(7, 160, 0)]), industry(1, "Sawmill", (120, 100), takes=[7])]); self.start(g, act=False)
-        text = "\n".join(self.said); self.assertIn("Main line: Forest - Sawmill", text)
+        text = "\n".join(self.said); self.assertIn("Choice: Forest - Sawmill", text)
 
     def test_repays_only_when_the_income_is_steady(self):
         g = Island(money=190_000, industries=[industry(0, "Mine", (20, 20), [(1, 0, 0)])]); g.most = 100_000; g.years = [{"train_income": 40_000}]
@@ -298,6 +381,11 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(strategy.load()["lines"][0]["trains"], now); self.assertFalse(any(v["stopped"] for v in g.veh.values()))
         strategy.grow(g, strategy.load(), {}); self.assertEqual(len(g.veh), now)  # the new ones make their first round first
 
+    def test_a_low_rating_alone_buys_one_train_a_round(self):
+        g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 0, 20, 0]]} for s in real()]
+        q["adds"] = []; w_ = world.World(g); o, = strategy.train_options(w_, state); self.assertIn("0 waiting", o.text); self.assertGreaterEqual(2 * o.data["offer"].wagons, q["train"]["wagons"])
+        q["adds"] = [strategy.day_of(w_.status) - 20]; self.assertEqual(strategy.train_options(w_, state), []); q["adds"] = [strategy.day_of(w_.status) - 400]; self.assertEqual(len(strategy.train_options(w_, state)), 1)
+
     def single_line(self):
         """A company whose only line is single track."""
         real = economy.offers
@@ -306,10 +394,38 @@ class FirstLine(unittest.TestCase):
         finally: economy.offers = real
         self.assertFalse(strategy.load()["lines"][0]["double"]); return g
 
+    def away(self, g, id_):
+        """The trains there are now are halfway their line."""
+        lane = json.loads((config.DATA / f"mainline_{id_}.json").read_text())["lanes"]["out"]; mid = list(lane[len(lane) // 2][:2])
+        for v in g.veh.values(): v["tile"], v["stopped"] = mid, False
+
+    def test_a_town_that_stops_taking_goods_gets_one_more_station_tile(self):
+        g = Island(); g.wants = [5]; g.places = [{"id": 3, "name": "Town", "population": 2000, "tile": [60, 60], "supply": []}]; g.st = [{"id": 8, "tile": [68, 58], "w": 2, "h": 4, "name": "Town"}]
+        takes = []; g.stations = lambda: [s | {"cargo": list(takes)} for s in g.st]; line = {"id": 1, "cargo": 5, "stations": [7, 8], "a": "Works", "b": "Town"}
+        w_ = world.World(g); self.assertTrue(accept.missing(w_, line)); takes.append([5, 0, 0, False]); self.assertTrue(accept.missing(world.World(g), line))
+        self.assertTrue(accept.widen(g, w_, line, strategy.crew, 1000)); name, a = g.posts[-1]; self.assertEqual((name, a["join"], a["platforms"], a["length"]), ("station", 8, 1, 1))
+        self.assertTrue(all(abs(p - q) < 12 for p, q in zip(a["tile"], (68, 58)))); had = len(g.posts)
+        self.assertFalse(accept.widen(g, w_, line, strategy.crew, 1030)); self.assertEqual(len(g.posts), had)  # not again and again
+        g.wants = []; self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 2000)); self.assertEqual(len(g.posts), had)
+        # An angry council refuses: trees first, and the tile at the next look.
+        g.wants = [5]; g.places[0]["rating"] = -400; line["dst"] = "t3"; real = g.cmd
+        g.cmd = lambda name, a, test=True: {"ok": False, "error": "local authority refuses to allow this"} if name == "station" and g.places[0]["rating"] < -200 else {"ok": True, "cost": 20, "posted": True} if name == "trees" and not g.posts.append((name, a)) else real(name, a, test)
+        self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 3000)); trees = [a["tile"] for n, a in g.posts if n == "trees"]; self.assertEqual(len({tuple(t) for t in trees}), 36)
+        g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001))
+        takes[:] = [[5, 0, 0, True]]; self.assertFalse(accept.missing(world.World(g), line))
+
+    def test_a_line_without_trains_gets_new_ones(self):
+        g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; g.money = 200_000; g.veh.clear()
+        o, = strategy.train_options(world.World(g), state); self.assertIn("has no trains left", o.text); self.assertLess(o.payback, 1.5)
+        strategy.add_trains(g, o, state); self.assertGreaterEqual(len(g.veh), 1); self.assertEqual(q["double"], strategy.load()["lines"][0]["double"])
+
     def test_a_single_line_gets_its_second_lane_when_cargo_waits(self):
         g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
-        had = len(g.veh); strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
-        self.assertEqual((q["state"], q["double"], "doubling" in q), ("running", True, False)); self.assertGreater(len(g.veh), had); self.assertEqual(len(g.veh), q["trains"])
+        had = len(g.veh); strategy.grow(g, strategy.load(), {}); state = strategy.load(); q = state["lines"][0]
+        self.assertEqual((q["state"], q["double"], "doubling" in q), ("running", True, False)); self.assertEqual(len(g.veh), had); self.assertEqual(q["trains"], had)
+        # The old train set out without signals and holds no path: nothing may start before it has passed one.
+        strategy.settle(g, state); self.assertEqual(len(g.veh), had); self.assertEqual(strategy.train_options(world.World(g), state), [])
+        self.away(g, 1); strategy.settle(g, state); q = strategy.load()["lines"][0]; self.assertGreater(len(g.veh), had); self.assertEqual(len(g.veh), q["trains"]); self.assertNotIn("settle", q)
         self.assertEqual(json.loads((config.DATA / "mainline_1.json").read_text())["built"], ["out", "back"]); g.stations = real
         plan = json.loads((config.DATA / "line_1.json").read_text()); b = strategy.crew(g, 0, 0); b.use(plan)
         self.assertEqual([s for s in plan["steps"] if s["name"] == "track" and not b.exists(s)], [])
@@ -327,6 +443,17 @@ class FirstLine(unittest.TestCase):
         strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertIn("Saving about", self.said[-2]); self.assertIn("Good mine", self.said[-2])
         self.assertEqual(len(strategy.load()["lines"]), 1); self.assertGreater(memory["short"], 0)
         g.money = 300_000; strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertEqual(strategy.load()["lines"][-1]["a"], "Good mine")
+
+    def test_a_saving_goal_stays_what_it_was(self):
+        g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
+        g.years = [{"train_income": 200_000}, {"train_income": 300_000}]; g.money = 30_000; memory = {}
+        look = lambda: strategy.choose(g, world.World(g), self.said.append, 1, memory)
+        picks, why = look(); self.assertEqual(picks, []); goal = dict(memory["goal"]); self.assertIn("Saving about", why)
+        strategy.looked_after(memory); g.month = 2; g.money += 3_000; look(); self.assertEqual(memory["goal"], goal)  # more money does not make the goal dearer
+        g.money = round(goal["need"]) + 8_100 + 3_000; picks, why = look(); self.assertEqual([d.src["name"] for d in picks], ["Good mine"]); self.assertIn("is there", why)
+        g.money = 30_000; day = strategy.day_of; strategy.day_of = lambda s: day(s) + 200
+        try: self.assertNotIn("Saving", look()[1]); self.assertNotIn("goal", memory); self.assertNotIn("Saving", look()[1])  # the wait is over and does not start again
+        finally: strategy.day_of = day
 
     def towns(self, g, *spots):
         g.places = [{"id": n, "name": f"Town {n}", "population": 4000, "tile": list(xy), "supply": [[0, 900, 0]]} for n, xy in enumerate(spots)]
@@ -378,7 +505,7 @@ class FirstLine(unittest.TestCase):
             for f in Path(BOX.name).iterdir(): f.unlink()
             g = make(); g.money = 300_000; g.st[0]["tile"] = [g.st[0]["tile"][0] - 2, g.st[0]["tile"][1]]; g.st[0]["w"] += 2  # another piece was joined to it
             real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; had, built = len(g.veh), sum(n == "station" for n, _ in g.posts)
-            strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
+            strategy.grow(g, strategy.load(), {}); self.away(g, 1); strategy.settle(g, strategy.load()); q = strategy.load()["lines"][0]
             self.assertGreater(len(g.veh), had); self.assertEqual((q["state"], q["double"], sum(n == "station" for n, _ in g.posts)), ("running", True, built))
 
     def test_a_map_with_many_towns(self):

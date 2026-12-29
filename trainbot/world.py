@@ -45,6 +45,8 @@ class World:
         middle = [[max(1, x - 1), max(1, y - 1), 3, 3] for x, y in (t['tile'] for t in self.towns)]
         areas = [a for k in range(0, len(middle), 256) for a in c.call('catchment', list=middle[k:k + 256])['areas']]  # the bridge takes 256 at a time
         self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
+        f = config.DATA / 'renewal.json'; jobs = json.loads(f.read_text(encoding='utf-8')).get('jobs', []) if f.exists() else []
+        self.renewing = {i for j in jobs for i in j['lines']}; self.held = sum(max(0, j['price'] - j['spent']) for j in jobs)  # money that open renewals still need
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 
     @property
@@ -70,7 +72,7 @@ class World:
     @property
     def spendable(self):
         """What may be invested now, loan included, without touching the reserve."""
-        free = max(0, self.money + self.borrowable - self.reserve)
+        free = max(0, self.money + self.borrowable - self.reserve - self.held)
         return min(free, config.BUDGET) if config.BUDGET is not None else free
 
     def railtypes(self):
@@ -92,6 +94,11 @@ class World:
                                  'produces': t.get('supply', []), 'accepts': sorted(self.town_takes.get(t['id'], ()))} for t in self.towns if 'id' in t}
         return {i['id']: i for i in self.industries} | towns
 
+    def usual(self, industry, cargo):
+        """What a factory made a month over the last year. It stands still in months in which nothing is brought, which is no reason for alarm."""
+        f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() and industry.get('turns') else {}
+        rows = known.get(f"{industry['id']} {cargo}", []); return sum(rows) / len(rows) if rows else 0
+
     def town_routes(self, served, most=12):
         """(cargo, town, town, amount a month at each end that nobody carries yet), between the largest towns with room for one more line.
 
@@ -100,7 +107,7 @@ class World:
         towns = [p for p in self.places().values() if is_town(p)]
         for cargo in sorted({q[0] for t in towns for q in t['produces']}):
             left = {t['id']: sum(max(0, made - carried) for g, made, carried in t['produces'] if g == cargo) for t in towns}
-            big = sorted((t for t in towns if left[t['id']] and t['population'] > 2500 * served.count((t['id'], cargo))), key=lambda t: -left[t['id']])[:most]
+            big = sorted((t for t in towns if left[t['id']] and t['population'] > (1000 if self.spendable > self.most_loan else 2500) * served.count((t['id'], cargo))), key=lambda t: -left[t['id']])[:most]
             for n, a in enumerate(big):
                 for b in big[n + 1:]: yield cargo, a, b, min(left[a['id']], left[b['id']]) * .5
 

@@ -33,7 +33,7 @@ try:
         c, _ = merge.connect(False); speed.write_text(str(a.fast))
         while c.status()['month'] < 2: time.sleep(.3)
         speed.write_text('100'); w = World(c); strategy.bank(strategy.crew(c, 0, 0), w.borrowable); w = World(c); state = strategy.load(); grid = planner.grid_from_bridge(c._exchange, tuple(w.status['map']))
-        for _, cargo, i, j, amount, o in strategy.rough(w, 600, 0, [a.length], True):
+        for _, cargo, i, j, amount, o in strategy.rough(w, 600, 0, [a.length]):
             if a.to.lower() not in j['name'].lower(): continue
             d = strategy.detail(c, w, grid, 0, cargo, i, j, amount, o)
             if not isinstance(d, str) and d.offer: break
