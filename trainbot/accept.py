@@ -23,12 +23,12 @@ def missing(world, line):
 
 def spots(c, s, cargo, limit, size):
     """Free tiles near the station with which it would accept the cargo, as (tile, axis): the best first, those beside track last."""
-    x0, y0, x1, y1 = *s['tile'], s['tile'][0] + s['w'] - 1, s['tile'][1] + s['h'] - 1
+    ends = [s['tile'], [s['tile'][0] + s['w'] - 1, s['tile'][1] + s['h'] - 1], *s.get('feet', [])]; xs, ys = zip(*ends); x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
     ox, oy = max(1, x1 - limit), max(1, y1 - limit); W, H = min(size[0] - 2, x0 + limit) - ox + 1, min(size[1] - 2, y0 + limit) - oy + 1
     T = {(ox + k % W, oy + k // W): r[0] >> 4 for k, r in enumerate(c.tiles(ox, oy, W, H))}
     fits = lambda x, y: max(x1, x) - min(x0, x) < limit and max(y1, y) - min(y0, y) < limit
     rail = lambda x, y, *way: any(T.get((x + i, y + j), 0) in (1, 5, 9) for i, j in way)  # its own rails must never meet the track beside it
-    axes = {t: [a for a, way in enumerate((((1, 0), (-1, 0)), ((0, 1), (0, -1)))) if not rail(*t, *way)] for t, kind in T.items() if kind in (0, 4) and fits(*t)}
+    axes = {t: [a for a, way in enumerate((((1, 0), (-1, 0)), ((0, 1), (0, -1)))) if not rail(*t, *way)] for t, kind in T.items() if kind in (0, 4) and fits(*t) and not any(T.get((t[0] + i, t[1] + j), 0) == 5 for i, j in ((1, 0), (-1, 0), (0, 1), (0, -1)))}
     free = [t for t, a in axes.items() if a]; out = []
     for k in range(0, len(free), 256):
         some = free[k:k + 256]; out += [(a['accepts'].get(str(cargo), 0), t) for t, a in zip(some, c.call('catchment', list=[[*t, 1, 1] for t in some], join=s['id'])['areas'])]

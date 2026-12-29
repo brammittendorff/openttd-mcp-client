@@ -283,7 +283,7 @@ def words(o, off):
 
 
 def serves(c, sid, stations):
-    s = next(s for s in stations if s['id'] == sid); return set(c.call('catchment', list=[[*s['tile'], s['w'], s['h']]])['areas'][0]['industries'])
+    s = next(s for s in stations if s['id'] == sid); return {i for a in c.call('catchment', list=[[*s['tile'], s['w'], s['h']], *([*t, 1, 1] for t in s.get('feet', []))])['areas'] for i in a['industries']}
 
 
 def ahead(M, a, b):

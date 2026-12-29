@@ -689,6 +689,23 @@ static json BridgeEngines(const json &a)
 	return {{"ok", true}, {"engines", std::move(rows)}};
 }
 
+/** The rectangle of the platforms of a station, and its single joined tiles, which only reach for an industry or houses. */
+static std::pair<TileArea, json> StationBody(const Station *st)
+{
+	TileArea body;
+	json feet = json::array();
+	auto own = [st](TileIndex t) { return st->TileBelongsToRailStation(t); };
+	for (TileIndex t : st->train_station) {
+		if (!own(t)) continue;
+		bool alone = true;
+		for (DiagDirection d = DiagDirection::Begin; d < DiagDirection::End; d++) alone &= !own(TileAddByDiagDir(t, d));
+		if (alone) feet.push_back({TileX(t), TileY(t)});
+		else body.Add(t);
+	}
+	if (body.tile == INVALID_TILE) return {st->train_station, json::array()};
+	return {body, std::move(feet)};
+}
+
 static json BridgeStations()
 {
 	json rows = json::array();
@@ -701,8 +718,9 @@ static json BridgeStations()
 			bool accepted = ge.status.Test(GoodsEntry::State::Acceptance);
 			if (ge.HasRating() || accepted) goods.push_back({c, ge.HasData() ? ge.TotalCount() : 0, ge.HasRating() ? ge.rating * 100 / 255 : 0, accepted});
 		}
+		auto [body, feet] = StationBody(st);
 		rows.push_back({{"id", st->index.base()}, {"name", GetString(STR_STATION_NAME, st->index)},
-				{"tile", {TileX(st->train_station.tile), TileY(st->train_station.tile)}}, {"w", st->train_station.w}, {"h", st->train_station.h}, {"cargo", std::move(goods)}});
+				{"tile", {TileX(body.tile), TileY(body.tile)}}, {"w", body.w}, {"h", body.h}, {"feet", std::move(feet)}, {"cargo", std::move(goods)}});
 	}
 	return {{"ok", true}, {"stations", std::move(rows)}};
 }

@@ -9,10 +9,11 @@
 
 data/play.json keeps what was decided, so an interrupted build is finished instead of started again. data/STOP halts everything.
 """
-import collections, copy, dataclasses, json, math, time
+import collections, copy, dataclasses, json, math, time, traceback
 import numpy as np
 import accept, builder, config, economy, lines, link, options, planner
 import lines_base as w
+from bridge_client import BridgeError
 from builder import Halt
 from world import World, is_town, remember
 
@@ -947,7 +948,12 @@ def attempt(c, o, state, memory):
     try: options.do(c, o, state) if o.maker else add_trains(c, o, state); return True
     except Halt as h:
         if h.status in ('stopped', 'refused'): raise
-        w.log(f'That did not work: {h.status}, {h.reason}'); memory.setdefault('failed', {})[key_of(o)] = day_of(c.status())
+        why = f'{h.status}, {h.reason}'
+    except BridgeError: raise
+    except Exception as e:  # a mistake in one module must not stop the company
+        where = traceback.extract_tb(e.__traceback__)[-1]; why = f'{type(e).__name__}: {e} ({where.name}, line {where.lineno})'
+    if why:
+        w.log(f'That did not work: {why}'); memory.setdefault('failed', {})[key_of(o)] = day_of(c.status())
         memory['hooks'] = {k: q for k, q in memory.get('hooks', {}).items() if q[1] is not o}; return False
 
 
@@ -1022,7 +1028,7 @@ def grow(c, state, memory):
     if rich:  # one look takes a month of the game: all good trains at once, then one piece of building on the lines there are, then new lines
         found = [o for o in found if o not in more]; busy = {o.data['line'] for o in done}; one = 0
         for o in sorted(found, key=lambda o: o.payback):
-            lines = {*o.data.get('lines', ()), *([o.data['line']] if 'line' in o.data else [])}; trains = o.kind == 'better trains'
+            lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.kind == 'better trains'
             if o.payback >= patience(world) or o.price * 1.03 + 1_000 > World(c).spendable or lines & busy or not trains and one: continue
             if attempt(c, o, state, memory): done.append(o); busy |= lines; one += not trains
         quiet = []; world = World(c)
