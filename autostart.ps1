@@ -8,7 +8,8 @@ if ($Remove) {
     return
 }
 if (-not (Test-Path (Join-Path $PSScriptRoot '.env'))) { throw 'Copy .env.example to .env and fill it in first.' }
-$python = python -c 'import sys, psutil, numba; print(sys.executable)'
+$py = Join-Path $PSScriptRoot 'python\python.exe'; if (-not (Test-Path $py)) { $py = 'python' }   # the zip brings its own Python
+$python = & $py -c 'import sys, psutil, numba; print(sys.executable)'
 if ($LASTEXITCODE -or -not $python) { throw 'Python with the packages from requirements.txt was not found.' }
 $pythonw = Join-Path (Split-Path $python) 'pythonw.exe'
 if (-not (Test-Path $pythonw)) { throw "Not found: $pythonw" }

@@ -29,4 +29,5 @@ cmake --build "$build\out" --target openttd -j $Jobs || exit /b 1
 "@
 $tools | Out-File "$build\build.bat" -Encoding ascii
 & cmd /c "$build\build.bat"; if ($LASTEXITCODE) { throw 'Build failed' }
+& "$here\licences.ps1" -Source $src -Vcpkg $Vcpkg -Out "$build\out\licences"
 "Built $build\out\openttd.exe"

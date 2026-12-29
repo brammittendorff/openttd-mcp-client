@@ -2,6 +2,9 @@
 
 A train-building bot, a read-only MCP server and a live map for **OpenTTD 16.0** on Windows.
 
+> **Experimental.** The bot spends your company's money. Try it on a server of your own first, and always look at a dry run
+> before you use `--build`.
+
 - **Bot:** plans two-track railways between towns, builds them, buys the trains and starts them. It joins a multiplayer
   server as its own invisible client, in your company. Every action is a normal game command, checked by the server.
 - **MCP server:** lets an AI assistant such as Claude read your running game. It opens the game without write rights.
@@ -11,15 +14,30 @@ Only use the bot on servers where the owner and the other players are fine with 
 
 ## Install
 
+You need 64-bit Windows 10 or 11. Nothing else has to be installed: Python, the game client and its graphics are in the zip.
+
+1. Download `openttd-trainbot-win64.zip` from the [releases page](https://github.com/brammittendorff/openttd-mcp-client/releases).
+2. Unpack it in a folder of your own, for example `C:\Games`. Do not run it from inside the zip.
+3. Copy `.env.example` to `.env` and fill it in with Notepad.
+4. Run `start.cmd`, then type `bot.cmd status` in a terminal in that folder.
+
+The programs are not signed, so Windows may ask whether you trust them. A virus scanner may also flag them, because the live
+map and the MCP server read the memory of your running game. They only read it and never write to it. If you do not want to
+trust a download, build it yourself. The release lists the zip's SHA-256 in `SHA256SUMS.txt`.
+
+### Build it yourself
+
 You need Windows x64, Python 3.13, Git, Visual Studio Build Tools (C++ with CMake) and [vcpkg](https://github.com/microsoft/vcpkg).
 
 ```powershell
 pip install -r requirements.txt
-copy .env.example .env                    # then fill it in
 client\build.ps1 -Vcpkg C:\vcpkg          # downloads the official source, applies our patch and builds it
+client\graphics.ps1                       # free OpenGFX graphics; the game does not start without any
+copy .env.example .env                    # then fill it in
+.\package.ps1                             # optional: makes the same zip as the download
 ```
 
-The bot also needs OpenTTD's base graphics. If your game has downloaded them, they are found automatically.
+If Windows refuses to run `.ps1` files, put `powershell -ExecutionPolicy Bypass -File` in front of them.
 
 ## Settings
 
@@ -36,7 +54,7 @@ OpenTTD 16.0 has **no company passwords**. A company has a list of allowed playe
 `data\client\secrets.cfg` and keeps it, so it has to be allowed only once. Do one of these:
 
 - someone in the company allows the bot in the game's list of players, or
-- the server host types the `authorized_key add ...` command that `bot.py status` shows, or
+- the server host types the `authorized_key add ...` command that `bot.cmd status` shows, or
 - point `OTTD_IDENTITY_FILE` at the `secrets.cfg` of a player who is already allowed.
 
 Then restart the bot. A `secrets.cfg` is a private key: never share it.
@@ -44,13 +62,13 @@ Then restart the bot. A `secrets.cfg` is a private key: never share it.
 ## Use
 
 ```powershell
-.\start_bot.ps1
-python trainbot\bot.py status
-python trainbot\bot.py towns
-python trainbot\bot.py add "Town A" "Town B" 6
-python trainbot\bot.py run                # plans and prices only
-python trainbot\bot.py run --build        # builds, spending company money
-.\stop_bot.ps1
+.\start.cmd
+.\bot.cmd status
+.\bot.cmd towns
+.\bot.cmd add "Town A" "Town B" 6
+.\bot.cmd run                # plans and prices only
+.\bot.cmd run --build        # builds, spending company money
+.\stop.cmd
 ```
 
 - Create the file `data\STOP` to halt building at once; delete it to allow building again.
@@ -73,21 +91,34 @@ looks, so the first one cannot tell much. With `--fix` it starts trains that sto
 train per game year: stop it again and it stays stopped. It leaves trains without full orders alone, and starts nothing when a
 large part of the company stands still. Set `BOT_UPKEEP=1` to let `watch` do this by itself. Upkeep never sells, removes or buys.
 
-**Live map:** `python trainbot\live_view.py`, then open <http://127.0.0.1:8765>.
+**Live map:** run `map.cmd` (or `python trainbot\live_view.py`), then open <http://127.0.0.1:8765>. You can do everything above on this page:
 
-**MCP server:** add this to your MCP client:
+1. **Start bot.** The page shows whether the bot is in your company. If the company does not allow it yet, the page shows the
+   exact command for the server host. Then press **Restart bot**.
+2. **Plan a line.** Type two towns or pick them on the map, choose the number of trains and press **Check price**. This builds
+   nothing. It shows the cost, the distance and the people near the stations.
+3. **Build for £...** builds that one line. Your lines are listed with their state, and the reason when one fails.
+4. **Emergency stop** halts all building and spending at once (it creates `data\STOP`). Trains keep running.
+   **Allow building again** removes the file. A line that was stopped halfway stays in the game: check it there.
+
+A build goes on when you close the page or `live_view.py`. The page only works on this PC, and only the page itself can press its
+buttons. Without `OTTD_SERVER` in `.env` it is a plain map without buttons.
+
+**MCP server:** add this to your MCP client, with your own folder. If you built it yourself, use `python` as the command.
 
 ```json
-{"mcpServers": {"openttd": {"command": "python", "args": ["C:\\path\\to\\openttd-mcp-client\\trainbot\\server.py"]}}}
+{"mcpServers": {"openttd": {"command": "C:\\Games\\openttd-trainbot\\python\\python.exe", "args": ["C:\\Games\\openttd-trainbot\\trainbot\\server.py"]}}}
 ```
 
 The MCP server and live map read the memory of the official **16.0 win64** game. Any other build is refused.
 
 ## Tests
 
-`python tests\test_builder.py` and `python tests\test_watch.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
+`python tests\test_builder.py`, `python tests\test_watch.py` and `python tests\test_live_control.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
+`tests\smoke.ps1` unpacks the zip and tests it from start to finish against a throwaway server on this PC. GitHub runs it for every change.
 
 ## Licence
 
 GPL v2, see `LICENSE.md`. The client is a modified version of [OpenTTD](https://www.openttd.org); all changes are in `client/`.
+The licence texts of everything in the zip are in its `licences` folder and in `python\Lib\site-packages\*.dist-info`.
 This project is not affiliated with the OpenTTD team.
