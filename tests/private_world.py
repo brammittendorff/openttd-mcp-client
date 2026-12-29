@@ -5,6 +5,7 @@
 
 The bot client founds a new company with the normal starting loan; nobody gives it money. DIR/bot.env holds the settings for bot.py:
 set BOT_ENV=DIR/bot.env first. --speed above 100 only works with a test build of the server (see --speed in tests/fast_server.patch).
+The server program must be called openttd.exe: stop leaves every other program alone.
 """
 import argparse, os, secrets, subprocess, sys, time
 from pathlib import Path
