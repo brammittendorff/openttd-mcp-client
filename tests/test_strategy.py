@@ -417,11 +417,21 @@ class FirstLine(unittest.TestCase):
     def test_extra_trains_do_not_wait_for_the_planning_of_routes(self):
         g = self.two_mines(); g.money = 90_000; state, memory = strategy.load(), {"trains": strategy.day_of(g.status())}; q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; strategy.save(state)
         real, plan = g.stations, strategy.detail; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; had = len(g.veh); seen = []
-        def slow(*a, **k): memory["trains"] = -99; strategy.MEANWHILE(); seen.append(len(g.veh)); return "no way"
+        def slow(*a, **k): memory["trains"] = -99; seen.append(len(g.veh)); return "no way"
         strategy.detail = slow; strategy.PLANS.clear()
         try: strategy.grow(g, state, memory)
         finally: strategy.detail, g.stations = plan, real; strategy.MEANWHILE = lambda: None
         self.assertGreater(len(g.veh), had); self.assertLess(memory["trains"], strategy.day_of(g.status()) + 1)
+
+    def test_a_station_farther_away_reaches_its_industry_with_one_joined_tile(self):
+        g = Island(); g.money = 600_000; mine = g.works[0]; x, y = mine["tile"]
+        for i in range(x - 8, x + 12):  # a ring of our own things leaves only single tiles beside the mine
+            for j in range(y - 8, y + 12):
+                if not (x <= i < x + mine["w"] and y <= j < y + mine["h"]) and (i + j) % 3 == 0 and abs(i - x - 2) + abs(j - y - 2) > 6: g.row(i, j)[0] = 0x20
+        w_ = world.World(g); d = next(d for d in strategy.survey(g, w_, 9, self.said.append) if d.src["id"] == mine["id"]); a = d.plan["stations"][0]; self.assertIn("foot", a)
+        r = [*a["tile"], *((a["platforms"], a["length"]) if a["axis"] else (a["length"], a["platforms"]))]; self.assertTrue(strategy.within(r, a["foot"], 12)); self.assertIn(tuple(a["foot"]), strategy.footprint(d.plan))
+        d.offer = max((o for o in d.offers if o.need <= w_.spendable), key=lambda o: o.worth); state = strategy.load(); line = strategy.open_line(w_, d, state); strategy.build(g, line, state)
+        self.assertEqual(line["state"], "running"); self.assertTrue(any(n == "station" and p.get("join") == line["stations"][0] and list(p["tile"]) == a["foot"] for n, p in g.posts))
 
     def test_a_line_whose_trains_are_replaced_gets_new_ones_of_the_new_kind(self):
         g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]

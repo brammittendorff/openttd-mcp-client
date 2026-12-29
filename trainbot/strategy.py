@@ -32,14 +32,62 @@ def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, trie
     finally: planner.WEIGHT, planner.CATCHMENT = old
     beside = set(map(tuple, stations_ring(kind).tolist()))  # the game would join it to the station next to it
     found = [s for s in found if not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1))]
-    if not found: return []
     rect = lambda s: [*np.min([s.at(u, v) for u in range(length) for v in (0, 1)], axis=0).tolist(), *((length, 2) if s.d % 2 == 0 else (2, length))]
-    areas = c.call('catchment', list=[rect(s) for s in found])['areas']
+    areas = c.call('catchment', list=[rect(s) for s in found])['areas'] if found else []
     good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
+    if not good and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
+        W[:] = 0
+        for a, b in at: W[b, a] = 1
+        planner.WEIGHT, planner.CATCHMENT = W, spread(c) - length
+        try: found = planner.find_sites(grid, free, kind, middle, length, toward, max(iw, ih) + spread(c) + length, tries)
+        finally: planner.WEIGHT, planner.CATCHMENT = old
+        good = [s for s in found if not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1)) and any(within(rect(s), t, spread(c)) for t in at)]
     price = planner.ground(grid)
     for s in good:  # planner tries the highest first: short way out, in the right direction, and not on dear farm land
         px, py = s.at(length + 7, 0); s.houses = 10_000 - abs(px - toward[0]) - abs(py - toward[1]) - sum(int(price[y, x]) for x, y in s.footprint()) // 20
     return sorted(good, key=lambda s: -s.houses)[:keep]
+
+
+FOOT = 1_000  # what the tile beside the industry costs with the land it needs
+
+
+def spread(c): return c.status()['limits']['station_spread']
+
+
+def within(r, t, most):
+    """Whether a station of this rectangle may have a piece at t."""
+    x, y, a, b = r; return max(x + a, t[0] + 1) - min(x, t[0]) <= most and max(y + b, t[1] + 1) - min(y, t[1]) <= most
+
+
+def feet(c, kind, free, there, cargo, load, size):
+    """Free single tiles from which a station reaches an industry or the middle of a town, away from track and other stations."""
+    x, y = there['tile']; h, w_ = kind.shape; busy = np.isin(kind, (1, 5, 9))
+    near = [(a, b) for b in range(max(1, y - 6), min(h - 1, y + size + 6)) for a in range(max(1, x - 6), min(w_ - 1, x + size + 6)) if free[b, a] and not busy[b - 1:b + 2, a - 1:a + 2].any()]; out = []
+    for k in range(0, len(near), 256):
+        areas = c.call('catchment', list=[[a, b, 1, 1] for a, b in near[k:k + 256]])['areas']
+        out += [t for t, q in zip(near[k:k + 256], areas) if (there['id'] in q['industries'] if load else q['accepts'].get(str(cargo), 0) >= 8)]
+    return out
+
+
+def put_feet(c, plan, kind, free, cargo, i, j):
+    """Choose the joined tile of every station that does not reach its industry by itself. A text when there is none beside the track."""
+    used = footprint(plan)
+    for q, s, load in zip((i, j), plan['stations'], (True, False)):
+        r = [*s['tile'], *((s['platforms'], s['length']) if s['axis'] else (s['length'], s['platforms']))]; a = c.call('catchment', list=[r])['areas'][0]
+        if q['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8: continue
+        at = [t for t in feet(c, kind, free, q, cargo, load, 13 if is_town(q) else max(q['w'], q['h'])) if t not in used and within(r, t, spread(c))]
+        if not at: return f"no free tile beside {q['name']} for a station farther away"
+        s['foot'] = list(min(at, key=lambda t: abs(t[0] - r[0]) + abs(t[1] - r[1])))
+    return ''
+
+
+def lay_feet(b, plan, line):
+    """Join the tiles beside the industries, before any train is bought. True when something was built."""
+    did = False
+    for sid, s in zip(line['stations'], plan['stations']):
+        if s.get('foot') and b._tile(s['foot'])[0] >> 4 != builder.TILE_STATION:
+            b._buy({'name': 'station', 'args': {'tile': s['foot'], 'railtype': plan['railtype'], 'axis': 0, 'platforms': 1, 'length': 1, 'join': sid}}, lambda: b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION); did = True
+    return did
 
 
 def stations_ring(kind):
@@ -141,12 +189,13 @@ def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=()):
     except planner.PlanError as e: return str(e)
     finally: planner.MAX_SPAN = old
     plan = json.loads(json.dumps(plan, default=w.plain))
+    if not both and (why := put_feet(c, plan, kind, free, cargo, i, j)): return why
     crew = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, dry_run=True, stop_file=config.STOP)
     crew.use(plan); price = {}
     for double, steps in ((False, single(plan)), (True, plan['steps'])):
         e = crew.estimate(steps)
         if e['failures']: plan['failures'] = e['failures']
-        price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced']
+        price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced'] + FOOT * sum('foot' in s for s in plan['stations'])
     if price[False] == math.inf: return Choice(cargo, i, j, plan, [])
     s = plan['stats']; tiles = sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in plan['mainline']['lanes']['out']) + 2 * n + 7
     # Each station reaches only a part of its town: count the houses.
@@ -164,7 +213,7 @@ def value(world, cargo, i, j, amount, guess, row):
 
 def taken(c, plan):
     """What was built on the tiles of a plan since it was made, or ''. The price of the game does not tell: it lets us build over our own station and joins the two."""
-    own = {tuple(s['args'][k]) for s in plan['steps'] for k in ('tile', 'end') if k in s['args']}; beside = set()
+    own = {tuple(s['args'][k]) for s in plan['steps'] for k in ('tile', 'end') if k in s['args']} | {tuple(s['foot']) for s in plan['stations'] if s.get('foot')}; beside = set()
     for s in plan['stations']:
         (x, y), (w_, h) = s['tile'], (s['platforms'], s['length']) if s['axis'] else (s['length'], s['platforms'])
         for a in range(x - 1, x + w_ + 1):
@@ -196,7 +245,7 @@ def again(c, world, d, retry=True):
     if why := 'the land is kept for something else' if footprint(plan) & set(map(tuple, reserved())) else taken(c, plan):
         w.log(f"{d.src['name']} - {d.dst['name']} is planned again: {why}."); return other_way(c, world, d) if retry else None
     for double, steps in ((False, single(plan)), (True, plan['steps'])):
-        e = crew.estimate(steps); price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced']
+        e = crew.estimate(steps); price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced'] + FOOT * sum('foot' in s for s in plan['stations'])
     if price[d.offer.double] == math.inf: return other_way(c, world, d) if retry else None
     new = value(world, d.cargo, d.src, d.dst, supply(world, d), d.offer, (plan, price, tiles, share)); PLANS[key] = day_of(world.status), new.row
     fits = [o for o in new.offers if o.need <= world.spendable and o.net * patience(world) > o.capital]
@@ -214,6 +263,7 @@ PLANS = {}  # (rail type, cargo, source, destination) -> (day, the plan with its
 
 def footprint(plan):
     return ({tuple(planner.step(p[:2], p[2], k)) for lane in plan['mainline']['lanes'].values() for p in lane for k in (range(p[4] + 2) if p[4] else (0,))}
+            | {tuple(s['foot']) for s in plan['stations'] if s.get('foot')}
             | {(s['tile'][0] + x, s['tile'][1] + y) for s in plan['stations'] for a, b in ((s['length'], s['platforms']),) for x in range(b if s['axis'] else a) for y in range(a if s['axis'] else b)})
 
 
@@ -234,7 +284,7 @@ def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
         if n > full_length(world): continue
         blocked = list(closed)
         for _ in range(5):
-            MEANWHILE(); d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked)
+            d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked)
             if isinstance(d, str) or d.offer or d.needs: break
             blocked += [tuple(f['tile']) for f in d.plan.get('failures', [])]
         if not isinstance(d, str) and d.offer is None and not d.needs: d = d.plan['failures'][0]['error']
@@ -295,6 +345,7 @@ def survey(c, world, count, say):
     began, limit = time.time(), 6 if flush(world) else 20
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen = 0
     for n, (r, t) in enumerate(rows):
+        MEANWHILE()  # not once a line is chosen: then the money is meant for that
         took = time.time() - began
         if len(found) >= count or took > 3 * limit or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found):
             world.unseen = len(rows) - n if len(found) < count else 0; break  # act first: planned routes are kept, the next look goes on from here
@@ -480,8 +531,8 @@ def build(c, line, state):
     f = config.DATA / f"mainline_{line['id']}.json"; main = json.loads(f.read_text(encoding='utf-8'))
     main['built'] = ['out', 'back'] if line['double'] else ['out']; f.write_text(json.dumps(main), encoding='utf-8')
     if not line.get('stations'):
-        ids = {tuple(s['tile']): s['id'] for s in c.stations()}; line['stations'] = [ids[tuple(s['tile'])] for s in plan['stations']]
-    stands(World(c), plan, line); save(state)
+        ids = {tuple(s['tile']): s['id'] for s in c.stations()}; line['stations'] = [ids[tuple(s['tile'])] for s in plan['stations']]; save(state)
+    lay_feet(b, plan, line); stands(World(c), plan, line); save(state)
     now, stops = World(c), orders(line, plan); ours = trains_of(now, line)
     cap = line['train']['wagons'] * next((e['capacity'] for e in now.engines if e['id'] == line['train']['wagon']), 0)
     for v in ours: b._start(v['id'])
