@@ -48,6 +48,18 @@
 #include "rail_map.h"
 #include "town_map.h"
 #include "house.h"
+#include "industry.h"
+#include "industrytype.h"
+#include "cargotype.h"
+#include "economy_func.h"
+#include "misc_cmd.h"
+#include "bridge.h"
+#include "rail.h"
+#include "autoreplace_cmd.h"
+#include "settings_cmd.h"
+#include "group.h"
+#include "station_func.h"
+#include "engine_type.h"
 #include "3rdparty/nlohmann/json.hpp"
 #include "table/strings.h"
 
@@ -56,6 +68,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
+#include <set>
 
 #include "safeguards.h"
 
@@ -178,12 +191,16 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	/* The only town action offered on purpose: no bribes, no exclusive rights. */
 	if (name == "fund") return Run<Commands::TownAction>(test, TownID{a.at("town").get<uint16_t>()}, TownAction::FundBuildings);
 	if (name == "statue") return Run<Commands::TownAction>(test, TownID{a.at("town").get<uint16_t>()}, TownAction::BuildStatue);
+	/* The bank, with the buttons of the finance window. */
+	if (name == "borrow") return Run<Commands::IncreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
+	if (name == "repay") return Run<Commands::DecreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
 	if (name == "convert") return Run<Commands::ConvertRail>(test, ArgTile(a, "end"), ArgTile(a), rt(), false);
 	if (name == "to_depot") {
 		return Run<Commands::SendVehicleToDepot>(test, veh(), DepotCommandFlags{DepotCommandFlag::DontCancel}, VehicleListIdentifier{});
 	}
 	if (name == "buy") {
-		return Run<Commands::BuildVehicle>(test, ArgTile(a), EngineID{a.at("engine").get<uint16_t>()}, false, INVALID_CARGO, ClientID::Invalid);
+		return Run<Commands::BuildVehicle>(test, ArgTile(a), EngineID{a.at("engine").get<uint16_t>()}, false,
+				a.contains("cargo") ? static_cast<CargoType>(a.at("cargo").get<uint8_t>()) : INVALID_CARGO, ClientID::Invalid);
 	}
 	if (name == "clone") return Run<Commands::CloneVehicle>(test, ArgTile(a), veh(), a.value("share", true));
 	if (name == "sell") return Run<Commands::SellVehicle>(test, veh(), true, false, ClientID::Invalid);
@@ -204,6 +221,14 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	}
 	if (name == "timetable_start") {
 		return Run<Commands::SetTimetableStart>(test, veh(), a.value("all", false), TimerGameTick::counter + a.at("in").get<uint16_t>());
+	}
+	if (name == "order_service") {
+		/* Visit this depot only when the train is due for service. */
+		TileIndex t = ArgTile(a);
+		if (!IsRailDepotTile(t) || !IsTileOwner(t, _local_company)) throw std::runtime_error("no depot of ours there");
+		Order o;
+		o.MakeGoToDepot(GetDepotIndex(t), OrderDepotTypeFlags{OrderDepotTypeFlag::PartOfOrders, OrderDepotTypeFlag::Service}, OrderNonStopFlag::NonStop);
+		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
 	}
 	if (name == "order_unbunch") {
 		TileIndex t = ArgTile(a);
@@ -243,7 +268,23 @@ static json BridgeStatus()
 	if (const Company *c = Company::GetIfValid(_local_company); c != nullptr) {
 		out["money"] = static_cast<int64_t>(c->money);
 		out["railtypes"] = c->avail_railtypes.base();
+		out["loan"] = static_cast<int64_t>(c->current_loan);
+		out["max_loan"] = static_cast<int64_t>(c->GetMaxLoan());
+		out["loan_interval"] = LOAN_INTERVAL;
 	}
+	auto ymd = TimerGameCalendar::ConvertDateToYMD(TimerGameCalendar::date);
+	out["month"] = ymd.month + 1;
+	out["day"] = ymd.day;
+	out["date"] = TimerGameCalendar::date.base();
+	out["paused"] = _pause_mode.Any();
+	out["climate"] = to_underlying(_settings_game.game_creation.landscape);
+	out["limits"] = {{"train_length", _settings_game.vehicle.max_train_length}, {"trains", _settings_game.vehicle.max_trains},
+			{"station_spread", _settings_game.station.station_spread}, {"bridge_length", _settings_game.construction.max_bridge_length},
+			{"breakdowns", to_underlying(_settings_game.difficulty.vehicle_breakdowns)}, {"inflation", _settings_game.economy.inflation},
+			{"infrastructure_maintenance", _settings_game.economy.infrastructure_maintenance},
+			{"freight_weight", _settings_game.vehicle.freight_trains}, {"slope", _settings_game.vehicle.train_slope_steepness},
+			{"interest", _settings_game.difficulty.initial_interest}, {"realistic", to_underlying(_settings_game.vehicle.train_acceleration_model)},
+			{"catchment", _settings_game.station.modified_catchment ? static_cast<int>(CA_TRAIN) : static_cast<int>(CA_UNMODIFIED)}};
 	return out;
 }
 
@@ -295,13 +336,115 @@ static json BridgeHouses(const json &a)
 	return {{"ok", true}, {"houses", std::move(rows)}};
 }
 
+/** Cargo a town supplied last month: [cargo, produced, transported]. */
+static json TownSupply(const Town *t)
+{
+	json rows = json::array();
+	for (const auto &p : t->supplied) {
+		if (IsValidCargoType(p.cargo)) rows.push_back({p.cargo, p.history[LAST_MONTH].production, p.history[LAST_MONTH].transported});
+	}
+	return rows;
+}
+
+/** Industries with last month's production and what they accept, as in the industry window. */
+static json BridgeIndustries()
+{
+	json rows = json::array();
+	for (const Industry *i : Industry::Iterate()) {
+		json made = json::array(), takes = json::array();
+		for (const auto &p : i->produced) {
+			if (IsValidCargoType(p.cargo)) made.push_back({p.cargo, p.history[LAST_MONTH].production, p.history[LAST_MONTH].transported});
+		}
+		for (const auto &a : i->accepted) {
+			if (IsValidCargoType(a.cargo)) takes.push_back(a.cargo);
+		}
+		uint ours = 0, others = 0;
+		for (const Station *st : i->stations_near) (st->owner == _local_company ? ours : others)++;
+		rows.push_back({{"id", i->index.base()}, {"name", GetString(STR_INDUSTRY_NAME, i->index)}, {"type", i->type},
+				{"tile", {TileX(i->location.tile), TileY(i->location.tile)}}, {"w", i->location.w}, {"h", i->location.h},
+				{"produces", std::move(made)}, {"accepts", std::move(takes)}, {"own_stations", ours}, {"other_stations", others},
+				{"processing", GetIndustrySpec(i->type)->life_type.Test(IndustryLifeType::Processing)}, {"platform", i->neutral_station != nullptr}});
+	}
+	return {{"ok", true}, {"industries", std::move(rows)}};
+}
+
+/** Cargo types with their payment: the numbers behind the cargo payment graph. */
+static json BridgeCargos()
+{
+	json rows = json::array();
+	for (const CargoSpec *cs : CargoSpec::Iterate()) {
+		rows.push_back({{"id", cs->Index()}, {"name", GetString(cs->name)}, {"label", cs->label.AsString()}, {"payment", static_cast<int64_t>(cs->current_payment)},
+				{"days", {cs->transit_periods[0], cs->transit_periods[1]}}, {"weight", cs->weight}, {"freight", cs->is_freight},
+				{"town", cs->town_production_effect != TownProductionEffect::None && cs->town_production_effect != TownProductionEffect::Invalid}});
+	}
+	return {{"ok", true}, {"cargos", std::move(rows)}};
+}
+
+/** What a station rectangle would accept (in eighths) and which industries it would serve. */
+static json BridgeCatchment(const json &a)
+{
+	json rows = json::array();
+	if (a.at("list").size() > 256) throw std::runtime_error("too many areas");
+	int radius = _settings_game.station.modified_catchment ? CA_TRAIN : CA_UNMODIFIED;
+	for (const json &area : a.at("list")) {
+		TileIndex tile = ArgTile(json{{"tile", {area.at(0), area.at(1)}}});
+		int w = area.at(2).get<uint8_t>(), h = area.at(3).get<uint8_t>();
+		if (TileX(tile) + w >= Map::SizeX() || TileY(tile) + h >= Map::SizeY()) throw std::runtime_error("area outside map");
+		CargoArray acceptance = GetAcceptanceAroundTiles(tile, w, h, radius).first;
+		json takes = json::object(), ids = json::array();
+		for (const CargoSpec *cs : CargoSpec::Iterate()) {
+			if (uint n = acceptance[cs->Index()]; n > 0) takes[fmt::format("{}", to_underlying(cs->Index()))] = n;
+		}
+		TileArea around = TileArea(tile, w, h).Expand(radius);
+		std::set<uint> found;
+		for (TileIndex t : around) if (IsTileType(t, TileType::Industry)) found.insert(GetIndustryIndex(t).base());
+		for (uint id : found) ids.push_back(id);
+		rows.push_back({{"accepts", std::move(takes)}, {"industries", std::move(ids)}});
+	}
+	return {{"ok", true}, {"areas", std::move(rows)}};
+}
+
+/** Bridge types that can be built now: [id, speed, shortest, longest span, price factor]. */
+static json BridgeBridges()
+{
+	json rows = json::array();
+	for (BridgeType b = 0; b < MAX_BRIDGES; b++) {
+		const BridgeSpec *s = GetBridgeSpec(b);
+		if (s->avail_year > TimerGameCalendar::year) continue;
+		rows.push_back({b, s->speed, s->min_length, std::min<uint>(s->max_length, _settings_game.construction.max_bridge_length), s->price});
+	}
+	return {{"ok", true}, {"bridges", std::move(rows)}};
+}
+
+/** Money of our company per year (this year first), and the public figures of every company. */
+static json BridgeCompanies()
+{
+	json rows = json::array(), years = json::array();
+	for (const Company *c : Company::Iterate()) {
+		uint trains = 0;
+		for (const Vehicle *v : Vehicle::Iterate()) if (v->owner == c->index && v->IsPrimaryVehicle()) trains++;
+		rows.push_back({{"id", c->index.base()}, {"ours", c->index == _local_company}, {"vehicles", trains},
+				{"value", static_cast<int64_t>(CalculateCompanyValue(c))}, {"rail", c->infrastructure.GetRailTotal()}});
+	}
+	if (const Company *c = Company::GetIfValid(_local_company); c != nullptr) {
+		static const char * const names[] = {"construction", "new_vehicles", "train_running", "road_running", "aircraft_running", "ship_running",
+				"property", "train_income", "road_income", "aircraft_income", "ship_income", "interest", "other"};
+		for (const Expenses &e : c->yearly_expenses) {
+			json year = json::object();
+			for (size_t i = 0; i < std::size(names); i++) year[names[i]] = -static_cast<int64_t>(e[static_cast<ExpensesType>(i)]); // the game books income as a negative cost
+			years.push_back(std::move(year));
+		}
+	}
+	return {{"ok", true}, {"companies", std::move(rows)}, {"years", std::move(years)}};
+}
+
 static json BridgeTowns()
 {
 	json rows = json::array();
 	for (const Town *t : Town::Iterate()) {
 		rows.push_back({{"id", t->index.base()}, {"name", GetString(STR_TOWN_NAME, t->index)}, {"population", t->cache.population},
 				{"tile", {TileX(t->xy), TileY(t->xy)}}, {"rating", Company::IsValidID(_local_company) ? t->ratings[_local_company] : 0}, {"fund_months", t->fund_buildings_months}, {"growth_rate", t->growth_rate},
-				{"statue", Company::IsValidID(_local_company) && t->statues.Test(_local_company)}});
+				{"statue", Company::IsValidID(_local_company) && t->statues.Test(_local_company)}, {"supply", TownSupply(t)}});
 	}
 	return {{"ok", true}, {"towns", std::move(rows)}};
 }
@@ -329,12 +472,19 @@ static json BridgeVehicles()
 	json rows = json::array();
 	for (const Vehicle *v : Vehicle::Iterate()) {
 		if (v->owner != _local_company || v->type != VehicleType::Train || v->Previous() != nullptr) continue;
-		uint length = 0;
-		for (const Vehicle *u = v; u != nullptr; u = u->Next()) length++;
+		uint length = 0, load = 0, room = 0;
+		for (const Vehicle *u = v; u != nullptr; u = u->Next()) {
+			length++;
+			load += u->cargo.StoredCount();
+			room += u->cargo_cap;
+		}
 		rows.push_back({{"id", v->index.base()}, {"tile", {TileX(v->tile), TileY(v->tile)}}, {"engine", v->engine_type.base()},
 				{"primary", v->IsPrimaryVehicle()}, {"parts", length}, {"in_depot", v->IsStoppedInDepot()}, {"to_depot", v->current_order.IsType(OT_GOTO_DEPOT)}, {"stopped", v->vehstatus.Test(VehState::Stopped)},
 				{"crashed", v->vehstatus.Test(VehState::Crashed)}, {"speed", v->cur_speed}, {"orders", v->GetNumOrders()},
-				{"last_station", v->last_station_visited.base()}, {"loading", v->current_order.IsType(OT_LOADING)}, {"late", v->lateness_counter}, {"timetabled", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)}, {"order", v->cur_real_order_index}, {"shared", v->FirstShared()->index.base()}, {"profit", static_cast<int64_t>(v->GetDisplayProfitThisYear())}});
+				{"last_station", v->last_station_visited.base()}, {"loading", v->current_order.IsType(OT_LOADING)}, {"late", v->lateness_counter}, {"timetabled", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)}, {"order", v->cur_real_order_index}, {"shared", v->FirstShared()->index.base()}, {"profit", static_cast<int64_t>(v->GetDisplayProfitThisYear())},
+				{"profit_last", static_cast<int64_t>(v->GetDisplayProfitLastYear())}, {"load", load}, {"room", room}, {"value", static_cast<int64_t>(v->value)},
+				{"age", v->age.base()}, {"max_age", v->max_age.base()}, {"reliability", v->reliability * 100 / 65536}, {"breakdowns", v->breakdowns_since_last_service}, {"lost", v->vehicle_flags.Test(VehicleFlag::PathfinderLost)},
+				{"running", static_cast<int64_t>(v->GetDisplayRunningCost())}, {"length", Train::From(v)->gcache.cached_total_length}});
 	}
 	return {{"ok", true}, {"vehicles", std::move(rows)}};
 }
@@ -347,7 +497,11 @@ static json BridgeEngines()
 		const RailVehicleInfo &rvi = e->VehInfo<RailVehicleInfo>();
 		rows.push_back({{"id", e->index.base()}, {"name", GetString(STR_ENGINE_NAME, PackEngineNameDParam(e->index, EngineNameContext::PurchaseList))},
 				{"wagon", rvi.railveh_type == RailVehicleType::Wagon}, {"railtypes", rvi.railtypes.base()}, {"cargo", to_underlying(e->GetDefaultCargoType())},
-				{"speed", e->GetDisplayMaxSpeed()}, {"capacity", e->GetDisplayDefaultCapacity()}, {"cost", static_cast<int64_t>(e->GetCost())}});
+				{"speed", e->GetDisplayMaxSpeed()}, {"capacity", e->GetDisplayDefaultCapacity()}, {"cost", static_cast<int64_t>(e->GetCost())},
+				{"power", rvi.railveh_type == RailVehicleType::Wagon ? 0 : e->GetPower()}, {"running", static_cast<int64_t>(e->GetRunningCost())}, {"weight", e->GetDisplayWeight()},
+				{"tractive", rvi.railveh_type == RailVehicleType::Wagon ? 0 : e->GetDisplayMaxTractiveEffort()}, {"reliability", e->reliability * 100 / 65536},
+				{"life", e->GetLifeLengthInDays().base()}, {"dual", rvi.railveh_type == RailVehicleType::Multihead}, {"length", 8 - rvi.shorten_factor},
+				{"refit", e->info.refit_mask.base()}});
 	}
 	return {{"ok", true}, {"engines", std::move(rows)}};
 }
@@ -357,8 +511,15 @@ static json BridgeStations()
 	json rows = json::array();
 	for (const Station *st : Station::Iterate()) {
 		if (st->owner != _local_company) continue;
+		json goods = json::array(); // [cargo, waiting, rating in percent, accepted]
+		for (const CargoSpec *cs : CargoSpec::Iterate()) {
+			CargoType c = cs->Index();
+			const GoodsEntry &ge = st->goods[c];
+			bool accepted = ge.status.Test(GoodsEntry::State::Acceptance);
+			if (ge.HasRating() || accepted) goods.push_back({c, ge.HasData() ? ge.TotalCount() : 0, ge.HasRating() ? ge.rating * 100 / 255 : 0, accepted});
+		}
 		rows.push_back({{"id", st->index.base()}, {"name", GetString(STR_STATION_NAME, st->index)},
-				{"tile", {TileX(st->train_station.tile), TileY(st->train_station.tile)}}, {"w", st->train_station.w}, {"h", st->train_station.h}});
+				{"tile", {TileX(st->train_station.tile), TileY(st->train_station.tile)}}, {"w", st->train_station.w}, {"h", st->train_station.h}, {"cargo", std::move(goods)}});
 	}
 	return {{"ok", true}, {"stations", std::move(rows)}};
 }
@@ -373,6 +534,11 @@ static json BridgeHandle(const json &req)
 	if (op == "railtypes") return BridgeRailTypes(req);
 	if (op == "houses") return BridgeHouses(req);
 	if (op == "towns") return BridgeTowns();
+	if (op == "industries") return BridgeIndustries();
+	if (op == "cargos") return BridgeCargos();
+	if (op == "catchment") return BridgeCatchment(req);
+	if (op == "bridges") return BridgeBridges();
+	if (op == "companies") return BridgeCompanies();
 	if (op == "vehicles") return BridgeVehicles();
 	if (op == "stations") return BridgeStations();
 	if (!Company::IsValidID(_local_company)) return {{"ok", false}, {"error", "not in a company"}};
