@@ -43,6 +43,14 @@ def site_of(info):
     return planner.Site(info['tile'][0] - min(p[0] for p in pts), info['tile'][1] - min(p[1] for p in pts),
                         info['exit'], info['length'], info['houses'], None)
 
+def route(c, grid, job, blocked):
+    """Plan with the bridges and train speeds that exist in this game now."""
+    rt = job.get('railtype', config.RAILTYPE); bridges = c.call('bridges')['bridges']
+    speed = max((e['speed'] for e in c.engines() if not e['wagon'] and e['railtypes'] >> rt & 1), default=0)
+    old, planner.MAX_SPAN = planner.MAX_SPAN, min(20, max((b[3] for b in bridges), default=1))
+    try: return planner.plan_route(grid, tuple(job['a_xy']), tuple(job['b_xy']), names=(job['a'], job['b']), blocked=blocked, railtype=rt, bridges=bridges, speed=speed)
+    finally: planner.MAX_SPAN = old
+
 def make_plan(c, job, blocked, fixed):
     size = tuple(c.status()['map']); grid = planner.grid_from_bridge(c._exchange, size)
     own = c.stations()  # the bridge lists only our own
@@ -56,7 +64,7 @@ def make_plan(c, job, blocked, fixed):
             a = k[max(0, y - 9):y + 10, max(0, x - 9):x + 10]; a[a == planner.HOUSE] = planner.TREES
         return real_sites(grid, free, k, town, length, toward, radius, keep)
     planner.find_sites = sites
-    try: plan = planner.plan_route(grid, tuple(job['a_xy']), tuple(job['b_xy']), names=(job['a'], job['b']), blocked=blocked, railtype=job.get('railtype', config.RAILTYPE))
+    try: plan = route(c, grid, job, blocked)
     finally: planner.find_sites = real_sites
     plan['steps'].sort(key=lambda s: not str(s.get('line', '')).startswith('station'))
     return json.loads(json.dumps(plan, default=plain))

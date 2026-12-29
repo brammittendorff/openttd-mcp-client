@@ -8,7 +8,7 @@ A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows. 
   key and `.env` a password. To check a setting, say whether it is filled in, not what it is.
 - Never put a password or token on a command line.
 - Only connect to or build on a server when its owner agrees. If the user has not said so, ask.
-- Always do a dry run (`bot.cmd run`) and show the user the price before `bot.cmd run --build`. `--build` spends real company money.
+- Always do a dry run (`bot.cmd play` or `bot.cmd run`) and show the user the plan and price before you add `--build`, which spends company money.
 - Test on a throwaway server on 127.0.0.1 with its own ports, never on a real server.
 - Stop only processes you started. The user may have their own OpenTTD open. Keep test servers and clients hidden, one at a time.
 - The MCP server and live map open the game with read rights only. Never add memory writes.
@@ -20,7 +20,8 @@ A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows. 
 2. `copy .env.example .env`. Let the user type the password into the file themselves.
 3. `start.cmd` starts the hidden client. `bot.cmd status` must show the right server and company. If the bot is on the server but not in the
    company, the message contains the `authorized_key add ...` command that somebody has to run once.
-4. `bot.cmd towns`, `bot.cmd add "A" "B" 6`, `bot.cmd run`. Only then, if the user agrees, `bot.cmd run --build`.
+4. `bot.cmd play` says what the bot would do. Only if the user agrees: `bot.cmd play --build`. It borrows, spends and goes on until it is stopped.
+   One town line instead: `bot.cmd add "A" "B" 6`, `bot.cmd run`, then `bot.cmd run --build`.
 5. Halt at once: create `data\STOP`. Stop the client: `stop.cmd`. Live map: `map.cmd`.
 
 `start.cmd` leaves a client running. A tool that captures its output through a pipe can wait until that client stops, so send the output to a
@@ -35,6 +36,7 @@ file, or start it in the background.
 | `trainbot/server.py` | MCP server. `player_game.py`, `game.py` and `ottd_mem.py` read the user's own game |
 | `trainbot/live_view.*` | Live map |
 | `trainbot/watch.py` | `bot.cmd watch`: keeps the bot in the game. `autostart.cmd` runs it at sign-in |
+| `trainbot/jams.py` | Part of `play`: finds and clears traffic jams, says which lines get no more trains |
 | `start_bot.ps1`, `stop_bot.ps1` | Start and stop; the `.cmd` files call them and pick the bundled Python |
 | `package.ps1` | Makes the zip from `build\out`. `requirements-package.txt` pins the bundled libraries |
 | `data/`, `build/`, `.env` | Local only, ignored by Git |

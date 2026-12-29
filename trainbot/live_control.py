@@ -5,7 +5,7 @@ from pathlib import Path
 import psutil
 import config
 from bridge_client import BridgeClient, BridgeError
-from link import is_bot
+from link import find_bot
 
 HERE, ROOT, DATA = Path(__file__).resolve().parent, config.ROOT, config.DATA
 EXE = ROOT / "build" / "out" / "openttd.exe"
@@ -66,7 +66,7 @@ def classify(alive, link, status, log, age, building=False):
     if age < JOIN_TIME:
         return out("joining")
     if link == "busy":
-        return out("busy", "Another program is using the bot now, for example bot.py in a command window.")
+        return out("busy", "Another program is using the bot now, for example bot.cmd in a command window.")
     if link == "bad":
         return out("refused", "The bot does not accept this page's key. Stop the bot and start it again.")
     return out("refused", "The bot can't get into the game. Check the address and the password in .env.")
@@ -162,11 +162,7 @@ class Control:
     # -- looking ----------------------------------------------------------
     def process(self):
         """The bot's own game client, or None."""
-        try:
-            p = psutil.Process(int(PID_FILE.read_text(encoding="utf-8-sig")))
-            return p if is_bot(p, EXE) else None
-        except (OSError, ValueError, psutil.Error):
-            return None
+        return find_bot(EXE)
 
     def ask(self):
         """One short visit to the bot. Returns (link, status)."""
@@ -185,7 +181,7 @@ class Control:
         """Refresh the bot status. The caller holds self.link."""
         p = self.process()
         try:
-            log = log_reason(CLIENT_LOG.read_text(encoding="utf-8", errors="replace")) if PID_FILE.exists() else ""
+            log = log_reason(CLIENT_LOG.read_text(encoding="utf-8", errors="replace")) if p or PID_FILE.exists() else ""
         except OSError:
             log = ""
         try:

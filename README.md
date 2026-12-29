@@ -5,7 +5,7 @@ A train-building bot, a read-only MCP server and a live map for **OpenTTD 16.0**
 > **Experimental.** The bot spends your company's money. Try it on a server of your own first, and always look at a dry run
 > before you use `--build`.
 
-- **Bot:** plans two-track railways between towns, builds them, buys the trains and starts them. It joins a multiplayer
+- **Bot:** looks at the state of the game, chooses freight and passenger lines that pay, builds them, buys the trains and keeps growing. It joins a multiplayer
   server as its own invisible client, in your company. Every action is a normal game command, checked by the server.
 - **MCP server:** lets an AI assistant such as Claude read your running game. It opens the game without write rights.
 - **Live map:** a local web page with your trains, companies and what the bot is doing.
@@ -21,7 +21,7 @@ You need 64-bit Windows 10 or 11. Nothing else has to be installed: Python, the 
 1. Download `openttd-trainbot-win64.zip` from the [releases page](https://github.com/brammittendorff/openttd-mcp-client/releases).
 2. Unpack it in a folder of your own, for example `C:\Games`. Do not run it from inside the zip.
 3. Copy `.env.example` to `.env` and fill it in with Notepad.
-4. Run `start.cmd`, then type `bot.cmd status` in a terminal in that folder.
+4. Go on with [Use](#use).
 
 The programs are not signed, so Windows may ask whether you trust them. A virus scanner may also flag them, because the live
 map and the MCP server read the memory of your running game. They only read it and never write to it. If you do not want to
@@ -63,14 +63,26 @@ Then restart the bot. A `secrets.cfg` is a private key: never share it.
 
 ## Use
 
+Open a terminal in the folder with `start.cmd` and type:
+
 ```powershell
-.\start.cmd
-.\bot.cmd status
+.\start.cmd                  # joins the server; builds nothing
+.\bot.cmd status             # is it in the right company?
+.\bot.cmd play               # what would the bot do, and what does it cost? Changes nothing
+.\bot.cmd play --build       # does it, and keeps growing. Ctrl+C stops it
+.\stop.cmd                   # takes the bot out of the game; your trains keep running
+```
+
+`play` is the main way to use the bot. It works in an old and in a new game; see [How play decides](#how-play-decides).
+`play --build` may borrow up to the maximum loan for a company without steady income.
+
+To choose a passenger line between two towns yourself:
+
+```powershell
 .\bot.cmd towns
 .\bot.cmd add "Town A" "Town B" 6
 .\bot.cmd run                # plans and prices only
 .\bot.cmd run --build        # builds, spending company money
-.\stop.cmd
 ```
 
 - Create the file `data\STOP` to halt building at once; delete it to allow building again.
@@ -93,7 +105,7 @@ looks, so the first one cannot tell much. With `--fix` it starts trains that sto
 train per game year: stop it again and it stays stopped. It leaves trains without full orders alone, and starts nothing when a
 large part of the company stands still. Set `BOT_UPKEEP=1` to let `watch` do this by itself. Upkeep never sells, removes or buys.
 
-**Live map:** run `map.cmd`, then open <http://127.0.0.1:8765>. You can do everything above on this page:
+**Live map:** run `map.cmd`, then open <http://127.0.0.1:8765>. You can start and stop the bot and build town lines on this page:
 
 1. **Start bot.** The page shows whether the bot is in your company. If the company does not allow it yet, the page shows the
    exact command for the server host. Then press **Restart bot**.
@@ -103,7 +115,7 @@ large part of the company stands still. Set `BOT_UPKEEP=1` to let `watch` do thi
 4. **Emergency stop** halts all building and spending at once (it creates `data\STOP`). Trains keep running.
    **Allow building again** removes the file. A line that was stopped halfway stays in the game: check it there.
 
-A build goes on when you close the page or `live_view.py`. The page only works on this PC, and only the page itself can press its
+A build goes on when you close the page or the `map.cmd` window. The page only works on this PC, and only the page itself can press its
 buttons. Without `OTTD_SERVER` in `.env` it is a plain map without buttons.
 
 **MCP server:** add this to your MCP client, with your own folder. If you built it yourself, use `python` as the command.
@@ -114,18 +126,12 @@ buttons. Without `OTTD_SERVER` in `.env` it is a plain map without buttons.
 
 The MCP server and live map read the memory of the official **16.0 win64** game. Any other build is refused.
 
-## Starting a new company
-
-```powershell
-.\bot.cmd play                  # where is the world at, and what would the bot do? Changes nothing
-.\bot.cmd play --build          # do it, then report every game month and repay the loan
-.\bot.cmd play --build --once   # stop as soon as the trains run
-```
+## How play decides
 
 The bot reads year, engines, prices, money, loan, towns, industries, other companies and server limits from the game and picks the line that
 gives the best return for that money. It prefers coal; without a good coal line it takes the best other freight line and says why. A company
 without steady income first takes the maximum loan and builds the lines (up to three at once) that together earn most for that money. It keeps a
-reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line.
+reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line. With `--once` it stops as soon as the first trains run.
 `BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that it keeps going without a fixed number of lines: whenever there is spare cash it adds trains where cargo waits, or builds the next line.
 
 **Renewal** (`trainbot/renewal.py`) is the plug-in of the growth loop that keeps the trains modern. Only one system replaces trains: the game itself.
@@ -142,6 +148,14 @@ Rails: for electric rail the track goes first, the old trains keep running on it
 first gather in the depots. If the money for track and trains together is not there by then, they simply drive on. Otherwise the track is converted and
 every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
 as they are, and the log says why. `data/renewal.json` remembers open work.
+
+**Traffic jams** (`trainbot/jams.py`): the growth loop also looks every two game days for trains that block each other. Waiting for cargo, a
+platform or a breakdown is normal. For a real jam it takes one mild step at a time and looks at the result: start a stopped train that stands
+in the way, let a train leave with the load it has, lay a missing piece of track again, turn a train round, or pass a red signal when the client
+sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
+sold, and return when there is work. Trains of one line that run
+in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
+and says where somebody has to look. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.

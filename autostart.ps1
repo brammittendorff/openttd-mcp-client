@@ -1,4 +1,4 @@
-# Opt-in: starts the keeper (bot.py watch) when you sign in to Windows, without a window. Undo it with: .\autostart.ps1 -Remove
+# Opt-in: starts the keeper (bot.cmd watch) when you sign in to Windows, without a window. Undo it with: autostart.cmd -Remove
 # It is one shortcut in your own Startup folder; nothing else is changed.
 param([switch]$Remove, [string]$Folder = [Environment]::GetFolderPath('Startup'))
 $ErrorActionPreference = 'Stop'
@@ -19,4 +19,4 @@ $s.Arguments = "`"$(Join-Path $PSScriptRoot 'trainbot\bot.py')`" watch"
 $s.WorkingDirectory = $PSScriptRoot
 $s.Description = 'Keeps the OpenTTD train bot in the game'
 $s.Save()
-'The bot now starts when you sign in. Undo: .\autostart.ps1 -Remove'
+'The bot now starts when you sign in. Undo: autostart.cmd -Remove'

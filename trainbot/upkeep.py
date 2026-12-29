@@ -9,6 +9,7 @@ import os
 
 import builder
 import config
+import jams
 
 DAY, YEAR = 74, 365 * 74      # ticks
 STILL_DAYS, LOST_DAYS = 90, 200
@@ -100,8 +101,8 @@ def run(client, fix, log=print):
         raise builder.Halt("refused", "the bot is not in the right game and company")
     path = config.DATA / "upkeep.json"
     state = load(path, f"{config.SERVER} {config.COMPANY} {s['map']}", s["tick"])
-    rest = aside()
-    go, notes = look(state, s, [v for v in client.vehicles() if v.get('stops') not in rest])
+    rest, away = jams.parked(), aside()  # jams.py and move.py put these aside on purpose
+    go, notes = look(state, s, [v for v in client.vehicles() if v['id'] not in rest and v.get('stops') not in away])
     save(path, state)
     if not fix or not go:
         return notes

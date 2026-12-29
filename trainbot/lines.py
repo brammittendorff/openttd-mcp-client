@@ -90,7 +90,7 @@ def plan_once(c, job, blocked, fixed):
     n = iter((0, 1)); real, cat = planner.find_sites, planner.CATCHMENT
     planner.WEIGHT, planner.CATCHMENT = W, 7
     planner.find_sites = lambda *a, **k: [w.site_of(fixed[i])] if (i := next(n)) is not None and fixed else enough(real(*a, **k))
-    try: plan = planner.plan_route(grid, tuple(job['a_xy']), tuple(job['b_xy']), names=(job['a'], job['b']), blocked=blocked, railtype=job.get('railtype', config.RAILTYPE))
+    try: plan = w.route(c, grid, job, blocked)
     finally: planner.find_sites, planner.WEIGHT, planner.CATCHMENT = real, None, cat
     plan['steps'].sort(key=lambda s: not str(s.get('line', '')).startswith('station'))
     return json.loads(json.dumps(plan, default=w.plain))
