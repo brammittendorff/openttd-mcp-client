@@ -1,0 +1,103 @@
+"""Moving a line onto a main line: the steps, with a pretend world. Nothing here touches a game."""
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+
+TMP = tempfile.TemporaryDirectory(); ENV = Path(TMP.name) / 'env'; ENV.write_text(f'OTTD_SERVER=127.0.0.1:1\nOTTD_COMPANY=1\nBOT_DATA={TMP.name}\n'); os.environ['BOT_ENV'] = str(ENV)
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'trainbot'))
+import config, hook, merge, move, strategy  # noqa: E402
+from builder import Halt  # noqa: E402
+
+config.DATA = Path(TMP.name); strategy.STATE = config.DATA / 'play.json'
+OLD, NEW, HOST = [10, 11], [12, 2], [1, 2]
+
+
+class Game:
+    """Old line 2 with one train, main line 1, and the hooked line 3 as soon as it is built."""
+    def __init__(self):
+        self.day, self.posts, self.closed = 0, [], 0
+        self.trains = [self.train(1, OLD, profit_last=20_000), self.train(9, HOST)]
+        self.state = {'main': 1, 'lines': [{'id': 1, 'state': 'running', 'double': True, 'src': 5, 'dst': 6, 'cargo': 1, 'stations': HOST, 'a': 'M', 'b': 'P', 'expected': 1},
+                                           {'id': 2, 'state': 'running', 'double': False, 'src': 7, 'dst': 8, 'cargo': 1, 'stations': OLD, 'a': 'Old mine', 'b': 'Q', 'expected': 30_000}]}
+
+    def train(self, i, stops, **kw):
+        return {'id': i, 'stops': stops, 'tile': [i, 0], 'load': 50, 'loading': False, 'stopped': False, 'in_depot': False, 'to_depot': False, 'crashed': False, 'lost': False, 'last_station': stops[0],
+                'profit': 0, 'profit_last': 0, 'age': 900, 'engine': 1, 'primary': True, 'shared': i} | kw
+
+    def status(self): return {'year': 1950 + self.day // 360, 'month': self.day // 30 % 12, 'day': self.day % 30, 'tick': self.day * 74}
+    def world(self, c=None):
+        return types.SimpleNamespace(trains=[dict(v) for v in self.trains], status=self.status(), engines=[{'id': 1, 'speed': 100}], industries=[{'id': 7, 'produces': [[1, 100, 60]]}],
+                                     stations=[{'id': i, 'tile': [0, 0], 'w': 1, 'h': 1} for i in (1, 2, 10, 11, 12)])
+    def _post(self, cmd):
+        self.posts.append(cmd['name']); v = next(v for v in self.trains if v['id'] == cmd['args']['vehicle']); v['to_depot'] = not v['to_depot']
+    def _start(self, i): self.posts.append('start'); next(v for v in self.trains if v['id'] == i).update(stopped=False, in_depot=False, to_depot=False)
+
+    def build(self, c, option, state):
+        state['lines'].append({'id': 3, 'state': 'running', 'hook': 'h', 'stations': NEW, 'a': 'Old mine', 'b': 'P', 'src': 7, 'cargo': 1, 'expected': 90_000})
+        self.trains += [self.train(20, NEW), self.train(21, NEW)]
+        merge.State({'id': 'h', 'state': 'on_trunk', 'stations': NEW, 'host_stations': HOST, 'route': [], 'lanes': [], 'longest': 100}).save()
+
+    def pass_days(self, n, earn=0, stand=(), each=3):
+        """Old trains that are sent to the depot arrive after a few looks; the others keep moving."""
+        for _ in range(0, n, each):
+            self.day += each
+            for v in self.trains:
+                if v['id'] not in stand and not v['stopped']: v['tile'] = [v['tile'][0], 1 - v['tile'][1]]
+                if v['stops'] == NEW: v['profit'] += earn * each / 365 / 2; v['last_station'] = 2 if self.day // 60 % 2 else 12
+                if v['to_depot'] and not v['stopped']: v.update(stopped=True, in_depot=True)
+            move.step(self, self.state)
+
+
+class Moving(unittest.TestCase):
+    def setUp(self):
+        for f in config.DATA.glob('*.json'): f.unlink()
+        move._watch.clear(); g = self.g = Game(); self.option = types.SimpleNamespace(cargo=1, profit=90_000, capital=60_000, reason='near', offer=types.SimpleNamespace(first=60))
+        (config.DATA / 'mainline_1.json').write_text(json.dumps({'built': ['out', 'back']}))
+        class Closing:
+            def __init__(self, c, S, *a, **k): self.S = S
+            def back(self): g.closed += 1; self.S.save(state='back')
+        for m, n, v in ((move, 'World', g.world), (hook, 'hook_options', lambda *a: [self.option]), (hook, 'hook', g.build), (hook, 'Hook', Closing), (strategy, 'crew', lambda *a: g), (move.w, 'log', lambda *a: None)):
+            old = getattr(m, n); setattr(m, n, v); self.addCleanup(setattr, m, n, old)
+
+    def begin(self): o = move.options(self.g, self.g.state)[0]; self.assertEqual((o.gain, o.price), (70_000, 60_000)); move.do(self.g, o, self.g.state)
+    def phase(self): return move.load()['moves'][-1]['phase']
+    def old(self): return self.g.state['lines'][1]['state']
+
+    def test_only_clearly_better_moves_are_offered_and_a_no_is_remembered(self):
+        self.option.profit = 29_000; self.assertEqual(move.options(self.g, self.g.state), []); self.option.profit = 90_000
+        self.assertEqual(move.options(self.g, self.g.state), []); self.g.day = 400; self.assertEqual(len(move.options(self.g, self.g.state)), 1); self.assertEqual(self.g.posts, [])
+
+    def test_a_good_move(self):
+        self.begin(); self.assertEqual(move.options(self.g, self.g.state), []); self.assertEqual(self.old(), 'running'); self.g.pass_days(9); self.assertEqual(self.g.posts, [])
+        self.g.pass_days(120); self.assertEqual(self.g.posts, []); self.assertEqual(self.old(), 'moving')  # its train is loaded, so it goes on
+        self.g.trains[0]['load'] = 0; self.g.pass_days(12); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
+        self.g.pass_days(400, 80_000); self.assertEqual((self.phase(), self.old(), self.g.closed), ('done', 'moved', 0)); self.assertAlmostEqual(move.load()['moves'][0]['made'], 80_000, delta=3_000)
+        n = len(self.g.posts); self.g.pass_days(60); self.assertEqual(len(self.g.posts), n)
+
+    def trial(self): self.begin(); self.g.trains[0]['load'] = 0; self.g.pass_days(120, 80_000); self.assertEqual(self.phase(), 'trial')
+    def is_back(self): self.assertEqual((self.phase(), self.old(), self.g.closed, self.g.trains[0]['stopped'], self.g.state['lines'][2]['state']), ('undone', 'running', 1, False, 'parked'))
+
+    def test_back_when_it_earns_less(self): self.trial(); self.g.pass_days(400, 10_000); self.is_back(); self.assertIn('earned', move.load()['moves'][0]['why'])
+    def test_back_when_a_train_stands(self): self.trial(); self.g.pass_days(40, 80_000, stand=(20,)); self.is_back(); self.assertIn('stands still', move.load()['moves'][0]['why'])
+    def test_a_standing_train_of_the_main_line_is_no_reason(self): self.trial(); self.g.pass_days(40, 80_000, stand=(9,)); self.assertEqual(self.phase(), 'trial')
+
+    def test_a_restart_during_the_trial_keeps_what_was_earned(self):
+        self.trial(); self.g.pass_days(200, 80_000); move._watch.clear(); self.g.pass_days(200, 80_000); self.assertAlmostEqual(move.load()['moves'][0]['made'], 80_000, delta=4_000)
+
+    def test_an_interrupted_way_back_is_finished(self):
+        self.trial(); real = hook.Hook
+        class Broken(real):
+            def back(self): raise Halt('stopped', 'STOP')
+        hook.Hook = Broken
+        with self.assertRaises(Halt): self.g.pass_days(40, stand=(20,))
+        self.assertEqual((self.phase(), self.old()), ('undoing', 'running')); hook.Hook = real; self.g.pass_days(3); self.is_back()
+
+    def test_a_branch_that_cannot_be_built_changes_nothing(self):
+        self.begin(); self.g.state['lines'][2]['state'] = 'given up'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.posts), ('undone', 'running', []))
+
+
+if __name__ == '__main__': unittest.main()

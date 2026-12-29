@@ -564,6 +564,7 @@ def grow(c, state, memory):
     s = c.status()
     if s.get('paused'): return
     options.ask('stations', 'look', c, state)
+    options.ask('move', 'step', c, state)
     for sid in options.ask('stations', 'unfinished', default=()): options.ask('stations', 'finish', c, sid)
     for q in state['lines']:
         if q['state'] == 'building' and day_of(s) >= q.get('again', 0):

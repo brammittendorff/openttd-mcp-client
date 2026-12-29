@@ -184,12 +184,12 @@ def main_line(c, world, mainline, grid):
     return M
 
 
-def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4):
+def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=()):
     """What can be hooked onto this main line now, best first: a list of Option, at most one per source.
 
     sources: industry rows or ids; None = every source without a station of ours. As much as possible goes to the shared end station; another
     destination is chosen only when it is worth SHARED times as much, and `reason` then gives both figures. Reads only.
-    A quick estimate for every source comes first; only the best `most` of them are really planned and priced.
+    whole: ids of sources whose present transport by us will stop, so that everything they make counts. A quick estimate for every source comes first; only the best `most` of them are really planned and priced.
     """
     import strategy
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); M = main_line(c, world, mainline, grid); rt = mainline['railtype']
@@ -197,6 +197,9 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
     here = {i['id']: i for i in world.industries}; made = {}; names = {s['id']: s['name'] for s in world.stations}
     for cargo, i, j, amount in world.routes():
         if i['id'] in want if want is not None else not i['own_stations']: made.setdefault((cargo, i['id']), (amount, []))[1].append(j)
+    for i in world.industries:
+        for cargo, n, _ in i['produces']:
+            if i['id'] in whole and n: made[cargo, i['id']] = n, [j for j in world.industries if j is not i and cargo in j['accepts'] and not j['platform']]
     ends = {s: serves(c, s, world.stations) for s in (M.a, M.b)}; out = []; speed = slowest(world, M)
     busy = merge.load_of(world.engines, M, tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1], grid, world.stations)
     span = min(20, max((b[3] for b in world.bridges), default=1))

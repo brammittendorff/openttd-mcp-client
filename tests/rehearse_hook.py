@@ -38,7 +38,7 @@ def watch(line, days):
 
 def first(c):
     """The best double coal line, to the place named with --to when given."""
-    w = World(c); strategy.bank(strategy.crew(c, 0, 0), w.borrowable); w = World(c); found = [d for d in strategy.survey(c, w, True, 8, lambda t: None) if not a.to or a.to.lower() in d.dst['name'].lower()]
+    w = World(c); strategy.bank(strategy.crew(c, 0, 0), w.borrowable); w = World(c); found = [d for d in strategy.survey(c, w, 12, lambda t: None) if w.cargos[d.cargo]['label'] == 'COAL' and (not a.to or a.to.lower() in d.dst['name'].lower())]
     d, o = max(((d, o) for d in found for o in d.offers if o.double and o.need <= w.spendable), key=lambda x: x[1].worth); d.offer = o; state = strategy.load(); line = strategy.open_line(w, d, state)
     strategy.build(c, line, state); return line
 

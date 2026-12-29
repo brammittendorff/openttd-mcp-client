@@ -1,0 +1,171 @@
+"""Moves a line that has its own track onto a main line, for the growth loop: the source gets a branch to the main line and its cargo goes to the shared end station.
+
+  move.py options            what could move and what it would bring; reads only
+  move.py status
+  move.py back [--build]     undo the last move: the old trains drive again, the new ones wait in a depot
+
+One move at a time, in steps that survive a stop; data/moves.json is the memory:
+  building   the branch is built like any hook-up (hook.py) while the old line runs on
+  changing   the branch has delivered once; the old trains go to their depot, each when it is empty
+  trial      the new trains must run a year without trouble and earn more than the old line did; if not, everything goes back
+  done       the old track and its trains stay where they are, as the way back. Nothing is ever sold or taken away.
+
+A move is only offered when it earns clearly more: sharing track alone brought nothing in our tests. The gain comes from a longer ride to the shared
+end station, and from cargo that the old line leaves behind.
+
+For options.py:  options(c, state, years), do(c, option, state);  for the growth loop at every look:  step(c, state).
+"""
+import json
+import sys
+
+import config
+import hook
+import link
+import merge
+import lines_base as w
+from builder import Halt
+from world import World
+
+MORE = .5          # a move must earn at least this much more than the old line earns now
+TRIAL = 365        # days the new line must run well
+PATIENCE = 500     # days for a first delivery, and for the old trains to get to their depot
+ASK, AGAIN = 2, 360  # lines planned in one look; days before a refused one is looked at again
+_watch = {}        # one Watch per move; a restarted bot begins a new one
+
+
+def path(): return config.DATA / 'moves.json'
+def load(): return json.loads(path().read_text(encoding='utf-8')) if path().exists() else {'moves': [], 'asked': {}}
+def save(m):
+    tmp = path().with_suffix('.tmp'); tmp.write_text(json.dumps(m, indent=1), encoding='utf-8'); tmp.replace(path())
+def open_move(m): return next((q for q in m['moves'] if q['phase'] not in ('done', 'undone')), None)
+def line(state, n): return next((q for q in state['lines'] if q['id'] == n), None)
+def trains(world, q): return [v for v in world.trains if q.get('stations') and v['stops'] == q['stations']]
+
+
+def earns(world, q):
+    """Profit a year of a line now: last year's when its trains ran all of it, else what was expected."""
+    vs = trains(world, q); full = [v for v in vs if v['age'] > 500]
+    return sum(v['profit_last'] for v in full) * len(vs) / len(full) if full else q['expected']
+
+
+def movable(world, state, m):
+    """Lines worth planning, most left-behind cargo first: [(line, earns now)]."""
+    import strategy
+    main = {state.get('main'), *state.get('mains', [])}; day = strategy.day_of(world.status); here = {i['id']: i for i in world.industries}; out = []
+    gone = {q['old'] for q in m['moves']}
+    for q in state['lines']:
+        if q['state'] != 'running' or q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q): continue
+        if day - m['asked'].get(str(q['id']), -AGAIN) < AGAIN: continue
+        made, carried = next(((n, k) for g, n, k in here[q['src']]['produces'] if g == q['cargo']), (0, 0))
+        if made: out.append((made - carried, q, earns(world, q)))
+    return [(q, now) for _, q, now in sorted(out, key=lambda r: -r[0])]
+
+
+def options(c, state, years=4, say=lambda text: None):
+    """[options.Option] of moves that pay back in time. Plans at most ASK lines a look."""
+    import options as plugs, strategy
+    m = load()
+    if open_move(m) or any(q['state'] == 'building' for q in state['lines']): return []
+    world = World(c); out = []; mains = [n for n in dict.fromkeys([state.get('main'), *state.get('mains', [])]) if n is not None and line(state, n) and line(state, n)['state'] == 'running']
+    todo = movable(world, state, m)[:ASK]
+    for q, now in todo:
+        best = None
+        for n in mains:
+            main = json.loads((config.DATA / f'mainline_{n}.json').read_text(encoding='utf-8'))
+            if set(main['built']) != {'out', 'back'}: continue
+            for o in hook.hook_options(c, world, main, [q['src']], say, 1, [q['src']]):
+                if o.cargo == q['cargo'] and (best is None or o.profit > best.profit): best = o
+        gain = best.profit - now if best else 0
+        if best and gain >= MORE * max(now, 1) and best.capital / gain <= years:
+            out.append(plugs.Option('move', f"move {q['a']} - {q['b']}, which earns {now:,.0f} a year, onto the main line: {best.reason}", best.capital, gain, best.offer.first, 'move', {'old': q['id'], 'now': now, 'option': best}))
+        else:
+            m['asked'][str(q['id'])] = strategy.day_of(world.status)
+            say(f"{q['a']} - {q['b']} stays: it earns {now:,.0f} a year, " + (f'on the main line {best.profit:,.0f} for {best.capital:,.0f}' if best else 'and there is no good branch to the main line'))
+    if todo: save(m)
+    return out
+
+
+def do(c, option, state):
+    """Start a move. The branch and its trains come first; the old line runs on until step() stops it."""
+    import strategy
+    m = load(); q = line(state, option.data['old']); n = max(x['id'] for x in state['lines']) + 1
+    if open_move(m): raise Halt('refused', 'another move is not finished yet')
+    m['moves'].append({'old': q['id'], 'new': n, 'phase': 'building', 'now': round(option.data['now']), 'day': strategy.day_of(c.status())}); save(m)
+    hook.hook(c, option.data['option'], state); w.log(f"{q['a']}: the branch to the main line is ready. The old line runs on until the first delivery.")
+
+
+def step(c, state):
+    """Bring an open move one step further. Quick; call it at every look."""
+    import strategy
+    m = load(); q = open_move(m)
+    if not q: return
+    old, new = line(state, q['old']), line(state, q['new']); world = World(c); day = strategy.day_of(world.status)
+    def phase(name, text): q.update(phase=name, day=day); save(m); w.log(f"{old['a']}: {text}")
+    if q['phase'] == 'building':
+        if new and new['state'] == 'running': phase('changing', 'waiting for the first delivery over the main line')
+        elif not new or new['state'] == 'given up': phase('undone', 'the branch could not be built; the old line simply runs on')
+        return
+    mine = trains(world, new)
+    if q['phase'] == 'undoing': return undo(c, state, m, q)
+    if q['phase'] == 'changing':
+        if old['state'] == 'running':
+            if any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state)  # nobody buys trains for it any more
+            elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'nothing arrived over the main line')
+            return
+        b = strategy.crew(c, 0, 0); left = [v for v in trains(world, old) if not (v['stopped'] and v['in_depot'])]
+        for v in left:
+            if not v['load'] and not v['to_depot'] and not v['loading']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+        if not left: q['base'] = {}; _watch.pop(q['new'], None); phase('trial', f'the old trains wait in their depot; {len(mine)} trains run over the main line')
+        elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'the old trains did not reach their depot')
+        return
+    S = merge.State.load(new['hook']); W = _watch.get(q['new'])
+    if W is None:
+        kinds = {e['id']: e['speed'] for e in world.engines}; near = {tuple(t) for t in S['route']}; spots = {s['id']: s for s in world.stations}
+        for s in {*S['stations'], *S['host_stations']} & set(spots): x, y = spots[s]['tile']; near |= {(i, j) for i in range(x - 25, x + spots[s]['w'] + 25) for j in range(y - 25, y + spots[s]['h'] + 25)}
+        W = _watch[q['new']] = merge.Watch(near, S['longest'], kinds, spots, {tuple(t) for lane in S.get('lanes', []) for t in lane}); q['earned'] = q.get('earned', 0) + q.pop('seen', 0); q['begun'] = q.get('begun', day)
+    W.see(world.status['tick'], {'guest': mine, 'host': [v for v in world.trains if v['stops'] == S['host_stations']]}); q['seen'] = round(W.money.get('guest', 0)); save(m)
+    if bad := [x for x in W.wrong if x.startswith('guest')]: return undo(c, state, m, q, bad[0])
+    if day - q['begun'] < TRIAL: return
+    made = (q.get('earned', 0) + q['seen']) * 365 / (day - q['begun'])
+    if made <= q['now']: return undo(c, state, m, q, f"over the main line it earned {made:,.0f} in a year, the old line {q['now']:,}")
+    old['state'] = 'moved'; strategy.save(state); q['made'] = round(made); phase('done', f"moved. It earned {made:,.0f} in the first year, the old line {q['now']:,}. The old track stays as the way back.")
+
+
+def undo(c, state, m, q, why=None):
+    """The old trains drive again, the new ones go to a depot and the branch is closed."""
+    import strategy
+    old, new = line(state, q['old']), line(state, q['new'])
+    if why: q['why'] = why; w.log(f"{old['a']}: back to the old line, because {why}")
+    q['phase'] = 'undoing'; save(m); b = strategy.crew(c, 0, 0)
+    for v in trains(World(c), old):
+        if v['stopped'] and v['in_depot']: b._start(v['id'])
+        elif v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})  # the same command again takes it back
+    old['state'] = 'running'; new['state'] = 'parked'; strategy.save(state)
+    H = hook.Hook(c, merge.State.load(new['hook']), True, budget=5_000, reserve=0)
+    if H.S['state'] != 'back': H.back()
+    q['phase'] = 'undone'; _watch.pop(q['new'], None); save(m); w.log(f"{old['a']}: the old line runs again; {len(trains(World(c), new))} trains wait in a depot")
+
+
+def main(a):
+    import strategy
+    if not a or a[0] not in ('options', 'status', 'back'): sys.exit(__doc__)
+    state = strategy.load()
+    if a[0] == 'status':
+        for q in load()['moves']: print(f"{line(state, q['old'])['a']:<30} {q['phase']:<9} earned {q['now']:,} before" + (f", {q['made']:,} after" if 'made' in q else '') + (f"; {q['why']}" if 'why' in q else ''))
+        return
+    with link.Lock(config.DATA / 'link.lock', wait=60):
+        c, _ = merge.connect(False)
+        if a[0] == 'options':
+            for o in options(c, state, 8, print): print(f'{o.text}\n  price {o.price:,.0f}, gain {o.gain:,.0f} a year, pays back in {o.payback:.1f} years')
+            return
+        m = load(); q = next((q for q in reversed(m['moves']) if q['phase'] != 'undone'), None)
+        if not q: sys.exit('There is no move to undo.')
+        if '--build' not in a: print(f"would bring back {line(state, q['old'])['a']} - {line(state, q['old'])['b']}; add --build to do it"); return
+        undo(c, state, m, q, 'it was asked for')
+
+
+if __name__ == '__main__':
+    if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8')
+    try: main(sys.argv[1:])
+    except link.Busy: sys.exit('Another bot command is using the link. Try again when it is finished.')
+    except Halt as h: sys.exit(f'{h.status}: {h.reason}')

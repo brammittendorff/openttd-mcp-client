@@ -18,7 +18,7 @@ import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
 
-PROVIDERS = ['stations']  # not renewal.py: in a long run it left trains standing in depots
+PROVIDERS = ['stations', 'move']  # not renewal.py: in a long run it left trains standing in depots
 
 
 @dataclass
