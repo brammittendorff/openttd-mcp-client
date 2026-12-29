@@ -67,6 +67,7 @@ class Game:
         if op == 'towns': return {'towns': [{'name': 'Newtown', 'tile': [120, 75], 'population': 5000}]}
         if op == 'houses': return {'houses': [[x, y, 90, 0, 0, True] for x, y in ((117, 74), (122, 76), (121, 73))]}
         if op == 'post_many': return {'results': [self.cmd(q['name'], q['args'], False) for q in k['cmds']]}
+        if op == 'cargos': return {'cargos': [{'id': 0, 'label': 'PASS'}, {'id': 2, 'label': 'MAIL'}]}
         raise KeyError(op)
 
     def test_many(self, cmds): return [self.cmd(q['name'], q['args']) for q in cmds]
