@@ -87,6 +87,12 @@ def look(state, status, vehicles, stopped_days=config.STOPPED_DAYS, low_profit=c
     return go, notes
 
 
+def aside():
+    """Stations of lines whose trains wait in a depot on purpose, because move.py gave their work to another line."""
+    f = config.DATA / 'play.json'
+    return [q['stations'] for q in json.loads(f.read_text(encoding='utf-8')).get('lines', []) if q['state'] in ('moving', 'moved', 'parked') and q.get('stations')] if f.exists() else []
+
+
 def run(client, fix, log=print):
     """One look and, with fix, one start for every train that stood still long enough. Returns the notes."""
     s = client.status()
@@ -94,7 +100,8 @@ def run(client, fix, log=print):
         raise builder.Halt("refused", "the bot is not in the right game and company")
     path = config.DATA / "upkeep.json"
     state = load(path, f"{config.SERVER} {config.COMPANY} {s['map']}", s["tick"])
-    go, notes = look(state, s, client.vehicles())
+    rest = aside()
+    go, notes = look(state, s, [v for v in client.vehicles() if v.get('stops') not in rest])
     save(path, state)
     if not fix or not go:
         return notes

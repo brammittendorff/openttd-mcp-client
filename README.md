@@ -172,6 +172,27 @@ trips of about 440 tiles 18 trains of 3 tiles ran freely, with 250 tiles only 12
 three quarters of the lowest figure and refuses more. It counts the real number of platforms; that more platforms carry more trains is assumed, not
 measured.
 
+A separate line that is already there can move onto the main line. The bot looks at this by itself and offers it only when the source is expected to earn
+at least half as much again and the price is back within a few years:
+
+```
+python trainbot/move.py options                  # what could move now, and why the other lines stay
+python trainbot/move.py status
+python trainbot/move.py back --build             # undo the last move
+```
+
+The branch starts at the old station when that is possible. The old trains go to their depot and are not sold, and the old track stays. After a year on
+trial the bot compares: a line that earned less than before goes back by itself, as does one with a lost, crashed or stuck train.
+
+A move pays when the source leaves cargo behind that the old single track with its one train could not take: the main line has room for more trains.
+A longer ride alone does not pay, because every train then makes fewer trips. Measured on one map in the 1950s, against
+the same world without the move: two coal lines went from one train to three or four, for about 97,000 to 139,000. The company then earned roughly 36,000
+to 140,000 a year more, in three of five runs about 40,000, so the price is back after one to four years. Another line was moved as a test for a 37%
+longer ride with six trains instead of five; it earned 5% less and went back by itself.
+
+Known limit: where a branch joins, trains of the main line go first. In a test of twelve game years a few branch trains waited longer than a week there,
+at worst 22 days, once behind a breakdown. They went on by themselves each time; the bot only steps in after 30 days.
+
 ## Tests
 
 `python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py` and `test_renewal.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
