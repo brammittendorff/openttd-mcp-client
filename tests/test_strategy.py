@@ -406,12 +406,15 @@ class FirstLine(unittest.TestCase):
         self.assertTrue(accept.widen(g, w_, line, strategy.crew, 1000)); name, a = g.posts[-1]; self.assertEqual((name, a["join"], a["platforms"], a["length"]), ("station", 8, 1, 1))
         self.assertTrue(all(abs(p - q) < 12 for p, q in zip(a["tile"], (68, 58)))); had = len(g.posts)
         self.assertFalse(accept.widen(g, w_, line, strategy.crew, 1030)); self.assertEqual(len(g.posts), had)  # not again and again
-        g.wants = []; self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 2000)); self.assertEqual(len(g.posts), had)
+        g.wants = []; self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 2000)); self.assertEqual(len(g.posts), had); self.assertTrue(line["refused"])
         # An angry council refuses: trees first, and the tile at the next look.
         g.wants = [5]; g.places[0]["rating"] = -400; line["dst"] = "t3"; real = g.cmd
         g.cmd = lambda name, a, test=True: {"ok": False, "error": "local authority refuses to allow this"} if name == "station" and g.places[0]["rating"] < -200 else {"ok": True, "cost": 20, "posted": True} if name == "trees" and not g.posts.append((name, a)) else real(name, a, test)
         self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 3000)); trees = [a["tile"] for n, a in g.posts if n == "trees"]; self.assertEqual(len({tuple(t) for t in trees}), 36)
         g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001))
+        # The tile beside an industry, refused after the track cost trees: trees, and at once again.
+        g.places[0]["rating"] = -300; keep = g.cmd; g.cmd = lambda name, a, test=True: (g.places[0].update(rating=-150) if name == "trees" else None) or keep(name, a, test)
+        self.assertTrue(strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]})); self.assertEqual(g.posts[-1][1]["join"], 8)
         takes[:] = [[5, 0, 0, True]]; self.assertFalse(accept.missing(world.World(g), line))
 
     def test_extra_trains_do_not_wait_for_the_planning_of_routes(self):

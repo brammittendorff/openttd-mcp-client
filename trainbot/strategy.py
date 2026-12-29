@@ -86,7 +86,14 @@ def lay_feet(b, plan, line):
     did = False
     for sid, s in zip(line['stations'], plan['stations']):
         if s.get('foot') and b._tile(s['foot'])[0] >> 4 != builder.TILE_STATION:
-            b._buy({'name': 'station', 'args': {'tile': s['foot'], 'railtype': plan['railtype'], 'axis': 0, 'platforms': 1, 'length': 1, 'join': sid}}, lambda: b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION); did = True
+            put = lambda: b._buy({'name': 'station', 'args': {'tile': s['foot'], 'railtype': plan['railtype'], 'axis': 0, 'platforms': 1, 'length': 1, 'join': sid}}, lambda: b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION); did = True
+            try: put()
+            except Halt as h:
+                if 'authority' not in str(h.reason): raise
+                world = World(b.c); town = min(world.towns, key=lambda t: apart(t, {'tile': s['foot']})); n = accept.plant(b.c, world, town, crew)  # the track cost trees
+                w.log(f"{line['a']} - {line['b']}: the council of {town['name']} refuses a station tile ({town['rating']}), so {n} trees were planted there")
+                if not n: raise
+                put()
     return did
 
 
@@ -337,7 +344,7 @@ def one_goal(world, rows, say):
 def survey(c, world, count, say):
     """Really plan and price the best freight routes."""
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
-    known = load()['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up'}; tried = {(q['src'], q['dst'], q['cargo']) for q in known}
+    known = load()['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))}; tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
@@ -581,12 +588,15 @@ def watch(c, state, last):
         if not trouble and idle: trouble = q['trouble'] if 'no income' in q.get('trouble', '') else f"no income for {idle} days"
         if trouble != q.get('trouble', ''):
             q['trouble'] = trouble
+            if not trouble: q.pop('refused', None)
             goal = state.get('goals', {}).get(str(q['cargo']), [])
             if trouble and q['dst'] in goal and (not j or j['name'] != q['b']): goal.remove(q['dst'])  # the next lines choose another one
             save(state)
             w.log(f"{q['a']} - {q['b']}: {trouble}. It gets no more trains; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
         if 'does not accept' in trouble and isinstance(q['dst'], str) and not config.STOP.exists():
-            options.ask(None, accept.widen, c, world, q, crew, day_of(s)); save(state)
+            options.ask(None, accept.widen, c, world, q, crew, day_of(s))
+            if q.get('refused') and q['dst'] in (goal := state.get('goals', {}).get(str(q['cargo']), [])): goal.remove(q['dst'])
+            save(state)
     save(state)
     for q in state['lines']:
         if q['state'] == 'running' and s['month'] == 1 and (not q.get('per_train') or q['per_train'][-1][0] < s['year']):
@@ -982,15 +992,29 @@ def grow(c, state, memory):
     rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in train_options(world, state, closed) if not turned_down(world, memory, o)]
     if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
         done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]
-        if done: looked_after(memory); return
         world = World(c)
     found = more + [o for o in [*options.offered(c, world, state, memory, patience(world)), *options.ask(None, same_pace, c, world, state, default=())] if not turned_down(world, memory, o) and not moved & set(o.data.get('lines', ()))]
+    if rich:  # one look takes a month of the game: all good trains at once, then one piece of building on the lines there are, then new lines
+        found = [o for o in found if o not in more]; busy = {o.data['line'] for o in done}; one = 0
+        for o in sorted(found, key=lambda o: o.payback):
+            lines = {*o.data.get('lines', ()), *([o.data['line']] if 'line' in o.data else [])}; trains = o.kind == 'better trains'
+            if o.payback >= patience(world) or o.price * 1.03 + 1_000 > World(c).spendable or lines & busy or not trains and one: continue
+            if attempt(c, o, state, memory): done.append(o); busy |= lines; one += not trains
+        quiet = []; world = World(c)
+        if not one: options.ask('stations', 'reserve', c, state); done += [1] * bool(spread_out(c, world, state, memory))
+        if world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, most, memory): w.log(quiet[-1]); done.append(1)
+        if done or memory.pop('unseen', 0) and 'short' not in memory: looked_after(memory); return
+        world = rest_until(c, memory)
+        if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
+        if day_of(world.status) - memory.get('told', -999) > 180: memory['told'] = day_of(world.status); idle(world, quiet, found)
+        if world.loan and world.steady: bank(crew(c, 0, world.reserve), world.reserve - world.money)
+        return
     pick, later, wait = options.rank(found, world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
     if pick and pick.payback < patience(world) and not later:
         quiet = []; limit = pick.payback / (options.SEPARATE if pick.kind == 'hook' else 1)
         # Something that takes long to pay back is compared with a new line first.
-        if limit > 1 and not rich and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory, limit):
+        if limit > 1 and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory, limit):
             w.log(quiet[-2] if quiet[-1].startswith('Nothing') else quiet[-1])
             if 'short' in memory: rest_until(c, memory)
             else: looked_after(memory)
@@ -1005,7 +1029,6 @@ def grow(c, state, memory):
     if memory.pop('unseen', 0) and 'short' not in memory: looked_after(memory); return  # not all routes were looked at yet: go on at the next look
     world = rest_until(c, memory)
     if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
-    if rich and day_of(world.status) - memory.get('told', -999) > 180: memory['told'] = day_of(world.status); idle(world, quiet, found)
     # With this much cash any line could be built, so nothing is worth it: the bank gets its money back.
     if world.loan and world.steady and world.spendable > .5 * world.most_loan: bank(crew(c, 0, world.reserve), world.reserve - world.money)
 

@@ -22,16 +22,17 @@ def missing(world, line):
 
 
 def spots(c, s, cargo, limit, size):
-    """Free tiles near the station that would accept the cargo by themselves, the best first."""
+    """Free tiles near the station with which it would accept the cargo, as (tile, axis): the best first, those beside track last."""
     x0, y0, x1, y1 = *s['tile'], s['tile'][0] + s['w'] - 1, s['tile'][1] + s['h'] - 1
     ox, oy = max(1, x1 - limit), max(1, y1 - limit); W, H = min(size[0] - 2, x0 + limit) - ox + 1, min(size[1] - 2, y0 + limit) - oy + 1
     T = {(ox + k % W, oy + k // W): r[0] >> 4 for k, r in enumerate(c.tiles(ox, oy, W, H))}
     fits = lambda x, y: max(x1, x) - min(x0, x) < limit and max(y1, y) - min(y0, y) < limit
-    rail = lambda x, y: any(T.get((x + i, y + j), 0) in (1, 5, 9) for i, j in ((0, 1), (1, 0), (0, -1), (-1, 0)))  # never in the way of track
-    free = [t for t, kind in T.items() if kind in (0, 4) and fits(*t) and not rail(*t)]; out = []
+    rail = lambda x, y, *way: any(T.get((x + i, y + j), 0) in (1, 5, 9) for i, j in way)  # its own rails must never meet the track beside it
+    axes = {t: [a for a, way in enumerate((((1, 0), (-1, 0)), ((0, 1), (0, -1)))) if not rail(*t, *way)] for t, kind in T.items() if kind in (0, 4) and fits(*t)}
+    free = [t for t, a in axes.items() if a]; out = []
     for k in range(0, len(free), 256):
-        some = free[k:k + 256]; out += [(a['accepts'].get(str(cargo), 0), t) for t, a in zip(some, c.call('catchment', list=[[*t, 1, 1] for t in some])['areas'])]
-    return [t for n, t in sorted(out, reverse=True) if n >= ENOUGH]
+        some = free[k:k + 256]; out += [(a['accepts'].get(str(cargo), 0), t) for t, a in zip(some, c.call('catchment', list=[[*t, 1, 1] for t in some], join=s['id'])['areas'])]
+    return [(t, axes[t][0]) for n, t in sorted(out, key=lambda q: (len(axes[q[1]]) < 2, -q[0], q[1])) if n >= ENOUGH]
 
 
 def plant(c, world, town, crew):
@@ -54,13 +55,14 @@ def widen(c, world, line, crew, today):
     """Join one tile to the last station of the line. True when that was done."""
     if today - line.get('widened', -9999) < WAIT: return False
     line['widened'] = today; angry = False; s = next(s for s in world.stations if s['id'] == line['stations'][-1]); what = world.cargos[line['cargo']]['name']
-    for tile in spots(c, s, line['cargo'], world.limits['station_spread'], world.status['map'])[:TRIES]:
-        args = {'tile': list(tile), 'railtype': 0, 'axis': 0, 'platforms': 1, 'length': 1, 'join': s['id']}; test = c.cmd('station', args, test=True)
+    for tile, axis in spots(c, s, line['cargo'], world.limits['station_spread'], world.status['map'])[:TRIES]:
+        args = {'tile': list(tile), 'railtype': 0, 'axis': axis, 'platforms': 1, 'length': 1, 'join': s['id']}; test = c.cmd('station', args, test=True)
         angry |= 'authority' in str(test.get('error', ''))
         if not test.get('ok') or test.get('cost', 0) > min(MOST, world.spendable): continue
         b = crew(c, MOST, world.reserve); b._buy({'name': 'station', 'args': args}, lambda: b._tile(tile)[0] >> 4 == 5)
-        w.log(f"{line['a']} - {line['b']}: the station has one more tile at {tile} for {test['cost']:,}, so it accepts {what} again"); return True
+        w.log(f"{line['a']} - {line['b']}: the station has one more tile at {tile} for {test['cost']:,}, so it accepts {what} again"); line['paid'] = today; return True
     town = next((t for t in world.towns if 't%s' % t.get('id') == line.get('dst')), None)
+    line['refused'] = not angry  # then the factory may get a line to another town
     if angry and town and (n := plant(c, world, town, crew)):
         line['widened'] = today - WAIT; w.log(f"{line['a']} - {line['b']}: the council of {town['name']} refuses another station tile ({town['rating']}), so {n} trees were planted there"); return False
     w.log(f"{line['a']} - {line['b']}: no free tile near the station would make it accept {what} again"); return False

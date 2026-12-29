@@ -413,17 +413,24 @@ static json BridgeCargos()
 	return {{"ok", true}, {"cargos", std::move(rows)}};
 }
 
-/** What a station rectangle would accept (in eighths) and which industries it would serve. */
+/** What a station rectangle would accept (in eighths) and which industries it would serve. With "join": together with that station. */
 static json BridgeCatchment(const json &a)
 {
 	json rows = json::array();
 	if (a.at("list").size() > 256) throw std::runtime_error("too many areas");
 	int radius = _settings_game.station.modified_catchment ? CA_TRAIN : CA_UNMODIFIED;
+	const Station *with = a.contains("join") ? Station::GetIfValid(StationID{a.at("join").get<uint16_t>()}) : nullptr;
 	for (const json &area : a.at("list")) {
 		TileIndex tile = ArgTile(json{{"tile", {area.at(0), area.at(1)}}});
 		int w = area.at(2).get<uint8_t>(), h = area.at(3).get<uint8_t>();
 		if (TileX(tile) + w >= Map::SizeX() || TileY(tile) + h >= Map::SizeY()) throw std::runtime_error("area outside map");
 		CargoArray acceptance = GetAcceptanceAroundTiles(tile, w, h, radius).first;
+		if (with != nullptr) {
+			/* A station counts every house in its reach once, however many of its pieces reach it. */
+			TileArea reach = TileArea(tile, w, h).Expand(radius);
+			CargoTypes always{};
+			for (TileIndex t : with->catchment_tiles) if (!reach.Contains(t)) AddAcceptedCargo(t, acceptance, always);
+		}
 		json takes = json::object(), ids = json::array();
 		for (const CargoSpec *cs : CargoSpec::Iterate()) {
 			if (uint n = acceptance[cs->Index()]; n > 0) takes[fmt::format("{}", to_underlying(cs->Index()))] = n;
