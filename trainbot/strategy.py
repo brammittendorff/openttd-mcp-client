@@ -1080,7 +1080,7 @@ def start(c, act):
             time.sleep(1)
     say('\n'.join(world.report()))
     todo = [q for q in state['lines'] if q['state'] == 'building']
-    if todo:
+    if todo and not (act and any(q['state'] == 'running' for q in state['lines'])):  # else the growth loop finishes it, and does other things when that fails
         say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'bot.cmd play --build finishes it.'))
         if act: finish(c, todo[0], state)
         return act

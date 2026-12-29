@@ -316,6 +316,7 @@ def hook(c, option, state=None, wait=False):
             'b': option.dst['name'], 'double': True, 'trains': o.trains, 'room': option.room, 'train': S['train'], 'train_cost': o.train_cost, 'capital': round(o.capital),
             'expected': round(o.net), 'before': [v['id'] for v in world.trains], 'started': [world.status['year'], world.status['month']]}
     S.save()
+    if bad := Hook(c, S, False).b.estimate(S['steps'])['failures']: raise Halt('failed', f"the land for the branch has changed: {bad[0]['error']}", tile=bad[0]['tile'])  # something else was built since it was planned
     if state is not None:
         plan = {'railtype': S['railtype'], 'steps': S['steps'], 'stations': (S['sites'] * 2)[:2], 'stats': {'distance': S['distance']}}
         (config.DATA / f'line_{n}.json').write_text(json.dumps(plan), encoding='utf-8'); state['lines'].append(line); strategy.save(state)
