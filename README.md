@@ -131,7 +131,7 @@ time, in the depot they pass anyway, with their orders and cargo; a train is nev
 rails (electric, monorail, maglev) are offered to the loop when they pay back. For monorail and maglev all trains of the line first gather in the
 depot; if the money for track and trains together is not there by then, they simply drive on. `data/renewal.json` remembers open work.
 
-Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
+Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.
 
 ## Tests

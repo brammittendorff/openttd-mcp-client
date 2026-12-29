@@ -390,7 +390,7 @@ def build_stage(b, plan, job):
 # -- how full is it? ----------------------------------------------------------
 # Trains a month one station handles, measured in a test world at 112 km/h: {(kind, platforms): (3-tile trains, 7-tile trains)}. See docs/stations.md.
 MEASURED = {("old", 2): (5.6, 2.7), ("ends", 4): (5.7, 2.7), ("through", 2): (7.5, 5), ("through", 4): (7.1, 4.8)}
-OFFERED = 2                        # platforms of the largest stage offered: with 4, single trains stood still for months in the test, cause not known yet
+OFFERED = 2                        # platforms of the largest stage offered: more share the same exit, do not raise the flow and make single trains wait for months
 DAY = 74                           # ticks
 PAYBACK = 4                        # years
 SHARED = 3                         # sources on one end station: time for a separate way in and out
