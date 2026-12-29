@@ -300,7 +300,10 @@ class FirstLine(unittest.TestCase):
 
     def test_products_go_on_to_a_town_that_takes_them(self):
         g = Island(industries=[industry(0, "Forest", (20, 20), [(7, 160, 100)]), industry(1, "Sawmill", (130, 30), [(5, 120, 0)], [7]) | {"turns": [[7, 5, 256]]}])
-        self.towns(g, (60, 120)); g.wants = [5]; w_ = world.World(g)
+        self.towns(g, (60, 120)); g.wants = [5]
+        self.assertEqual([q for q in world.World(g).routes() if q[0] == 5], [])  # one good month is not enough
+        for _ in range(12): world.remember(world.World(g))
+        w_ = world.World(g)
         self.assertIn((5, 1, "t0", 120), [(q[0], q[1]["id"], q[2]["id"], q[3]) for q in w_.routes()])
         self.assertGreater(strategy.beyond(w_, 7, g.works[0], g.works[1], 160), 5000)  # wood is worth more because goods follow
         self.start(g); q = strategy.load()["lines"]; self.assertIn(("Sawmill", "t0"), [(x["a"], x["dst"]) for x in q]); self.assertEqual(strategy.load()["goals"]["5"], ["t0"])

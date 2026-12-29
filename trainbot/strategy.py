@@ -14,7 +14,7 @@ import numpy as np
 import builder, config, economy, lines, link, options, planner
 import lines_base as w
 from builder import Halt
-from world import World, is_town
+from world import World, is_town, remember
 
 GOOD = .15        # a main line should earn at least this part of its price every year by itself
 STATE = config.DATA / 'play.json'
@@ -417,7 +417,7 @@ def watch(c, state, last):
     """Report once a game month, and notice industries that closed or make nothing any more."""
     s = c.status(); now = (s['year'], s['month'])
     if now == last: return now
-    world = World(c); y, old = world.year(), world.year(1); goods = {q['id']: q['cargo'] for q in world.stations}
+    world = World(c); remember(world); y, old = world.year(), world.year(1); goods = {q['id']: q['cargo'] for q in world.stations}
     here = world.places(); takes = {s['id']: {g[0]: g[3] for g in s['cargo']} for s in world.stations}
     for q in state['lines']:
         if q['state'] != 'running': continue
