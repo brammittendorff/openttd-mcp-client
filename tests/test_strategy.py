@@ -215,9 +215,8 @@ class FirstLine(unittest.TestCase):
         finally: planner.plan_route = real
         self.assertGreater(had, 0); self.assertEqual(len(n), had); self.assertEqual([(d.src["id"], round(d.offer.net)) for d in first], [(d.src["id"], round(d.offer.net)) for d in again])
         d = first[0]; self.assertIsNotNone(strategy.again(g, world.World(g), d)); x, y = d.plan["mainline"]["lanes"]["out"][9][:2]; strategy.reserved, real = lambda: {(x, y)}, strategy.reserved
-        try: self.assertIsNone(strategy.again(g, world.World(g), d))
+        try: self.assertIsNone(strategy.again(g, world.World(g), d, False))
         finally: strategy.reserved = real
-        self.assertEqual([k for k in strategy.PLANS if k[2] == d.src["id"] and k[3] == d.dst["id"]], [])
 
     def test_a_kept_route_is_dropped_when_we_built_there_since(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; pick = lambda: strategy.choose(g, world.World(g), self.said.append)[0][0]
@@ -226,9 +225,11 @@ class FirstLine(unittest.TestCase):
         for tile, kind, word in (((x, y), 0x50, "station on"), ((x + w_, y + h - 1), 0x50, "station next to"), (track, 0x10, "track on its way")):
             row = g.row(*tile); old = row[0]; row[0] = kind
             strategy.lines.Pipe.estimate = lambda *a: {"failures": [], "cost": 1000, "unpriced": 0}  # the price of the game sees no harm
-            try: self.assertIn(word, strategy.taken(g, d.plan)); self.assertIsNone(strategy.again(g, world.World(g), d))
+            try: self.assertIn(word, strategy.taken(g, d.plan)); self.assertIsNone(strategy.again(g, world.World(g), d, False))
             finally: row[0] = old; strategy.lines.Pipe.estimate = dry
-            self.assertNotIn((d.src["id"], d.dst["id"]), [k[2:] for k in strategy.PLANS]); self.assertEqual(strategy.taken(g, d.plan), ""); d = pick()
+            self.assertEqual(strategy.taken(g, d.plan), "")
+        row = g.row(*track); row[0] = 0x10; new = strategy.again(g, world.World(g), d); self.assertEqual(strategy.taken(g, new.plan), "")  # the same line goes around it
+        self.assertEqual((new.src, new.dst, new.offer.double, new.offer.trains), (d.src, d.dst, d.offer.double, d.offer.trains)); self.assertNotIn(tuple(track), strategy.footprint(new.plan))
 
     def test_what_fails_makes_room_for_the_next(self):
         import options

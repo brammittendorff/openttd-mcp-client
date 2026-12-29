@@ -171,19 +171,29 @@ def taken(c, plan):
     return ''
 
 
-def again(c, world, d):
+def supply(world, d): return next((a for g, i, j, a in [*world.routes(), *world.town_routes(())] if g == d.cargo and i['id'] == d.src['id'] and j['id'] == d.dst['id']), 0)
+
+
+def other_way(c, world, d):
+    """The same line along another way, around what was built since: two lines chosen together often cross. None when there is none."""
+    PLANS.pop((d.plan['railtype'], d.cargo, d.src['id'], d.dst['id']), None); grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
+    new = priced(c, world, grid, d.plan['railtype'], d.cargo, d.src, d.dst, supply(world, d), d.offer, reserved())
+    if isinstance(new, str): return None
+    new.offer = d.offer; return again(c, world, new, False)
+
+
+def again(c, world, d, retry=True):
     """The same plan priced on the map as it is now, with a train that can be paid. None when it does not fit any more."""
     plan, _, tiles, share = d.row; key = plan['railtype'], d.cargo, d.src['id'], d.dst['id']
     crew = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, dry_run=True, stop_file=config.STOP); crew.use(plan); price = {}
     if why := 'the land is kept for something else' if footprint(plan) & set(map(tuple, reserved())) else taken(c, plan):
-        PLANS.pop(key, None); w.log(f"{d.src['name']} - {d.dst['name']} is planned again: {why}."); return None
+        w.log(f"{d.src['name']} - {d.dst['name']} is planned again: {why}."); return other_way(c, world, d) if retry else None
     for double, steps in ((False, single(plan)), (True, plan['steps'])):
         e = crew.estimate(steps); price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced']
-    if price[False] == math.inf: PLANS.pop(key, None); return None
-    amount = next((a for g, i, j, a in [*world.routes(), *world.town_routes(())] if g == d.cargo and i['id'] == d.src['id'] and j['id'] == d.dst['id']), 0)
-    new = value(world, d.cargo, d.src, d.dst, amount, d.offer, (plan, price, tiles, share)); PLANS[key] = day_of(world.status), new.row
+    if price[d.offer.double] == math.inf: return other_way(c, world, d) if retry else None
+    new = value(world, d.cargo, d.src, d.dst, supply(world, d), d.offer, (plan, price, tiles, share)); PLANS[key] = day_of(world.status), new.row
     fits = [o for o in new.offers if o.need <= world.spendable and o.net * patience(world) > o.capital]
-    fits = [o for o in fits if o.double == d.offer.double and o.capital <= 1.1 * d.offer.capital]  # not a bigger version: the rest of the money may be meant for another line
+    fits = [o for o in fits if o.double == d.offer.double and o.trains <= d.offer.trains]  # not a bigger version: the rest of the money may be meant for another line
     if not fits: return None
     new.offer = max(fits, key=lambda o: o.worth); return new
 
