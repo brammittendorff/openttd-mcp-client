@@ -36,7 +36,7 @@ REACH = 25           # station within this many tiles of a town centre
 LONGEST = 7          # junctions, waiting places and signals are laid out for trains of this many tiles, whatever runs there now
 SHARED = 1.25        # another destination must earn this much more than the shared end station
 PLATFORMS = 2
-FAR = 120            # tiles from the main line
+FAR = 160            # tiles from the main line; the price of the branch counts anyway, this only saves planning time
 
 
 def values(c, grid, place):
@@ -66,6 +66,22 @@ def branch(net, site, M, to_b, over=.8, join_before=None, leave_after=None):
     return one, two
 
 
+class Own:
+    """The station of a line that exists already. Its branches leave and join the old track close to it, so nothing is built at the source."""
+
+    def __init__(self, info, line, first): self.town, self.info, self.line, self.first, self.length = info['town'], info, line, first, info['length']
+
+    def branch(self, net, M, to_b, join_before=None, leave_after=None):
+        O = self.line; ways = ('out', 'back') if self.first == O.a else ('back', 'out'); X, Y = (f'{M.id} out', f'{M.id} back') if to_b else (f'{M.id} back', f'{M.id} out'); x, y = net.lines[X], net.lines[Y]
+        away, home = (net.lines[f'{O.id} {v}'] for v in ways)
+        off = [w for w in net.leave(f'{O.id} {ways[0]}', cost=1.5 * away['pos']) if away['pos'][w[5][1]] <= 70]
+        one = off and net.link(f'{self.town} out', off, net.join(X, None, join_before, cost=.8 * (x['pos'][-1] - x['pos'])))
+        if not one: return None
+        left = home['pos'][-1] - home['pos']; on = {k: v for k, v in net.join(f'{O.id} {ways[1]}', cost=1.5 * left).items() if left[v[1][1]] <= 70}
+        two = on and net.link(f'{self.town} in', net.leave(Y, leave_after, cost=.8 * y['pos']), on)
+        return (one, two) if two and two['pos'][-1] >= net.L + 2 else None
+
+
 def waiting(net, site):
     """Trains that can wait on the way in without touching the main line: one before the station, one more for every signal."""
     return 1 + len(net.signals(f'{site.town} in', net.L + 1))
@@ -74,11 +90,12 @@ def waiting(net, site):
 def best_branch(net, sites, M, to_b, **limits):
     """The site with the shortest branch, preferring room for waiting trains; its links stay laid. (site, links) or None."""
     best = None; tries = 0; xy = np.concatenate([net.lines[f'{M.id} {v}']['xy'] for v in ('out', 'back')]); n = lambda s: 1.2 * int(np.abs(xy - s.at(s.length + 7, 0)).sum(1).min()) - getattr(s, 'bonus', 0)
+    if sites and isinstance(sites[0], Own): n = lambda s: 0
     for site in sorted(sites, key=n):
         if best and (n(site) >= best[0] or tries == 4): break  # even the straight way would be longer
         k = net.snapshot()
-        for x, y in site.footprint(): net.free[y, x] = net.over[y, x] = False
-        got = branch(net, site, M, to_b, **limits)
+        for x, y in () if isinstance(site, Own) else site.footprint(): net.free[y, x] = net.over[y, x] = False
+        got = site.branch(net, M, to_b, **limits) if isinstance(site, Own) else branch(net, site, M, to_b, **limits)
         if got:
             tries += 1; cost = sum(float(g['pos'][-1]) for g in got) + 15 * max(0, 3 - waiting(net, site)) - getattr(site, 'bonus', 0)
             if best is None or cost < best[0]: best = cost, net.snapshot(), site, got
@@ -98,20 +115,21 @@ def refused(c, steps):
     return bad
 
 
-def plan_line(c, grid, status, M, rt, find, to_b, find_end=None, span=None, short=3):
+def plan_line(c, grid, status, M, rt, find, to_b, find_end=None, span=None, short=3, own=None):
     """Plan branches until the game accepts them. find(blocked, length) -> sites of the new station; find_end the same for a new destination.
     Returns the plan, or a text that says why not."""
-    blocked = merge.reserved_tiles(); why = 'no free flat land for a station with a branch'
+    blocked = merge.reserved_tiles(); why = ''
     size = min(LONGEST, status.get('limits', {}).get('train_length', LONGEST)); short = min(size, short)
     for _ in range(6):
-        got = end = None
+        got = end = None; seen = [0, 0, 0]  # sites for the new station, those with a branch, sites at the other end
         for keep, n in dict.fromkeys(((1, size), (0, size), (1, short), (0, short))):
-            net = tracks.Net(grid, status['company'], blocked, keep, size, span); net.limit = 1_000_000; merge.add(net, M); got = best_branch(net, find(blocked, n), M, to_b)
+            net = tracks.Net(grid, status['company'], blocked, keep, size, span); net.limit = 1_000_000; merge.add(net, M); own and merge.add(net, own.line); at = [own] if own else find(blocked, n); got = best_branch(net, at, M, to_b); seen[0] = max(seen[0], len(at)); seen[1] += bool(got)
             if got and find_end:
-                out, back = got[1]; end = best_branch(net, find_end(blocked, n), M, not to_b, join_before=back['start'][1] - 20, leave_after=out['end'][1] + 20)
+                out, back = got[1]; far = find_end(blocked, n); seen[2] = max(seen[2], len(far)); end = best_branch(net, far, M, not to_b, join_before=back['start'][1] - 20, leave_after=out['end'][1] + 20)
                 if not end: got = None
             if got: break
-        if not got: return why
+        if not got: return why or ('no free flat land for a station at the source' if not seen[0] else f'{seen[0]} places for a station, but from none a way to the main line and back' if not seen[1]
+                                   else 'no free flat land for a station at the destination' if not seen[2] else 'no way from the main line to the destination and back')
         S = assemble(net, [got, end] if end else [got], M, to_b, rt); pick_bridges(c, S['steps']); bad = refused(c, S['steps'])
         if not bad: break
         for x, e in bad: blocked |= tiles_of([x]) if x['name'] == 'station' else {tuple(x['args']['tile'])}; why = f"the game refuses a piece at {tuple(x['args']['tile'])}: {e}"
@@ -127,24 +145,28 @@ def assemble(net, ends, M, to_b, rt):
     gap = net.L + 1; first, second, track, late, sig, infos, gates, zones = [], [], [], [], [], [], [], []
     X, Y = (net.lines[f'{M.id} {v}'] for v in (('out', 'back') if to_b else ('back', 'out')))
     for (site, (out, back)), there, lane in zip(ends, ('source', 'end'), (Y, X)):
-        st, throat, depot, sg, info = planner._station_steps(site, rt, f'station_{there}'); infos.append(info)
-        t1, s1, _, end = net.steps(f'{site.town} out', rt, gap); t2, s2, opening, _ = net.steps(f'{site.town} in', rt, gap)
-        first += st; second += throat; track += t1 + t2 + [end]; late += depot; sig += sg + s1 + s2; i = back['start'][1]; P = lane['pieces']
+        own = isinstance(site, Own); st, throat, depot, sg, info = ([], [], [], [], site.info) if own else planner._station_steps(site, rt, f'station_{there}'); infos.append(info)
+        t1, s1, off, end = net.steps(f'{site.town} out', rt, gap); t2, s2, opening, on = net.steps(f'{site.town} in', rt, gap)
+        first += st; second += throat; track += [off] * own + t1 + t2 + [on] * own + [end]; late += depot; sig += sg + s1 + s2; i = back['start'][1]; P = lane['pieces']
         gates.append(opening | {'on': P[i]['track'], 'way': there, 'kind': 'on'}); zones.append({'way': there, 'tiles': [list(p['tile']) for p in P[max(0, i - 12):i + 4]]})
     a, (out, back) = ends[0]; j, i = out['end'][1], back['start'][1]; k, m = len(X['pos']) - 1, 0; tail = nose = 0
     if len(ends) > 1: eo, ei = ends[1][1]; k, m = ei['start'][1], eo['end'][1]; tail, nose = float(ei['pos'][-1]), float(eo['pos'][-1])
-    trip = float(out['pos'][-1] + X['pos'][k] - X['pos'][j]) + tail, float(back['pos'][-1] + Y['pos'][i] - Y['pos'][m]) + nose
-    S = assemble_base(f'hook_{a.x}_{a.y}', M, rt) | {
-        'kind': 'hook', 'guest': a.town, 'names': [f'{a.town} (new)', M.name], 'sites': infos, 'dest': None if len(ends) > 1 else M.b if to_b else M.a, 'to_b': to_b,
+    trip = float(out['pos'][-1] + X['pos'][k] - X['pos'][j]) + tail, float(back['pos'][-1] + Y['pos'][i] - Y['pos'][m]) + nose; known, name = [], f'hook_{a.x}_{a.y}' if not isinstance(a, Own) else f"move_{a.info['tile'][0]}_{a.info['tile'][1]}"
+    if isinstance(a, Own):  # the stretch of old track between the station and the switches
+        away, home = net.lines[out['start'][0]], net.lines[back['end'][0]]; u, v = out['start'][1], back['end'][1]
+        trip = trip[0] + float(away['pos'][u]), trip[1] + float(home['pos'][-1] - home['pos'][v]); known = merge.as_steps([away['pieces'][u], home['pieces'][v]], 'old')
+        known += merge.as_steps(away['pieces'][:u] + home['pieces'][v:], 'old')
+    S = assemble_base(name, M, rt) | {'own': isinstance(a, Own),
+        'kind': 'hook', 'guest': a.town, 'names': [a.town, M.name], 'sites': infos, 'dest': None if len(ends) > 1 else M.b if to_b else M.a, 'to_b': to_b,
         'want': 1, 'cargo': None, 'trains': [], 'steps': first + second + track + late + sig, 'gates': gates, 'zones': zones,
         # the last tiles at the ends are left out: end stations may be rebuilt larger
         'host': merge.as_steps(X['pieces'][max(j, X['lo'] + 15):min(k, X['hi'] - 15)], 'main') + merge.as_steps(Y['pieces'][max(m, Y['lo'] + 15):min(i, Y['hi'] - 15)], 'main')}
     S['lanes'] = [[list(p['tile']) for p in w] for w in M.ways.values()]
-    S['known'] = merge.as_steps([lane['pieces'][g[0]['end'][1]] for (_, g), lane in zip(ends, (X, Y))], 'main')  # the track that is already there where a branch joins
+    S['known'] = merge.as_steps([lane['pieces'][g[0]['end'][1]] for (_, g), lane in zip(ends, (X, Y))], 'main') + known  # the track that is already there where a branch joins
     S['summary'] = {'links': [round(float(g['pos'][-1])) for _, l in ends for g in l], 'round_trip': round(sum(trip)), 'there': round(trip[0]), 'length': a.length,
                     'room': PLATFORMS + waiting(net, a)}
     S['longest'] = max(*trip, *(tracks.total(w) for w in M.ways.values()))
-    S['route'] = sorted(tiles_of(S['steps'] + [q for v, w in M.ways.items() for q in merge.as_steps(w, v)])); S['hubs'] = [] if S['dest'] is None else [S['dest']]
+    S['route'] = sorted(tiles_of(S['steps'] + S['known'] + [q for v, w in M.ways.items() for q in merge.as_steps(w, v)])); S['hubs'] = [] if S['dest'] is None else [S['dest']]
     return json.loads(json.dumps(S, default=plain))
 
 
@@ -184,12 +206,12 @@ def main_line(c, world, mainline, grid):
     return M
 
 
-def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=()):
+def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=None):
     """What can be hooked onto this main line now, best first: a list of Option, at most one per source.
 
     sources: industry rows or ids; None = every source without a station of ours. As much as possible goes to the shared end station; another
     destination is chosen only when it is worth SHARED times as much, and `reason` then gives both figures. Reads only.
-    whole: ids of sources whose present transport by us will stop, so that everything they make counts. A quick estimate for every source comes first; only the best `most` of them are really planned and priced.
+    whole: {source id: Own or None} for sources whose present transport by us will stop, so that everything they make counts; with Own their station is kept. A quick estimate for every source comes first; only the best `most` of them are really planned and priced.
     """
     import strategy
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); M = main_line(c, world, mainline, grid); rt = mainline['railtype']
@@ -199,7 +221,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
         if i['id'] in want if want is not None else not i['own_stations']: made.setdefault((cargo, i['id']), (amount, []))[1].append(j)
     for i in world.industries:
         for cargo, n, _ in i['produces']:
-            if i['id'] in whole and n: made[cargo, i['id']] = n, [j for j in world.industries if j is not i and cargo in j['accepts'] and not j['platform']]
+            if i['id'] in (whole or {}) and n: made[cargo, i['id']] = n, [j for j in world.industries if j is not i and cargo in j['accepts'] and not j['platform']]
     ends = {s: serves(c, s, world.stations) for s in (M.a, M.b)}; out = []; speed = slowest(world, M)
     busy = merge.load_of(world.engines, M, tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1], grid, world.stations)
     span = min(20, max((b[3] for b in world.bridges), default=1))
@@ -237,7 +259,8 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
         if n >= most: say(f"{i['name']}: {world.cargos[cargo]['name'].lower()} promises less than the others, not planned now"); continue
         found = []
         for _, shared, to_b, j, end, L in jobs:
-            name = f"{i['name']} - {j['name']}"; S = plan_line(c, grid, world.status, M, rt, sites(i, cargo, True), to_b, end, span, L)
+            own = (whole or {}).get(i['id']); L = min(L, own.length) if own else L
+            name = f"{i['name']} - {j['name']}"; S = plan_line(c, grid, world.status, M, rt, sites(i, cargo, True), to_b, end, span, L, own)
             if isinstance(S, str): say(f'{name}: {S}'); continue
             r = S['summary']; far = distance(S, world.stations); S['fits'] = L = min(r['length'], L); S['room'] = room = min(r['room'], busy.room(r, speed, L, (M.b if to_b else M.a) if shared else None))
             if room < 1: say(f'{name}: {busy.full}'); continue
@@ -284,8 +307,9 @@ def order(S, offer):
     S.update(want=offer.trains, train={'engine': offer.engine['id'], 'wagon': offer.wagon['id'], 'wagons': offer.wagons}, train_cost=offer.train_cost); return S
 
 
-def hook(c, option, state=None):
-    """Build an option: station, branch, then the trains. state: the bot's play.json, which gets a line for it. After a stop, resume() goes on."""
+def hook(c, option, state=None, wait=False):
+    """Build an option: station, branch, then the trains. state: the bot's play.json, which gets a line for it. After a stop, resume() goes on.
+    wait: only lay the branch; the main line stays closed and the line is 'waiting' until resume() is called."""
     import strategy
     o, S, world = option.offer, order(option.plan, option.offer), World(c); n = max([q['id'] for q in state['lines']] if state else [0], default=0) + 1
     line = {'id': n, 'state': 'building', 'hook': S['id'], 'main': S['host_id'], 'cargo': option.cargo, 'src': option.src['id'], 'dst': option.dst['id'], 'a': option.src['name'],
@@ -295,10 +319,10 @@ def hook(c, option, state=None):
     if state is not None:
         plan = {'railtype': S['railtype'], 'steps': S['steps'], 'stations': (S['sites'] * 2)[:2], 'stats': {'distance': S['distance']}}
         (config.DATA / f'line_{n}.json').write_text(json.dumps(plan), encoding='utf-8'); state['lines'].append(line); strategy.save(state)
-    return resume(c, line, state)
+    return resume(c, line, state, wait)
 
 
-def resume(c, line, state=None):
+def resume(c, line, state=None, wait=False):
     """Finish a hook-up that is not running yet. Returns the line."""
     import strategy
     S, world = State.load(line['hook']), World(c); track = 0 if S['state'] in ('reserved', 'switching', 'on_trunk') else S['cost']
@@ -307,6 +331,8 @@ def resume(c, line, state=None):
         if short > world.borrowable: raise Halt('budget', f'{short:,.0f} more is needed than there is')
         strategy.bank(W.b, short)
     if S['state'] in ('planned', 'reserving', 'dropped'): W.reserve()
+    if wait:
+        line.update(state='waiting', stations=S['stations'], spent=S['spent']); state is not None and strategy.save(state); return line
     W.switch(); line.update(state='running', stations=S['stations'], spent=S['spent'])
     if state is not None: strategy.save(state)
     return line

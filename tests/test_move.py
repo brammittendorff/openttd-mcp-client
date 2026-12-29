@@ -36,10 +36,10 @@ class Game:
         self.posts.append(cmd['name']); v = next(v for v in self.trains if v['id'] == cmd['args']['vehicle']); v['to_depot'] = not v['to_depot']
     def _start(self, i): self.posts.append('start'); next(v for v in self.trains if v['id'] == i).update(stopped=False, in_depot=False, to_depot=False)
 
-    def build(self, c, option, state):
-        state['lines'].append({'id': 3, 'state': 'running', 'hook': 'h', 'stations': NEW, 'a': 'Old mine', 'b': 'P', 'src': 7, 'cargo': 1, 'expected': 90_000})
-        self.trains += [self.train(20, NEW), self.train(21, NEW)]
-        merge.State({'id': 'h', 'state': 'on_trunk', 'stations': NEW, 'host_stations': HOST, 'route': [], 'lanes': [], 'longest': 100}).save()
+    def build(self, c, option, state, wait=False):
+        state['lines'].append({'id': 3, 'state': 'waiting' if wait else 'running', 'hook': 'h', 'stations': NEW, 'a': 'Old mine', 'b': 'P', 'src': 7, 'cargo': 1, 'expected': 90_000})
+        if not wait: self.trains += [self.train(20, NEW), self.train(21, NEW)]
+        merge.State({'id': 'h', 'state': 'reserved' if wait else 'on_trunk', 'stations': NEW, 'host_stations': HOST, 'route': [], 'lanes': [], 'longest': 100}).save()
 
     def pass_days(self, n, earn=0, stand=(), each=3):
         """Old trains that are sent to the depot arrive after a few looks; the others keep moving."""
@@ -55,13 +55,26 @@ class Game:
 class Moving(unittest.TestCase):
     def setUp(self):
         for f in config.DATA.glob('*.json'): f.unlink()
-        move._watch.clear(); g = self.g = Game(); self.option = types.SimpleNamespace(cargo=1, profit=90_000, capital=60_000, reason='near', offer=types.SimpleNamespace(first=60))
+        self.broken = None; move._watch.clear(); g = self.g = Game(); self.option = types.SimpleNamespace(cargo=1, profit=90_000, capital=60_000, reason='near', plan={}, offer=types.SimpleNamespace(first=60))
         (config.DATA / 'mainline_1.json').write_text(json.dumps({'built': ['out', 'back']}))
         class Closing:
             def __init__(self, c, S, *a, **k): self.S = S
             def back(self): g.closed += 1; self.S.save(state='back')
-        for m, n, v in ((move, 'World', g.world), (hook, 'hook_options', lambda *a: [self.option]), (hook, 'hook', g.build), (hook, 'Hook', Closing), (strategy, 'crew', lambda *a: g), (move.w, 'log', lambda *a: None)):
+        for m, n, v in ((move, 'World', g.world), (hook, 'hook_options', lambda *a: [self.option]), (hook, 'hook', g.build), (hook, 'Hook', Closing), (hook, 'resume', self.resume), (strategy, 'crew', lambda *a: g), (move.w, 'log', lambda *a: None)):
             old = getattr(m, n); setattr(m, n, v); self.addCleanup(setattr, m, n, old)
+
+    def resume(self, c, line, state):
+        if self.broken: raise Halt(self.broken, 'no')
+        self.assertTrue(self.g.trains[0]['stopped']); line['state'] = 'running'; self.g.trains += [self.g.train(20, NEW), self.g.train(21, NEW)]; merge.State.load('h').save(state='on_trunk')
+
+    def test_with_the_old_station_its_trains_are_parked_before_the_branch_opens(self):
+        self.option.plan['own'] = True; self.begin(); self.g.pass_days(30); self.assertEqual((self.phase(), len(self.g.trains)), ('parking', 2)); self.g.trains[0]['load'] = 0
+        self.g.pass_days(9); self.assertEqual((self.phase(), len(self.g.trains)), ('trial', 4)); self.g.pass_days(400, 80_000); self.assertEqual((self.phase(), self.old()), ('done', 'moved'))
+
+    def test_a_branch_that_will_not_open_brings_the_old_trains_back(self):
+        self.option.plan['own'] = True; self.begin(); self.broken = 'budget'; self.g.trains[0]['load'] = 0; self.g.pass_days(3)
+        with self.assertRaises(Halt): self.g.pass_days(6)
+        self.assertEqual(self.phase(), 'parking'); self.broken = 'failed'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.trains[0]['stopped']), ('undone', 'running', False))
 
     def begin(self): o = move.options(self.g, self.g.state)[0]; self.assertEqual((o.gain, o.price), (70_000, 60_000)); move.do(self.g, o, self.g.state)
     def phase(self): return move.load()['moves'][-1]['phase']
