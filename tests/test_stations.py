@@ -1,0 +1,302 @@
+"""Tests for the larger stations: the track shape, every step of a rebuild, the price, interruptions and the load signal. No real game is contacted."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / "trainbot")]
+BOX = tempfile.TemporaryDirectory()
+os.environ.update(BOT_ENV=str(Path(BOX.name) / "none"), BOT_DATA=BOX.name, OTTD_SERVER="127.0.0.1:3999", OTTD_COMPANY="3", BOT_RAILTYPE="", BOT_LINE_BUDGET="", BOT_RESERVE="")
+
+import config
+import planner
+import stations as st
+from builder import SIGNAL_BIT, SIGNAL_MASK, Halt
+from planner import TRACK
+from test_strategy import Island
+
+DIRS = [(-1, 0), (0, 1), (1, 0), (0, -1)]
+SIZES = [(3, 2), (7, 2), (7, 4), (7, 8)]
+
+
+class Yard(Island):
+    """The fake island with one line, joined platforms, levelling and removal of track."""
+
+    def __init__(self, exit=0, length=3, at=(80, 80), **kw):
+        super().__init__(money=kw.pop("money", 1_000_000), **kw)
+        self.info = {"town": "Plant", "tile": list(at), "axis": exit % 2, "platforms": 2, "length": length, "exit": exit, "houses": 1}
+        place = self.place = st.Place(self.info)
+        self.st = [{"id": 7, "name": "Plant", "tile": list(at), "w": length if exit % 2 == 0 else 2, "h": 2 if exit % 2 == 0 else length}]
+        for t in place.platform_tiles():
+            self.row(*t)[:3] = [0x50, 1, 7]
+        for s in place.steps(st.THROAT, 0, "station_a") + place.steps([((5, 0), st.B, st.B, 1), ((5, 1), st.F, st.F, 1)], 0, "station_a"):
+            self.apply(s["name"], s["args"] | ({"cycles": 0} if s["name"] == "signal" else {}), tuple(s["args"]["tile"]))
+            if s["name"] == "signal":
+                self.row(*s["args"]["tile"])[4] = SIGNAL_BIT[s["args"]["track"], s["facing"]] << 4
+        self.row(*place.at(4, 2))[:7] = [0x10, 1, 0, self.company, 0, 0, 0xC0 | (exit + 3) % 4]
+        self.plan = {"railtype": 0, "stats": {"distance": 100}, "stations": [self.info | {"town": "Mine"}, self.info], "steps": [],
+                     "mainline": {"lanes": {"out": [[*place.at(u, 0), (exit + 2) % 4, (exit + 2) % 4, 0] for u in range(40, 6, -1)], "back": []}}}
+
+    def status(self):
+        self.clock = getattr(self, "clock", 0) + 100
+        return super().status() | {"tick": self.clock}
+
+    def cmd(self, name, a, test=True):
+        t = tuple(a.get("tile", ()))
+        if name == "remove_track" and not (self.row(*t)[0] >> 4 == 1 and self.row(*t)[6] >> a["track"] & 1):
+            return {"ok": False, "error": "there is no railway track"}
+        if name == "level" and self.level(a, True) == 0:
+            return {"ok": False, "error": "already flat"}
+        return super().cmd(name, a, test)
+
+    def level(self, a, test=False):
+        h, n = self.row(*a["tile"])[1], 0
+        for x in range(min(a["tile"][0], a["end"][0]), max(a["tile"][0], a["end"][0]) + 1):
+            for y in range(min(a["tile"][1], a["end"][1]), max(a["tile"][1], a["end"][1]) + 1):
+                n += self.row(x, y)[1] != h
+                if not test:
+                    self.row(x, y)[1] = h
+        return n
+
+    def apply(self, name, a, t):
+        if name == "station" and "join" in a:
+            w, h = (a["length"], a["platforms"]) if a["axis"] == 0 else (a["platforms"], a["length"])
+            for i in range(w):
+                for j in range(h):
+                    self.row(t[0] + i, t[1] + j)[:3] = [0x50, 1, a["join"]]
+        elif name == "remove_track":
+            self.row(*t)[6] &= ~(1 << a["track"])
+        elif name == "level":
+            self.level(a)
+        else:
+            super().apply(name, a, t)
+
+
+def follow(game, tile, d):
+    """Every (tile, in, out) a train can reach that enters `tile` going d, with the rules for one-way signals and 90 degree turns."""
+    todo, seen = [(tile, d, None)], set()
+    while todo:
+        (x, y), d, before = todo.pop()
+        r = game.row(x, y)
+        if r[0] >> 4 == 5:
+            outs = [d]
+        elif r[0] >> 4 == 1 and r[6] >> 6 < 2:
+            outs = [e for e in range(4) if TRACK[d, e] >= 0 and r[6] >> int(TRACK[d, e]) & 1 and not (before is not None and before != d and e == (before + 2) % 4)]
+        else:
+            continue
+        for e in outs:
+            if r[0] >> 4 == 1 and r[6] >> 6 == 1:
+                have = r[4] >> 4 & SIGNAL_MASK[int(TRACK[d, e])]
+                if have and not have & SIGNAL_BIT[int(TRACK[d, e]), e]:
+                    continue
+            if ((x, y), d, e) not in seen:
+                seen.add(((x, y), d, e))
+                todo.append(((x + DIRS[e][0], y + DIRS[e][1]), e, d))
+    return seen
+
+
+def rows_reached(game, place, rows):
+    """Rows whose platform a train from the line can get into."""
+    got = {t for t, _, _ in follow(game, place.at(6, 0), (place.d + 2) % 4)}
+    return {v for v in rows if place.at(-1, v) in got}
+
+
+def can_leave(game, place, v):
+    """Can a train in row v reach the line, going on at the far end or turning round?"""
+    goal, back = (place.at(6, 1), place.d, place.d), (place.d + 2) % 4
+    return goal in follow(game, place.at(-1, v), back) or goal in follow(game, place.at(-1, v), place.d)
+
+
+def crew(game, budget=10 ** 7, reserve=0):
+    return st.Crew(game, budget, company=2, server=config.SERVER, dry_run=False, reserve=reserve, stop_file=config.STOP, log_file=Path(BOX.name) / "log", retry_wait=.01, appear_timeout=1, poll=0)
+
+
+def shape(lo, hi, length, stages=None, kind="through"):
+    return {"kind": kind, "full_length": length, "low": lo, "high": hi, "stages": stages or [list(range(lo, hi + 1))]}
+
+
+class Shape(unittest.TestCase):
+    def built(self, exit, lo, hi, length, kind="through"):
+        game = Yard(exit)
+        job = st.plan_stage(game, game.plan, 1, shape(lo, hi, length, kind=kind), 0)
+        st.build_stage(crew(game), game.plan, job)
+        return game, st.Place(job["after"]), job
+
+    def test_every_platform_has_its_own_way_in_and_out(self):
+        for exit in range(4):
+            for lo, hi in ((0, 1), (-2, 1), (0, 3), (-1, 2), (-6, 1), (0, 7)):
+                with self.subTest(exit=exit, rows=(lo, hi)):
+                    game, place, _ = self.built(exit, lo, hi, 7)
+                    self.assertEqual(rows_reached(game, place, range(lo, hi + 1)), set(range(lo, hi + 1)))
+                    plats = {place.at(u, v) for u in range(-7, 0) for v in range(lo, hi + 1)}
+                    for v in range(lo, hi + 1):
+                        out = follow(game, place.at(-7, v), (exit + 2) % 4)
+                        self.assertIn((place.at(6, 1), exit, exit), out)
+                        self.assertNotIn((place.at(6, 0), exit, exit), follow(game, place.at(-1, v), exit), "no train may leave over the way in")
+                    way_in = {t for t, _, _ in follow_until(game, place.at(6, 0), (exit + 2) % 4, plats)}
+                    way_out = {t for v in range(lo, hi + 1) for t, _, _ in follow(game, place.at(-8, v), (exit + 2) % 4)}
+                    self.assertFalse(way_in & way_out, "arriving and departing trains share a tile")
+
+    def test_dead_end_platforms_can_all_be_used(self):
+        for exit in range(4):
+            for lo, hi in ((-2, 1), (-1, 2), (0, 3), (-2, 3)):
+                with self.subTest(exit=exit, rows=(lo, hi)):
+                    game, place, _ = self.built(exit, lo, hi, 7, "ends")
+                    self.assertEqual(rows_reached(game, place, range(lo, hi + 1)), set(range(lo, hi + 1)))
+                    for v in range(lo, hi + 1):
+                        self.assertIn((place.at(6, 1), exit, exit), follow(game, place.at(-1, v), exit))
+
+    def test_a_train_that_waits_for_the_line_fits_behind_the_last_signal(self):
+        for end in (1, 3, 7):
+            lane = [q for q in st.pieces_through(7, [0, 1], end)["way out"]]
+            signal = next(i for i, q in enumerate(lane) if q[3])
+            self.assertGreaterEqual(signal + 2, 7)  # the pieces between the two signals, and the throat up to u = 5
+
+
+def follow_until(game, tile, d, stop):
+    todo, seen = [(tile, d, None)], set()
+    while todo:
+        (x, y), d, before = todo.pop()
+        if (x, y) in stop:
+            continue
+        r = game.row(x, y)
+        if r[0] >> 4 != 1 or r[6] >> 6 > 1:
+            continue
+        for e in range(4):
+            if TRACK[d, e] >= 0 and r[6] >> int(TRACK[d, e]) & 1 and not (before not in (None, d) and e == (before + 2) % 4) and ((x, y), d, e) not in seen:
+                seen.add(((x, y), d, e))
+                todo.append(((x + DIRS[e][0], y + DIRS[e][1]), e, d))
+    return seen
+
+
+class Rebuild(unittest.TestCase):
+    def setUp(self):
+        for f in Path(BOX.name).glob("*.json"):
+            f.unlink()
+
+    def test_no_train_is_ever_trapped_while_the_station_grows(self):
+        """After every single command, each platform a train can get into has a way back to the line."""
+        for exit in range(4):
+            for lo, hi in ((-3, 1), (0, 4), (-1, 2)):
+                order = st.order_of_rows(lo, hi)
+                stages = [sorted(order[:2]), sorted(order[:4]), sorted(order)]
+                game, plan = Yard(exit), None
+                plan, length, checked = game.plan, 3, 0
+                for i in range(3):
+                    job = st.plan_stage(game, plan, 1, shape(lo, hi, 7, stages), i)
+                    place = st.Place(job["after"])
+
+                    def look():
+                        nonlocal checked
+                        for v in rows_reached(game, place, range(lo, hi + 1)):
+                            checked += 1
+                            self.assertTrue(can_leave(game, place, v), (exit, lo, hi, i, v))
+                    real = game.apply
+                    game.apply = lambda *a: (real(*a), look())
+                    st.build_stage(crew(game), plan, job)
+                    game.apply = real
+                    plan = plan | {"stations": [plan["stations"][0], job["after"]]}
+                self.assertGreater(checked, 50)
+                self.assertEqual(rows_reached(game, place, range(lo, hi + 1)), set(range(lo, hi + 1)))
+
+    def lines(self, game):
+        (config.DATA / "line_1.json").write_text(json.dumps(game.plan))
+        (config.DATA / "mainline_1.json").write_text(json.dumps({"stations": game.plan["stations"]}))
+        return {"lines": [{"id": 1, "state": "running", "double": True, "stations": [6, 7], "trains": 4, "expected": 40_000}]}
+
+    def option(self, game, **kw):
+        from options import Option
+        job = st.plan_stage(game, game.plan, 1, shape(-2, 1, 7, [[0, 1], [-2, -1, 0, 1]]), 1)
+        return Option("station", "", job["price"], 1000, data={"job": job, "line": 1})
+
+    def test_an_interrupted_rebuild_is_finished(self):
+        game = Yard()
+        self.lines(game)
+        option, posts = self.option(game), []
+
+        def halt():
+            posts.append(1)
+            if len(posts) == 12:
+                config.STOP.touch()
+        game.on_post = halt
+        with self.assertRaises(Halt):
+            st.do(game, option)
+        config.STOP.unlink()
+        self.assertEqual(st.unfinished(), ["7"])
+        st.finish(game, "7")
+        self.assertEqual(st.unfinished(), [])
+        after = json.loads((config.DATA / "line_1.json").read_text())["stations"][1]
+        self.assertEqual((after["platforms"], after["length"], after["kind"]), (4, 7, "through"))
+        self.assertEqual(json.loads((config.DATA / "mainline_1.json").read_text())["stations"][1]["tile"], after["tile"])
+        n = len(game.posts)
+        st.build_stage(crew(game), game.plan, option.data["job"])
+        self.assertEqual(len(game.posts), n, "everything is there already")
+
+    def test_nothing_is_touched_when_it_cannot_be_paid(self):
+        game = Yard()
+        self.lines(game)
+        option = self.option(game)
+        game.money = option.price + 1000  # the reserve is more than that
+        with self.assertRaises(Halt) as h:
+            st.do(game, option)
+        self.assertEqual((h.exception.status, game.posts, st.unfinished()), ("budget", [], []))
+
+    def test_the_price_known_beforehand_covers_what_is_spent(self):
+        game = Yard()
+        x, y = game.place.at(-9, 0)
+        for i in range(12):
+            game.row(x - i, y - 1)[1] = 0
+        self.lines(game)
+        option = self.option(game)
+        spent = st.do(game, option)
+        self.assertLessEqual(spent, option.price * 1.25)
+        self.assertGreater(spent, 0)
+
+    def test_the_old_way_out_stays_while_a_train_faces_it(self):
+        game = Yard()
+        job = st.plan_stage(game, game.plan, 1, shape(0, 1, 7), 0)
+        game.veh[1] = {"id": 1, "primary": True, "tile": list(game.place.at(-1, 0)), "loading": False, "stopped": False, "speed": 0}
+        b = crew(game)
+        with self.assertRaises(Halt):
+            old, st.close_old_way = st.close_old_way, lambda b, place, steps: old(b, place, steps, .3)
+            try:
+                st.build_stage(b, game.plan, job)
+            finally:
+                st.close_old_way = old
+        self.assertNotIn("remove_track", [n for n, _ in game.posts])
+
+    def test_other_property_and_steep_land_are_left_alone(self):
+        game = Yard()
+        for t, row in ((game.place.at(-9, 0), [0x30, 1]), (game.place.at(-8, 1), [0x20, 1]), (game.place.at(-9, 1), [0, 5])):
+            keep = list(game.row(*t))
+            game.row(*t)[:2] = row
+            with self.assertRaises(st.NoRoom):
+                st.plan_stage(game, game.plan, 1, shape(0, 1, 7), 0)
+            game.row(*t)[:] = keep
+
+
+class Load(unittest.TestCase):
+    def setUp(self):
+        Rebuild.setUp(self)
+
+    def train(self, i, last, tile=(1, 1), speed=50):
+        return {"id": i, "stops": [6, 7], "last_station": last, "tile": list(tile), "speed": speed, "stopped": False, "primary": True}
+
+    def test_arrivals_and_waiting_are_counted(self):
+        game = Yard()
+        state, before = Rebuild.lines(self, game), game.place.at(12, 0)
+        for k in range(9):
+            st.look(game, state, [self.train(1, 7 if k % 2 else 6), self.train(2, 6, before, 0), self.train(3, 6, game.place.at(12, 9), 0)], 1000 + k * 74 * 5)
+        m = st.notes()["7"]["meter"]
+        self.assertEqual((m["arrived"], m["waited"] / 74), (4, 40))
+
+    def test_capacity_grows_with_the_station(self):
+        for tiles in (3, 7):
+            self.assertGreater(st.capacity("through", 4, tiles), st.capacity("old", 2, tiles))
+        self.assertLess(st.capacity("old", 2, 3, 64), st.capacity("old", 2, 3, 112))
+
+
+if __name__ == "__main__":
+    unittest.main()

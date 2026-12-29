@@ -60,7 +60,7 @@ class Island(FakeGame):
     def __exit__(self, *_): pass
 
     def status(self):
-        return super().status() | {"map": [self.SIZE] * 2, "year": 1950, "month": 1, "day": 1, "loan": self.loan, "max_loan": self.most, "loan_interval": 10_000, "railtypes": 1,
+        return super().status() | {"map": [self.SIZE] * 2, "year": 1950, "month": 1, "day": 1, "tick": 1000, "loan": self.loan, "max_loan": self.most, "loan_interval": 10_000, "railtypes": 1,
                 "limits": {"train_length": 7, "trains": 500, "station_spread": 12, "breakdowns": 1, "slope": 3, "interest": 2}}
 
     def engines(self):
@@ -317,7 +317,7 @@ class FirstLine(unittest.TestCase):
     def test_a_full_destination_gets_a_second_one(self):
         g = self.two_mines(); state = strategy.load(); w_ = world.World(g); memory = {}
         for v in w_.trains: v.update(speed=0, tile=[70, 70], stopped=False)
-        self.assertFalse(strategy.spread_out(w_, state, memory)); w_.status = w_.status | {"month": 4}; self.assertTrue(strategy.spread_out(w_, state, memory))
+        self.assertFalse(strategy.spread_out(g, w_, state, memory)); w_.status = w_.status | {"month": 4}; self.assertTrue(strategy.spread_out(g, w_, state, memory))
         o = lambda net: type("O", (), {"net": net}); at = lambda i, n: {"id": i, "name": n}
         rows = [((0, 1, at(5, "Mine"), at(2, "Plant"), 9, o(100)), 0), ((0, 1, at(5, "Mine"), at(3, "Other"), 9, o(60)), 0)]
         self.assertEqual([r[0][3]["name"] for r in strategy.one_goal(None, rows, self.said.append)], ["Other"])

@@ -201,8 +201,8 @@ def survey(c, world, count, say):
 
 
 def reserved():
-    """Tiles kept free for the second lane of our single-track lines."""
-    out = set()
+    """Tiles kept free for the second lane of our single-track lines and for larger stations."""
+    out = set(map(tuple, options.ask('stations', 'kept_land', default=())))
     for q in load()['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] == 'given up' or not f.exists(): continue
@@ -484,7 +484,8 @@ def train_options(world, state, closed=()):
         both = isinstance(q['src'], str)
         waiting = min(next((g[1] for g in goods.get(s, []) if g[0] == q['cargo']), 0) for s in (q['stations'] if both else q['stations'][:1]))
         made = plan.get('supply') or next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
-        room = min(int(min(12, trip / 5, q.get('room', 12))) - len(mine), world.slots, 3)  # two platforms at each end
+        pairs = min(p.get('platforms', 2) for p in plan['stations'][:2]) / 2  # a larger station handles more trains
+        room = min(int(min(12 * pairs, trip / 5 * pairs, q.get('room', 99))) - len(mine), world.slots, 3)
         if waiting < 1.5 * cap or room < 1: continue
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
@@ -541,12 +542,13 @@ def rest_until(c, memory):
     world = World(c); memory.update(looked=day_of(world.status), money=(world.money - world.loan) + memory.pop('short', max(5_000, .15 * world.spendable))); return world
 
 
-def spread_out(world, state, memory):
+def spread_out(c, world, state, memory):
     """When trains keep queuing for a shared destination and it cannot be enlarged any more, the next sources go to a second one."""
     goals = {i for ids in state.get('goals', {}).values() for i in ids if str(i) not in state.get('full', {})}; now = day_of(world.status); seen = memory.setdefault('queues', {})
+    said = {r['station']: r['reason'] for r in options.ask('stations', 'status', c, state, 0, world, default=()) if r['advice'] == 'second destination'}
     for goal in goals:
         lines_ = [q for q in state['lines'] if q['state'] == 'running' and q['dst'] == goal]
-        why = next((x for q in lines_ if (x := stuck(world, q))), '')
+        why = next((said[q['stations'][-1]] for q in lines_ if q.get('stations') and q['stations'][-1] in said), '') or next((x for q in lines_ if (x := stuck(world, q))), '')
         if not why: seen.pop(goal, None); continue
         if now - seen.setdefault(goal, now) < 60: continue  # one bad moment is no reason
         state.setdefault('full', {})[str(goal)] = why; save(state)
@@ -563,6 +565,8 @@ def grow(c, state, memory):
     """Put spare cash to work: finish what is open, then extra trains where cargo waits, then the next line; repay only when nothing is worth building."""
     s = c.status()
     if s.get('paused'): return
+    options.ask('stations', 'look', c, state)
+    for sid in options.ask('stations', 'unfinished', default=()): options.ask('stations', 'finish', c, sid)
     for q in state['lines']:
         if q['state'] == 'building' and day_of(s) >= q.get('again', 0):
             try: finish(c, q, state); return
@@ -600,7 +604,8 @@ def grow(c, state, memory):
         world.ahead = 0; w.log(f'{pick.text}: about {pick.price:,.0f}, earns about {pick.gain:,.0f} a year and pays back in {pick.payback:.1f} years.')
         options.do(c, pick, state) if pick.maker else add_trains(c, pick, state)
         looked_after(memory); return
-    if spread_out(world, state, memory): return
+    options.ask('stations', 'reserve', c, state)
+    if spread_out(c, world, state, memory): return
     quiet = []
     if not later and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory): w.log(quiet[-1]); looked_after(memory); return
     world = rest_until(c, memory)

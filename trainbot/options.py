@@ -10,10 +10,12 @@ A module that is not there yet is skipped.
 import importlib
 import inspect
 import json
+import traceback
 from dataclasses import dataclass, field
 
 import config
 import lines_base as w
+from bridge_client import BridgeError
 from builder import Halt
 
 PROVIDERS = ['stations']  # not renewal.py: in a long run it left trains standing in depots
@@ -51,7 +53,11 @@ def ask(name, function, *args, default=None):
     except Halt as h:
         if h.status == 'stopped': raise
         if (name, h.reason) not in _told: _told.add((name, h.reason)); w.log(f'{name}: {h.status}, {h.reason}')
-        return default
+    except BridgeError: raise
+    except Exception as e:  # a mistake in one module must not stop the company
+        where = traceback.extract_tb(e.__traceback__)[-1]; text = f'{type(e).__name__}: {e} ({where.name}, line {where.lineno})'
+        if (name, text) not in _told: _told.add((name, text)); w.log(f'{name} does not work: {text}')
+    return default
 
 
 def hooks(c, world, state, memory):
