@@ -9,7 +9,7 @@ track around the station brings them back to the departing lane at u = 3. Arrivi
 """
 import json, math, time
 from collections import Counter
-import builder, config, planner
+import builder, config, economy, planner
 import lines, lines_base as w
 from builder import Halt
 
@@ -17,6 +17,8 @@ F, R, B, M = 0, 1, 2, 3            # added to the exit direction this gives the 
 MOST = 8                           # platforms of the largest stage
 FREE = (planner.CLEAR, planner.TREES)
 OLD_WAY = [((1, 0), F, R), ((2, 1), F, F), ((1, 1), R, F), ((3, 1), F, F)]  # what only a train that leaves backwards needs; the first two cut it
+
+THROAT = [((u, v), F, F, 0) for u in range(7) for v in (0, 1)] + [((1, 0), F, R, 0), ((1, 1), R, F, 0), ((2, 1), F, M, 0), ((2, 0), M, F, 0), ((4, 1), F, R, 0), ((4, 1), M, F, 0)]  # what every station starts with
 
 
 class NoRoom(planner.PlanError):
@@ -276,7 +278,7 @@ def close_old_way(b, place, steps, patience=240):
         if not leaving(b, place) and not any(b.reserved(s) for s in cut if not b.exists(s)):
             for s in cut: b._build_step(0, s)
             stuck = leaving(b, place); tick = b.c.status()['tick']
-            while stuck and b.c.status()['tick'] - tick < 74 * 6: b._sleep(.2); stuck &= leaving(b, place)
+            while stuck and b.c.status()['tick'] - tick < DAY * 6: b._sleep(.2); stuck &= leaving(b, place)
             if not stuck: break
             w.log('a train still faces the old way out: it is opened again for a while')
             for s in reversed(cut): b._build_step(0, {'name': 'track', 'args': s['args'] | {'railtype': b.railtype}, 'line': s['line']})
@@ -291,8 +293,8 @@ def close_old_way(b, place, steps, patience=240):
 def build_stage(b, plan, job):
     """Build or finish a stage with this Crew. Everything that is already there is left alone, so it may be called again after an interruption."""
     place = Place(job['after']); steps = [s for _, p in job['phases'] for s in p]; b.railtype = plan['railtype']
-    base = [s for s in plan['steps'] if s['line'] == f"station_{'ab'[job['which']]}" and s['name'] == 'track']
-    b.use({'steps': base + [s for s in steps if s['name'] == 'track']}); place_now = Place(job['before'])
+    place_now = Place(job['before'])
+    b.use({'steps': place_now.steps(THROAT, plan['railtype'], '') + [s for s in steps if s['name'] == 'track']})
     # Rows of earlier stages have track on the tiles where the next rows join.
     if job['before'].get('kind'):
         p = pieces_through(job['before']['length'], job['before']['rows'], job['before']['high']) if job['before']['kind'] == 'through' else pieces_ends(job['before']['rows'])
@@ -304,3 +306,199 @@ def build_stage(b, plan, job):
             r = b.build({'steps': part})
             if r['status'] != 'done': raise Halt(r['status'], f"{name}: {r.get('reason')}", tile=r.get('avoid'))
     return b.spent
+
+
+# -- how full is it? ----------------------------------------------------------
+# Trains a month one station handles, measured in a test world at 112 km/h: {(kind, platforms): (3-tile trains, 7-tile trains)}. See docs/stations.md.
+MEASURED = {("old", 2): (5.6, 4), ("ends", 4): (5.7, 4), ("through", 2): (5.6, 4), ("through", 4): (6.5, 5), ("through", 6): (7, 5)}
+DAY = 74                           # ticks
+PAYBACK = 4                        # years
+SHARED = 3                         # sources on one end station: time for a separate way in and out
+WARN = .8                          # from here on there is time to build before the station is really full
+PATIENT = 4                        # days of waiting before the entry that count as this full
+NOTES = config.DATA / 'stations.json'
+
+
+def capacity(kind, platforms, tiles, speed=112):
+    """Trains a month. Between the measured sizes it is interpolated; slower trains need longer in the same track."""
+    n = min(platforms, max(p for k, p in MEASURED if k == kind)); known = sorted(p for k, p in MEASURED if k == kind)
+    lo, hi = max((p for p in known if p <= n), default=known[0]), min((p for p in known if p >= n), default=known[-1])
+    part = 0 if hi == lo else (n - lo) / (hi - lo); size = min(1, max(0, (tiles - 3) / 4))
+    at = lambda p: MEASURED[kind, p][0] * (1 - size) + MEASURED[kind, p][1] * size
+    return (at(lo) * (1 - part) + at(hi) * part) * min(1.2, (speed / 112) ** .6)
+
+
+def notes(): return json.loads(NOTES.read_text(encoding='utf-8')) if NOTES.exists() else {}
+def keep(n):
+    tmp = NOTES.with_suffix('.tmp'); tmp.write_text(json.dumps(n, default=w.plain), encoding='utf-8'); tmp.replace(NOTES)
+
+
+def plan_file(line): return config.DATA / f"line_{line['id']}.json"
+
+
+def places(state):
+    """{station id: (line, 0 or 1, plan)} of all double lines that run. Lines that share a station count once, the oldest leads."""
+    out = {}
+    for q in state['lines']:
+        if q['state'] != 'running' or not q.get('double') or 'stations' not in q or not plan_file(q).exists(): continue
+        plan = json.loads(plan_file(q).read_text(encoding='utf-8'))
+        # A line that was hooked on knows only its own first station; the other end belongs to the main line.
+        for i in (0, 1) if 'mainline' in plan else (0,):
+            if q['stations'][i] not in out and 'exit' in plan['stations'][i]: out[q['stations'][i]] = q, i, plan
+    return out
+
+
+def approach(plan, which, tiles=45):
+    """The last tiles of the lane that leads to a station, where trains wait for the entry."""
+    p = Place(plan['stations'][which]); near = {p.at(5, 0), p.at(6, 0)}
+    if 'mainline' not in plan: return near | {p.at(u, v) for u in range(5, tiles) for v in (-2, -1, 0)}
+    lane = plan['mainline']['lanes']['back' if which == 0 else 'out'][-tiles:]
+    return near | {planner.step(q[:2], q[2], k) for q in lane for k in (range(q[4] + 2) if q[4] else (0,))}
+
+
+def queue(trains, sid, zone):
+    """Trains that stand still before the entry of a station."""
+    return [v for v in trains if sid in v['stops'] and v['last_station'] != sid and not v['speed'] and not v['stopped'] and tuple(v['tile']) in zone]
+
+
+def look(c, state, trains=None, tick=None):
+    """Count arrivals and waiting trains. Call it on every round of the watch loop: the more often, the better the numbers."""
+    n = notes(); tick = tick if tick is not None else c.status()['tick']; trains = trains if trains is not None else [v for v in c.vehicles() if v['primary']]
+    for sid, (_, which, plan) in places(state).items():
+        q = n.setdefault(str(sid), {}); m = q.get('meter')
+        if not m or not 0 <= tick - m['seen'] < DAY * 60: m = {'since': tick, 'seen': tick, 'arrived': 0, 'waited': 0, 'last': {}}  # first look, or away for too long
+        last = {}
+        for v in trains:
+            if sid not in v['stops']: continue
+            k = str(v['id']); last[k] = v['last_station']; m['arrived'] += v['last_station'] == sid and m['last'].get(k, sid) != sid
+        m['waited'] += (tick - m['seen']) * len(queue(trains, sid, approach(plan, which))); m['last'], m['seen'] = last, tick
+        if tick - m['since'] > DAY * 240: m['since'] += (tick - m['since']) // 2; m['arrived'] /= 2; m['waited'] /= 2  # old numbers count for less and less
+        q['meter'] = m
+    keep(n)
+
+
+def visitors(world, sid): return [v for v in world.trains if sid in v['stops'] and not v['stopped']]
+
+
+def fullness(world, sid, line, which, plan, meter):
+    """How busy a station is: trains a month, what it can handle, days of waiting before the entry, and the share in use (1 = full)."""
+    trains, info = visitors(world, sid), plan['stations'][which]; kinds = {e['id']: e for e in world.engines}
+    tiles = sum(v['length'] for v in trains) / 16 / len(trains) if trains else 3
+    speed = min((kinds[v['engine']]['speed'] for v in trains if v['engine'] in kinds), default=112)
+    can = capacity(info.get('kind') or 'old', info['platforms'], tiles, speed); trip = 2.4 * plan['stats']['distance'] / (economy.TILES_A_DAY * speed * .85) + 10
+    month = len(trains) * 30.4 / trip; waits = len(queue(trains, sid, approach(plan, which))) / max(month / 30.4, .01) if trains else 0  # one look: trains waiting / trains a day
+    if meter and meter['seen'] - meter['since'] >= DAY * 60 and meter['arrived'] >= 3:
+        days = (meter['seen'] - meter['since']) / DAY; month = meter['arrived'] / days * 30.4; waits = meter['waited'] / DAY / meter['arrived']; trip = max(10, len(trains) * 30.4 / month)
+        full = max(month / can, min(1, WARN * waits / PATIENT))
+    else: full = month / can  # one look at the queue proves nothing yet
+    return {'can': round(can, 1), 'trains': len(trains), 'tiles': tiles, 'speed': speed, 'trip': trip, 'month': round(month, 1), 'waits': round(waits, 1), 'full': round(full, 2)}
+
+
+def earns(world, line, trains):
+    """What one more train on these tracks brings in a year."""
+    old = [v['profit_last'] for v in trains if v['age'] > 500]
+    return max(0, sum(old) / len(old) if old else line.get('expected', 0) / max(1, line.get('trains', 1)))
+
+
+# -- what the growth loop calls -----------------------------------------------
+def status(c, state, more=0, world=None):
+    """How full every station of a double line is and what to do about it, the fullest first.
+
+    advice: 'fine'; 'enlarge' (then price, gain, trains and job are there too); or 'second destination' / 'second loading station' when another stage does not pay.
+    more: trains that are about to be added.
+    """
+    from world import World
+    world = world or World(c); n, out = notes(), []; shared = Counter(q['stations'][1] for q in state['lines'] if q['state'] == 'running' and 'stations' in q)
+    for sid, (line, which, plan) in places(state).items():
+        info, q = plan['stations'][which], n.get(str(sid), {}); use = fullness(world, sid, line, which, plan, q.get('meter')); trains, trip = use['trains'], use['trip']
+        soon = round(use['full'] + more * 30.4 / trip / use['can'], 2); third = which == 1 and shared[sid] >= SHARED and info.get('kind') != 'through'
+        row = {'station': sid, 'name': info['town'], 'line': line['id'], 'which': which, 'soon': soon, **use, 'advice': 'fine', 'reason': f"{info['town']} uses {soon:.0%} of what it can handle"}; out.append(row)
+        if soon < WARN and not third: continue
+        why = f"{info['town']} gets {use['month']} trains a month of at most {use['can']}, they wait {use['waits']} days before the entry" + (f'; {shared[sid]} sources share it' if third else '')
+        other = 'second destination' if which == 1 else 'second loading station'; need = (use['month'] + more * 30.4 / trip) / WARN
+        try:
+            shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
+            for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])):
+                can = capacity(shape['kind'], len(shape['stages'][i]), use['tiles'], use['speed'])
+                if can < use['can'] * 1.1: continue
+                job = plan_stage(c, plan, which, shape, i); room = max(0, int((can * WARN - use['month']) * trip / 30.4))
+                # Trains no longer wait, and there is room for the trains that growth will bring next: about a quarter more.
+                gain = each * (trains * wait + min(room, max(more, math.ceil(trains / 4)))) - job['price'] * world.limits['interest'] / 100
+                best = {'price': job['price'], 'trains': room, 'gain': round(gain), 'job': job, 'will': round(can, 1)}
+                if can >= need: break
+            if best is None: row.update(advice=other, reason=why + '. More platforms would not help, the track to the entry is the limit')
+            elif best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK: row.update(advice=other, reason=why + f". Enlarging for {best['price']:,} would take too long to pay back")
+            else:
+                a = best['job']['after']
+                row.update(best, advice='enlarge', reason=why + f". {a['platforms']} platforms of {a['length']} tiles" + (' with a separate way in and out' if a['kind'] == 'through' else '') + f" handle {best['will']}")
+        except NoRoom as e: row.update(advice=other, reason=why + f'. No room to enlarge: {e}')
+    return sorted(out, key=lambda r: -r['soon'])
+
+
+def options(c, state):
+    """For options.py: the stations worth enlarging now."""
+    from options import Option
+    return [Option('station', r['reason'], r['price'], r['gain'], 0, 'stations', {'job': r['job'], 'line': r['line']}) for r in status(c, state) if r['advice'] == 'enlarge']
+
+
+def room(plan, trip, tiles=3, speed=112):
+    """Trains that both stations of a line can handle together without becoming too full. trip: days for a round trip."""
+    return int(min(capacity(s.get('kind') or 'old', s['platforms'], tiles, speed) for s in plan['stations']) * WARN * trip / 30.4)
+
+
+def prices(c, plan, which):
+    """Every stage of a station with its price from today's situation and the trains a month it handles (3-tile, 7-tile)."""
+    shape = design(c, plan, which); info = plan['stations'][which]; out = []
+    for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])):
+        job = plan_stage(c, plan, which, shape, i); n = len(shape['stages'][i])
+        out.append({'stage': i, 'platforms': n, 'length': shape['full_length'], 'kind': shape['kind'], 'price': job['price'], 'month': [round(capacity(shape['kind'], n, t), 1) for t in (3, 7)]})
+    return out
+
+
+def do(c, option, state=None):
+    """Build an option. Returns what was spent. Nothing is touched when the whole price cannot be paid from what lies above the reserve."""
+    from world import World
+    world = World(c); job = option.data['job']; sid = str(job['station']); free = max(0, world.money - world.reserve)
+    if config.STOP.exists(): raise Halt('stopped', 'data/STOP exists')
+    if job['price'] > free: raise Halt('budget', f"enlarging costs {job['price']:,}, there is {free:,} above the reserve")
+    n = notes(); n.setdefault(sid, {})['job'] = job | {'line': option.data['line']}; keep(n)
+    return finish(c, sid, world)
+
+
+def unfinished(): return [sid for sid, q in notes().items() if 'job' in q]
+
+
+def finish(c, sid, world=None):
+    """Build a stage that was written down, from the start or after an interruption, then record the new station in the files of its lines."""
+    from world import World
+    world = world or World(c); job = notes()[str(sid)]['job']; f = config.DATA / f"line_{job['line']}.json"; plan = json.loads(f.read_text(encoding='utf-8'))
+    b = Crew(c, int(job['price'] * 1.25 + 2_000), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=int(world.reserve),
+             log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
+    spent = build_stage(b, plan, job); record(job); n = notes(); q = n[str(sid)]; q.pop('job'); q.pop('meter', None); q['spent'] = q.get('spent', 0) + spent; keep(n)
+    w.log(f"{job['after']['town']}: {job['after']['platforms']} platforms of {job['after']['length']} tiles, spent {spent:,}"); return spent
+
+
+def record(job):
+    """The new size in the plan and main line files of every line that ends here."""
+    old, new = job['before'], job['after']
+    for f in [*config.DATA.glob('line_*.json'), *config.DATA.glob('mainline_*.json')]:
+        d = json.loads(f.read_text(encoding='utf-8')); hit = False
+        for i, s in enumerate(d.get('stations', [])):
+            if s['tile'] == old['tile'] and s['exit'] == old['exit']: d['stations'][i] = s | new; hit = True
+        if hit: tmp = f.with_suffix('.tmp'); tmp.write_text(json.dumps(d), encoding='utf-8'); tmp.replace(f)
+
+
+def reserve(c, state):
+    """Work out once how large each station can become and write its land down, so that no line is built over it."""
+    n = notes()
+    for sid, (_, which, plan) in places(state).items():
+        q = n.setdefault(str(sid), {})
+        if 'land' in q: continue
+        try: q['shape'] = design(c, plan, which); q['land'] = sorted(reserved(plan['stations'][which] | q['shape']))
+        except NoRoom as e: q['land'] = []; q['no_room'] = str(e)
+    keep(n)
+
+
+def kept_land():
+    """Tiles to keep free for later stages of all stations."""
+    return {tuple(t) for q in notes().values() for t in q.get('land', [])}
