@@ -112,6 +112,23 @@ buttons. Without `OTTD_SERVER` in `.env` it is a plain map without buttons.
 
 The MCP server and live map read the memory of the official **16.0 win64** game. Any other build is refused.
 
+## Starting a new company
+
+```powershell
+python trainbot\bot.py play                  # where is the world at, and what would the bot do? Changes nothing
+python trainbot\bot.py play --build          # do it, then report every game month and repay the loan
+python trainbot\bot.py play --build --once   # stop as soon as the trains run
+```
+
+The bot reads year, engines, prices, money, loan, towns, industries, other companies and server limits from the game and picks the line that
+gives the best return for that money. It prefers coal; without a good coal line it takes the best other freight line and says why. A company
+without steady income first takes the maximum loan and builds the lines (up to three at once) that together earn most for that money. It keeps a
+reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line.
+`BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that it keeps going without a fixed number of lines: whenever there is spare cash it adds trains where cargo waits, or builds the next line.
+
+Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
+`tests/private_world.py` starts a private test world on your own PC.
+
 ## Tests
 
 `python tests\test_builder.py`, `python tests\test_watch.py` and `python tests\test_live_control.py` need no game. `tests\check_planner.py` checks planned routes against a running game.

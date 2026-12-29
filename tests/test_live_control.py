@@ -79,7 +79,7 @@ class Actions(unittest.TestCase):
         config.TOKEN_FILE.write_text("t" * 64)
         (config.DATA / "queue.json").write_text("[]")
         self.ran = []
-        for name, new in (("look", lambda: None), ("fleet", lambda plan, n: n * 100_000), ("bot_py", self.bot_py)):
+        for name, new in (("look", lambda: None), ("settings", lambda: None), ("fleet", lambda plan, n: n * 100_000), ("bot_py", self.bot_py)):
             p = mock.patch.object(self.c, name, new); p.start(); self.addCleanup(p.stop)
         self.end = "done"
 

@@ -1,0 +1,20 @@
+--- a/src/video/dedicated_v.cpp
++++ b/src/video/dedicated_v.cpp
+@@ -91,6 +91,7 @@
+ 
+ #endif
+ 
++#include "../core/string_consumer.hpp"
+ #include "../safeguards.h"
+ 
+ 
+@@ -219,6 +220,9 @@
+ 	while (!_exit_game) {
+ 		if (!_dedicated_forks) DedicatedHandleKeyInput();
+ 		this->DrainCommandQueue();
++		/* Private test worlds only. */
++		static const auto speed = ParseInteger<uint16_t>(std::getenv("OTTD_TEST_SPEED") == nullptr ? "" : std::getenv("OTTD_TEST_SPEED"));
++		if (speed.has_value() && *speed >= 100) _game_speed = *speed;
+ 
+ 		this->Tick();
+ 		this->SleepTillNextTick();

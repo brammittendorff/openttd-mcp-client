@@ -154,7 +154,7 @@ def spread(b, tile, w, h, *, keep_rating=250, max_new=5, max_demolish=2, min_gai
                 gain = pop(cover(x, y) - have) - price
                 if gain > min_gain and (best is None or gain > best[0]): best = (gain, x, y, bool(q), nb)
         if not best: break
-        _, x, y, house, nb = best; place = {'name': 'station', 'args': {'tile': [x, y], 'railtype': config.RAILTYPE, 'axis': 0, 'platforms': 1, 'length': 1, 'join': st['id']}}
+        _, x, y, house, nb = best; place = {'name': 'station', 'args': {'tile': [x, y], 'railtype': config.RAILTYPE or 0, 'axis': 0, 'platforms': 1, 'length': 1, 'join': st['id']}}
         if house:
             r = b._post({'name': 'clear', 'args': {'tile': [x, y]}})
             if not r.get('ok') or not b._wait(lambda: b._tile((x, y))[0] >> 4 == 0): bad.add((x, y)); continue

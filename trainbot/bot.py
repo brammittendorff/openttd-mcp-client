@@ -5,13 +5,15 @@
   bot.py add "Town A" "Town B" [n]    queue a line with n trains (default 6)
   bot.py run                          plan and price the queue, build nothing
   bot.py run --build                  build for real, spending company money
+  bot.py play                         look where the world is at and say what the bot would do; changes nothing
+  bot.py play --build [--once]        new company: take the maximum loan, build the best lines, then watch and repay (see strategy.py)
   bot.py upkeep                       report trains that stand still, are lost, crashed or earn very little
   bot.py upkeep --fix                 also start trains that were left standing
   bot.py watch                        keep the bot in the game: restart it when needed
   bot.py watch --again                the same, after it gave up (kicked, wrong password, ...)
 """
 import json, sys, time
-import config, link, lines, planner, upkeep, watch
+import config, link, lines, planner, strategy, upkeep, watch, world
 import lines_base as w
 from bridge_client import BridgeClient, BridgeError
 from builder import Halt
@@ -72,22 +74,23 @@ def main(a):
     if a[0] == 'status': print(json.dumps(s, indent=1))
     elif a[0] == 'towns':
         for t in sorted(c.call('towns')['towns'], key=lambda t: -t['population'])[:30]: print(f"{t['population']:>8}  {t['name']}  {t['tile']}")
-    elif a[0] == 'add': add(c, a[1], a[2], int(a[3]) if len(a) > 3 else 6)
+    elif a[0] == 'add': world.fill_settings(c); add(c, a[1], a[2], int(a[3]) if len(a) > 3 else 6)
     elif a[0] == 'upkeep':
         if '--fix' in a and config.STOP.exists(): sys.exit('data/STOP exists: nothing is changed.')
         upkeep.show(upkeep.run(c, '--fix' in a), c.vehicles())
-    else: run(c, '--build' in a)
+    else: world.fill_settings(c); run(c, '--build' in a)
 
 
 if __name__ == '__main__':
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8')
     a = sys.argv[1:]
-    if not a or a[0] not in ('status', 'towns', 'add', 'run', 'upkeep', 'watch') or (a[0] == 'add' and len(a) < 3): sys.exit(__doc__)
+    if not a or a[0] not in ('status', 'towns', 'add', 'run', 'upkeep', 'watch', 'play') or (a[0] == 'add' and len(a) < 3): sys.exit(__doc__)
     config.DATA.mkdir(exist_ok=True)
     if a[0] == 'watch': sys.exit(watch.main('--again' in a))
     if watch.STOPPED.exists(): print('The keeper gave up earlier:', watch.STOPPED.read_text(encoding='utf-8'), file=sys.stderr)
     if not (w.H / 'queue.json').exists(): (w.H / 'queue.json').write_text('[]')
     try:
+        if a[0] == 'play': strategy.play(connect, '--build' in a, '--once' in a); sys.exit()
         with link.Lock(config.DATA / 'link.lock', wait=30): main(a)
     except link.Busy: sys.exit('Another bot command is using the link. Try again when it is finished.')
     except Halt as h: sys.exit(f'Halted: {h.reason}')
