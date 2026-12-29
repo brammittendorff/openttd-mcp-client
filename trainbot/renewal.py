@@ -266,7 +266,7 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused):
                 real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, years, rebuild=t != ELECTRIC)
                 if not best and t != ELECTRIC: break  # this line would have to come along at a loss
                 if best: gain += best[0]; price += best[1]; todo[str(b.q['id'])] = {'engine': best[2]['id'], 'wagon': best[3]['id'], 'wagons': best[4]}; names.append(best[2]['name'])
-                if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * b.days / 365
+                if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * (3 * b.days + 30) / 365  # measured: until the last train is in
             else:
                 if gain > (price + idle) / years:
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
@@ -392,9 +392,9 @@ def _forgotten(c, memory):
         if not v: del memory['sent'][i]; continue
         if v['stopped'] and v['in_depot']:
             if tick - r.setdefault('arrived', tick) <= PATIENCE * DAY: continue
-            _crew(c, 0, 0)._start(v['id']); done = True; w.log('renewal WARNING: train', i, 'stood in a depot for more than', PATIENCE, 'days and is started again')
+            _go(_crew(c, 0, 0), v['id'], memory); done = True; w.log('renewal WARNING: train', i, 'stood in a depot for more than', PATIENCE, 'days and is started again')
         elif v['to_depot'] or tick - r['since'] <= PATIENCE * DAY: continue  # still on its way: it cannot be called back, only awaited
-        del memory['sent'][i]
+        memory['sent'].pop(i, None)
     save(memory); return done
 
 
@@ -448,7 +448,7 @@ def _passes_depot(v, plan):
     any other one would have to make a whole round."""
     for i, s in enumerate(plan['stations']):
         if not s.get('depot') or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
-        if v['loading']: return False  # its order is still this station: started again, it would have to wait for a free platform behind all others
+        if v['loading']: return i == 0 and v['load'] >= .5 * v['room'] > 0
         (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], s['depot']; ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
         if 1 <= ahead <= s['length'] + 5 and side <= 3: return True
     return False
@@ -461,7 +461,12 @@ def _send(b, v, line, memory, tick):
     del memory['sent'][str(v['id'])]; save(memory); return False
 
 
-def _go(b, vid, memory): b._start(vid); memory['sent'].pop(str(vid), None); save(memory)
+def _go(b, vid, memory):
+    """Start a train that we stopped. One that was called in while loading still has that station as its order: it would wait beside the station for
+    a free platform behind all other trains, for years on a busy line. So it goes on to the other end with what it has."""
+    v = b._vehicle(vid)
+    if v and v['order'] == 0 and v['load'] > 0: b._post({'name': 'skip_order', 'args': {'vehicle': vid, 'position': DEPOT_ORDER + 1}})
+    b._start(vid); memory['sent'].pop(str(vid), None); save(memory)
 
 
 def _post(b, name, **args):

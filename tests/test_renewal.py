@@ -59,7 +59,7 @@ class Yard(Island):
             if a["railtype"] != 1 and any(u["tile"] == list(t) for t in hit for u in self.veh.values()): return no("train in the way")
             if not hit: return no("no rails")
             self.prices["convert"] = 500 * sum(max(1, bin(self.row(*t)[6] & 63).count("1")) if self.row(*t)[0] == 16 and self.row(*t)[6] < 128 else 1 for t in hit)
-        self.prices |= {"group": 0, "order_depot": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0}
+        self.prices |= {"group": 0, "order_depot": 0, "skip_order": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0}
         costs = {e["id"]: e["cost"] for e in self.catalogue()}
         if name == "buy": self.prices["buy"] = costs[a["engine"]]
         if name == "clone": self.prices["clone"] = sum(costs[u[0]] for u in v["units"])
@@ -106,6 +106,7 @@ class Yard(Island):
         elif name == "group": self.groups.add(a.get("group", 501)); v["group"] = a.get("group", 501)
         elif name == "replace_engine": self.rules.pop((a["group"], a["old"]), None); self.rules |= {(a["group"], a["old"]): (a["new"], a.get("when_old", False))} if "new" in a else {}
         elif name == "renew": setattr(self, {"engine_renew": "auto", "engine_renew_months": "months", "engine_renew_money": "limit"}[a["what"]], a["value"])
+        elif name == "skip_order": v["order"] = a["position"]
         elif name == "order_depot": self.halt = a["stop"]
         elif name == "sell": self.sold.append(v); del self.veh[v["id"]]
         elif name == "share_orders": v["stops"], v["orders"] = list(self.veh[a["from"]]["stops"]), self.veh[a["from"]]["orders"]
