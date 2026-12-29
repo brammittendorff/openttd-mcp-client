@@ -431,7 +431,9 @@ class Purse(builder.Builder):
 
 def _work(c, job, memory, state, reserve):
     """As much of a job as can be done now. A job never leaves a train waiting for money in a depot."""
-    b = _crew(c, job['price'] * 1.25 + 5_000 - job['spent'], reserve); b.job, b.memory = job, memory
+    left = job['price'] * 1.25 + 5_000 - job['spent']
+    if left < 0 and job['kind'] == 'trains': job['from'] = -10 ** 9; left = 0  # it became dearer than planned: what is replaced stays, and the rules for the game are taken back
+    b = _crew(c, left, reserve); b.job, b.memory = job, memory
     try: status = {'trains': _trains, 'rail': _rail}[job['kind']](c, b, job, memory, state)
     except Halt as h:
         status = h.status

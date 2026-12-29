@@ -207,6 +207,7 @@ class Later(Exception):
 
 
 AHEAD = {}          # (rail type, cargo, source, destination, length, attempt) -> the future of its plan, until the route has its price
+PLACES = 3          # destinations of one source that a rich company really plans
 THREADS = 2         # so the computer stays usable
 POOL = concurrent.futures.ThreadPoolExecutor(THREADS)
 background = False  # True while a survey may leave the planning to the threads
@@ -236,9 +237,10 @@ def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=(), att
     sites = [planner.find_sites(grid, free, kind, a, n, b, 15) for a, b in ((mid(i), mid(j)), (mid(j), mid(i)))] if both else [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True, far=True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False, far=True)]
     for q, found in zip((i, j), sites):
         if not found: return f"no flat free station site within 15 tiles of {q['name']}" if both else f"no flat free land for a {n}-tile station at {q['name']}"
+    tries = 3 if background else 6  # a search that finds nothing is by far the longest
     grid['max_span'] = min(20, max((b[3] for b in world.bridges), default=1))
     try: plan = planned((railtype, cargo, i['id'], j['id'], n, attempt), lambda: planner.plan_route(
-        grid, mid(i), mid(j), railtype, n, blocked, (i['name'], j['name']), sites=sites, bridges=world.bridges, speed=guess.engine['speed']))
+        grid, mid(i), mid(j), railtype, n, blocked, (i['name'], j['name']), sites=sites, bridges=world.bridges, speed=guess.engine['speed'], tries=tries))
     except planner.PlanError as e: return str(e)
     plan = json.loads(json.dumps(plan, default=w.plain))
     if not both and (why := put_feet(c, plan, kind, free, cargo, i, j)): return why
@@ -334,8 +336,7 @@ def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
             if today - day < (720 if flush(world) else 180): return row  # land seldom becomes free again
         elif today - day < 400 and not footprint(row[0]) & set(map(tuple, closed)): d = value(world, cargo, i, j, amount, guess, row); return d.needs or d
     if later(key): raise Later()
-    for n in (full_length(world), 5, 4, 3):
-        if n > full_length(world): continue
+    for n in dict.fromkeys(n for n in (full_length(world), *((4,) if background else (5, 4, 3))) if n <= full_length(world)):
         blocked = list(closed)
         for attempt in range(5):
             d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked, attempt)
@@ -406,6 +407,8 @@ def _survey(c, world, count, say):
     rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
+    if background:  # the best few destinations of every source: planning them all would take hours
+        many = collections.Counter(); rows = [q for q in rows if many.update([(q[0][2]['id'], q[0][1])]) or many[(q[0][2]['id'], q[0][1])] <= PLACES]
     for n, (r, t) in enumerate(rows):
         if time.time() - asked > 2: MEANWHILE(); asked = time.time()  # not once a line is chosen: then the money is meant for that
         took = time.time() - began
