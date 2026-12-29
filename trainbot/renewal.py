@@ -430,7 +430,7 @@ def _work(c, job, memory, state, reserve):
         if job.get('last') != h.reason: job['last'] = h.reason; w.log('renewal halted:', status, h.reason)
         if status == 'failed' and job['kind'] == 'trains': job['tries'] = job.get('tries', 0) + 1
     if status in ('done', 'given up'):
-        memory['jobs'].remove(job); w.log('renewal', status + ':', job['text'], '- spent', f"{job['spent']:,}")
+        memory['jobs'].remove(job); w.log('renewal', status + ':', job['text'], '- spent', f"{job['spent']:,}, old engines brought in about {job.get('sold', 0):,}")
     save(memory)
 
 
@@ -492,8 +492,8 @@ def _trains(c, b, job, memory, state):
         if i not in job['todo']: continue
         wish = _wish(job['todo'][i]); mine = _fleet(c, q); job['count'].setdefault(i, len(mine)); wrong = [v for v in mine if not _right(v, wish, kinds)]
         price = lambda v: (v['engine'] != wish[0]) * kinds[wish[0]]['cost'] + sum(u != wish[1] for u in _cars(v, kinds)) * kinds[wish[1]]['cost']
-        was = job.setdefault('old', {}).get(i, {}); now = {str(v['id']): price(v) for v in wrong}
-        for k in was.keys() - now.keys(): job['spent'] += was[k]; w.log(f"renewal: {q['a']} - {q['b']}: train {k} is replaced, {len(wrong)} to go")
+        was = job.setdefault('old', {}).get(i, {}); now = {str(v['id']): [price(v), v['value'] if v['engine'] != wish[0] else 0] for v in wrong}
+        for k in was.keys() - now.keys(): job['spent'] += was[k][0]; job['sold'] = job.get('sold', 0) + was[k][1]; w.log(f"renewal: {q['a']} - {q['b']}: train {k} is replaced, {len(wrong)} to go")
         job['old'][i] = now; save(memory)
         if over: _rules(c, b, q, {}, memory); continue
         if wrong:
@@ -642,7 +642,7 @@ def _successors(c, b, q, m, park, depot, job, memory):
         old = [v for v in fleet() if v['tile'] == park and v['stopped'] and not _is(v, _wish(m), kinds)]; done = new()
         for v in done: b._start(v['id'])
         for v in old[:max(0, len(old) + len(done) - goal)]:
-            _post(b, 'sell', vehicle=v['id']); memory['sent'].pop(str(v['id']), None)
+            _post(b, 'sell', vehicle=v['id']); memory['sent'].pop(str(v['id']), None); job['sold'] = job.get('sold', 0) + v['value']
             if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'an old train was sold but is still there')
         if len(done) >= goal: return
         before = {v['id'] for v in c.vehicles()}
