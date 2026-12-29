@@ -247,6 +247,10 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 		o.MakeGoToDepot(GetDepotIndex(t), OrderDepotTypeFlags{OrderDepotTypeFlag::PartOfOrders, OrderDepotTypeFlag::Service}, OrderNonStopFlag::NonStop);
 		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
 	}
+	/* The depot visit in the orders: stop there every time, or only pass by for service. Counts for all trains that share the orders. */
+	if (name == "order_depot") {
+		return Run<Commands::ModifyOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), MOF_DEPOT_ACTION, static_cast<uint16_t>(a.at("stop").get<bool>() ? OrderDepotAction::Stop : OrderDepotAction::Service));
+	}
 	if (name == "order_unbunch") {
 		TileIndex t = ArgTile(a);
 		if (!IsRailDepotTile(t) || !IsTileOwner(t, _local_company)) throw std::runtime_error("no depot of ours there");
