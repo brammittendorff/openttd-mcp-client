@@ -83,6 +83,7 @@ class Island(FakeGame):
         if op == "companies": return {"companies": [{"id": 2, "ours": True, "vehicles": 0, "value": 1}], "years": self.years}
         if op == "post_many": return {"results": [self.cmd(q["name"], q["args"], False) for q in a["cmds"]]}
         if op == "catchment":
+            assert len(a["list"]) <= 256, "too many areas"
             def area(x, y, w, h):
                 near = [q for q in self.works if q["tile"][0] - w - 4 < x < q["tile"][0] + 8 and q["tile"][1] - h - 4 < y < q["tile"][1] + 8]
                 homes = any(t["tile"][0] - w - 6 < x < t["tile"][0] + 6 and t["tile"][1] - h - 6 < y < t["tile"][1] + 6 for t in self.places)
@@ -332,6 +333,10 @@ class FirstLine(unittest.TestCase):
             real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; had, built = len(g.veh), sum(n == "station" for n, _ in g.posts)
             strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
             self.assertGreater(len(g.veh), had); self.assertEqual((q["state"], q["double"], sum(n == "station" for n, _ in g.posts)), ("running", True, built))
+
+    def test_a_map_with_many_towns(self):
+        g = Island(); g.wants = [5]; g.places = [{"id": n, "name": f"Town {n}", "population": 500, "tile": [5 + n % 30 * 5, 5 + n // 30 * 5], "supply": []} for n in range(600)]
+        w_ = world.World(g); self.assertEqual((len(w_.town_takes), w_.town_takes[599]), (600, {5}))
 
     def test_no_station_right_next_to_another_one(self):
         kind = np.zeros((9, 9), np.int64); kind[4, 4:6] = 5

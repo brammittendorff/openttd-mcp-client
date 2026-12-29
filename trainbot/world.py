@@ -32,7 +32,7 @@ class World:
         self.limits, self.money, self.loan = s['limits'], s['money'], s['loan']
         # What the houses in the middle of each town take: enough of them must stand together before a station there accepts a cargo.
         middle = [[max(1, x - 1), max(1, y - 1), 3, 3] for x, y in (t['tile'] for t in self.towns)]
-        areas = c.call('catchment', list=middle)['areas'] if middle else []
+        areas = [a for k in range(0, len(middle), 256) for a in c.call('catchment', list=middle[k:k + 256])['areas']]  # the bridge takes 256 at a time
         self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 
