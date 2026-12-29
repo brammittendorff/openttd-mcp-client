@@ -175,7 +175,7 @@ def undo(c, state, m, q, why=None):
     import strategy
     old, new = line(state, q['old']), line(state, q['new'])
     if why: q['why'] = why; w.log(f"{old['a']}: back to the old line, because {why}")
-    q['phase'] = 'undoing'; save(m); b = strategy.crew(c, 0, 0); H = hook.Hook(c, merge.State.load(new['hook']), True, budget=5_000, reserve=0)
+    today = strategy.day_of(c.status()); q['phase'] = 'undoing'; q.setdefault('undone', today); save(m); b = strategy.crew(c, 0, 0); H = hook.Hook(c, merge.State.load(new['hook']), True, budget=5_000, reserve=0)
     def close():
         if H.S['state'] in ('switching', 'on_trunk', 'returning'): H.back()
     def restart():
@@ -183,10 +183,19 @@ def undo(c, state, m, q, why=None):
             if v['stopped'] and v['in_depot']: b._start(v['id'])
             elif v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})  # the same command again takes it back
         old['state'] = 'running'; new['state'] = 'parked'; strategy.save(state)
+    def called():
+        """Call the new trains in. True when all are there; until then the bot does other things, for a round takes months."""
+        if H.S['state'] not in ('switching', 'on_trunk', 'returning') or today - q['undone'] > PATIENCE: return True
+        out = [v for v in trains(World(c), new) if not (v['stopped'] and v['in_depot'])]
+        for v in out:
+            if not v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+        return not out
+    if not H.S.get('own') and not q.get('restarted'): restart(); q['restarted'] = True; save(m)
+    if not called(): return
     if H.S.get('own'):  # both use one station: the new trains leave it first. When one of them gets stuck the old ones must earn again all the same
         try: close()
         finally: restart()
-    else: restart(); close()
+    else: close()
     q['phase'] = 'undone'; _watch.pop(q['new'], None); save(m); w.log(f"{old['a']}: the old line runs again; {len(trains(World(c), new))} trains wait in a depot")
 
 
