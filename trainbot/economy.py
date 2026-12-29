@@ -30,7 +30,7 @@ class Offer:
     """One way to run a line, with what it costs and earns in a year."""
     engine: dict; wagon: dict; wagons: int; trains: int; double: bool; length: int
     capital: float = 0; net: float = 0; carried: float = 0; days: float = 0; train_cost: float = 0; first: float = 0
-    score: float = field(default=-math.inf)
+    score: float = field(default=-math.inf); bonus: float = 0
 
     @property
     def need(self):
@@ -38,18 +38,25 @@ class Offer:
         return self.capital + .75 * self.trains * self.engine['running']
 
     @property
+    def payback(self):
+        """Years until the price has come back."""
+        return self.capital / self.net + self.first / 365 if self.net > 0 else math.inf
+
+    @property
     def worth(self):
         """Profit a year, less for a late start and for the money it keeps from other uses."""
-        return self.net * max(.1, 1 - self.first / HORIZON) - .2 * self.capital
+        return self.net * max(.1, 1 - self.first / HORIZON) - .2 * self.capital + self.bonus
 
     def words(self):
         return (f"{self.trains} x {self.engine['name']} with {self.wagons} {self.wagon['name']}, {'double' if self.double else 'single'} track, "
                 f"round trip {self.days:.0f} days, {self.carried:,.0f} a year, first income after about {self.first:.0f} days")
 
 
-def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platform, max_trains=12):
-    """All sensible trains for a line. supply: amount a month. line_cost(double): price of track and stations.
+def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platform, max_trains=12, both=False, bonus=0):
+    """All sensible trains for a line. supply: amount a month (at each end when both). line_cost(double): price of track and stations.
 
+    both: between towns, loaded in both directions, without waiting for a full load.
+    bonus: extra profit a year that the whole supply makes possible elsewhere, such as the goods a factory makes of it.
     The score weighs profit against the money it ties up: a poor company gets the best return, a rich one the largest profit.
     """
     cargo, wagon = world.cargos[cargo_id], world.wagon(railtype, cargo_id)
@@ -57,7 +64,7 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
     room, slope, load = platform * 16, world.limits['slope'], wagon['capacity']
     max_trains = min(max_trains, world.slots)
     full = wagon['weight'] + load * cargo['weight'] / 16
-    money = max(world.spendable, 1)
+    money = max(world.spendable + world.ahead, 1)
     for e in world.locomotives(railtype):
         own = e['length'] * (2 if e['dual'] else 1)
         for n in range(1, int((room - own) // wagon['length']) + 1):
@@ -67,6 +74,7 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
             if up < min(20, e['speed'] / 3): break
             there = tiles / (TILES_A_DAY * (.85 * flat + .15 * up) * .9); back = tiles / (TILES_A_DAY * e['speed'] * .9)
             if world.limits['breakdowns']: slow = 1 + (100 - e['reliability']) / 400; there *= slow; back *= slow
+            if both: back = there
             cap = n * load; stop = 4  # days to load or unload once the cargo is there
             for double in (False, True):
                 for k in range(1, (max_trains if double else 1) + 1):
@@ -74,11 +82,14 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
                     # The station rating falls while no train stands there (measured: about 35% with one train that is away for 90 days).
                     rating = max(.25, .75 - .0045 * away); fill = cap / max(supply / 30.4 * rating, .01)
                     possible = k * cap * 365 / trip; carried = min(possible, supply * 12 * rating)
-                    o = Offer(e, wagon, n, k, double, platform, days=trip, carried=carried, first=fill + there + stop)
+                    o = Offer(e, wagon, n, k, double, platform, days=trip, carried=carried, first=(stop if both else fill) + there + stop)
+                    if both: carried *= 2; o.carried = carried
                     o.train_cost = e['cost'] + n * wagon['cost']; o.capital = line_cost(double) + k * o.train_cost
                     life = max(5, e['life'] / 365)
                     o.net = income(cargo, carried, distance, there + stop) - k * (e['running'] + n * wagon['running'] + o.train_cost / life) \
                         - o.capital * world.limits['interest'] / 100 - line_cost(double) * .01
+                    # What comes after it never counts for more than half of what the line earns itself.
+                    o.bonus = min(bonus * min(1, carried / max(supply * 12 * .7, 1)), .5 * max(0, o.net))
                     o.score = o.net * max(.1, 1 - o.first / HORIZON) / (o.capital + money / 4) if o.capital <= money else -math.inf
                     yield o
                     if possible > supply * 12 * .7 * 1.3: break

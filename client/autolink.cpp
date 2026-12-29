@@ -378,11 +378,20 @@ static json BridgeIndustries()
 		for (const auto &a : i->accepted) {
 			if (IsValidCargoType(a.cargo)) takes.push_back(a.cargo);
 		}
+		/* What it makes from what it gets: 256 = as much as was delivered. */
+		const IndustrySpec *spec = GetIndustrySpec(i->type);
+		json turns = json::array();
+		for (size_t in = 0; in < i->accepted.size(); in++) {
+			for (size_t out = 0; out < i->produced.size(); out++) {
+				if (!IsValidCargoType(i->accepted[in].cargo) || !IsValidCargoType(i->produced[out].cargo) || spec->input_cargo_multiplier[in][out] == 0) continue;
+				turns.push_back({i->accepted[in].cargo, i->produced[out].cargo, spec->input_cargo_multiplier[in][out]});
+			}
+		}
 		uint ours = 0, others = 0;
 		for (const Station *st : i->stations_near) (st->owner == _local_company ? ours : others)++;
 		rows.push_back({{"id", i->index.base()}, {"name", GetString(STR_INDUSTRY_NAME, i->index)}, {"type", i->type},
 				{"tile", {TileX(i->location.tile), TileY(i->location.tile)}}, {"w", i->location.w}, {"h", i->location.h},
-				{"produces", std::move(made)}, {"accepts", std::move(takes)}, {"own_stations", ours}, {"other_stations", others},
+				{"produces", std::move(made)}, {"turns", std::move(turns)}, {"accepts", std::move(takes)}, {"own_stations", ours}, {"other_stations", others},
 				{"processing", GetIndustrySpec(i->type)->life_type.Test(IndustryLifeType::Processing)}, {"platform", i->neutral_station != nullptr}});
 	}
 	return {{"ok", true}, {"industries", std::move(rows)}};

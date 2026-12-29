@@ -16,6 +16,9 @@ def reserve_for(status, engines, running, own_trains):
     return int(max(price, (running + interest) / 2, status['money'] * .03))
 
 
+def is_town(place): return isinstance(place['id'], str)
+
+
 class World:
     """One look at the game. Take a new one before every decision."""
 
@@ -27,6 +30,10 @@ class World:
         self.bridges = c.call('bridges')['bridges']
         r = c.call('companies'); self.companies, self.years = r['companies'], r['years']
         self.limits, self.money, self.loan = s['limits'], s['money'], s['loan']
+        # What the houses in the middle of each town take: enough of them must stand together before a station there accepts a cargo.
+        middle = [[max(1, x - 1), max(1, y - 1), 3, 3] for x, y in (t['tile'] for t in self.towns)]
+        areas = [a for k in range(0, len(middle), 256) for a in c.call('catchment', list=middle[k:k + 256])['areas']]  # the bridge takes 256 at a time
+        self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 
     @property
@@ -41,6 +48,8 @@ class World:
 
     @property
     def borrowable(self): return 0 if self.steady else max(0, self.most_loan - self.loan)
+
+    ahead = 0  # money that will be there soon and may be planned with, but not spent yet
 
     @property
     def spendable(self):
@@ -61,14 +70,35 @@ class World:
         w = [e for e in self.engines if e['wagon'] and e['capacity'] and e['railtypes'] >> railtype & 1 and (e['cargo'] == cargo or e['refit'] >> cargo & 1)]
         return max(w, key=lambda e: (e['cargo'] == cargo, e['capacity'] / e['length'], -e['weight']), default=None)
 
+    def places(self):
+        """Every industry and town a line can serve, by the id used in play.json (a town's has a t in front)."""
+        towns = {f"t{t['id']}": {'id': f"t{t['id']}", 'name': t['name'], 'tile': t['tile'], 'w': 1, 'h': 1, 'population': t['population'], 'other_stations': 0, 'own_stations': 0,
+                                 'produces': t.get('supply', []), 'accepts': sorted(self.town_takes.get(t['id'], ()))} for t in self.towns if 'id' in t}
+        return {i['id']: i for i in self.industries} | towns
+
+    def town_routes(self, served, most=12):
+        """(cargo, town, town, amount a month at each end that nobody carries yet), between the largest towns with room for one more line.
+
+        served: (place, cargo) of every line we have. Half a town is a first guess of what a station reaches.
+        """
+        towns = [p for p in self.places().values() if is_town(p)]
+        for cargo in sorted({q[0] for t in towns for q in t['produces']}):
+            left = {t['id']: sum(max(0, made - carried) for g, made, carried in t['produces'] if g == cargo) for t in towns}
+            big = sorted((t for t in towns if left[t['id']] and t['population'] > 2500 * served.count((t['id'], cargo))), key=lambda t: -left[t['id']])[:most]
+            for n, a in enumerate(big):
+                for b in big[n + 1:]: yield cargo, a, b, min(left[a['id']], left[b['id']]) * .5
+
     def routes(self):
-        """(cargo, producing industry, accepting industry, amount a month that nobody carries yet)."""
+        """(cargo, producing industry, accepting industry or town, amount a month that nobody carries yet)."""
+        towns = [p for p in self.places().values() if is_town(p)]
         for i in self.industries:
             if i['platform']: continue
             for cargo, made, carried in i['produces']:
                 if made <= carried or self.cargos[cargo]['town']: continue
                 for j in self.industries:
                     if j is not i and cargo in j['accepts'] and not j['platform']: yield cargo, i, j, made - carried
+                for t in towns:
+                    if cargo in t['accepts']: yield cargo, i, t, made - carried
 
     @property
     def slots(self):
