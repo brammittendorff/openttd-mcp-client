@@ -1,9 +1,12 @@
 """Keeps the trains of our lines modern: new for old before they wear out, better engines and wagons, better rails.
 
-  step(c, state)                        for the growth loop, every round: goes on with open work; once a game month it looks for new work
-  options(c, world, money, other=0)     what could be done: [Action], best first. other: yearly return of the next best use of the money
-  do(c, action)                         start one; step() finishes it
-  committed()                           money that open work still needs: do not spend it on something else
+A plug-in of the growth loop, see options.py:
+
+  options(c, state)        better trains and better rails: [Option] with price, extra profit a year and what it is
+  do(c, option, state)     start one. Raises Halt when nothing was started; from then on step() goes on with it
+  step(c, state)           call it every round: goes on with open work, and once a game month looks for trains near their maximum age and
+                           replaces them. True when something changed
+  committed()              money that open work still needs: do not spend it on something else
 
 Only trains of the lines in data/play.json are touched. A train is replaced inside a depot by one game command that swaps old for new with its
 orders and cargo, so no train is ever sold without its replacement. The bot sends one train at a time (at most a third of a line), at the moment
@@ -17,13 +20,12 @@ drive on. data/renewal.json remembers the work; what is still to do is read from
 The caller holds data/link.lock, like for every use of the link.
 """
 import json, math, time
-from dataclasses import asdict, dataclass, field
-
-import numpy as np
+from dataclasses import dataclass
 
 import builder, config, economy, planner
 import lines_base as w
 from builder import DIRS, Halt
+from options import Option
 from world import World
 
 STATE = config.DATA / 'renewal.json'
@@ -35,21 +37,11 @@ RAIL, ELECTRIC = 0, 1
 EDGES = {0: (0, 2), 1: (1, 3), 2: (0, 3), 3: (1, 2), 4: (2, 3), 5: (0, 1)}
 
 
-@dataclass
-class Action:
-    """price: money it takes now. gain: extra profit a year. must: worn out, so do it whatever it earns."""
-    kind: str; line: int; price: float; gain: float; reason: str; must: bool = False; todo: dict = field(default_factory=dict)
-    @property
-    def rate(self): return self.gain / max(self.price, 1)
-
-
 # -- memory -----------------------------------------------------------------
 def load(): return {'jobs': [], 'group': None, 'looked': None, 'real': {}} | (json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {})
 def save(memory):
     tmp = STATE.with_suffix('.tmp'); tmp.write_text(json.dumps(memory, indent=1, default=w.plain), encoding='utf-8'); tmp.replace(STATE)
 def committed(memory=None): return sum(max(0, j['price'] - j['spent']) for j in (memory or load())['jobs'])
-def _play():
-    f = config.DATA / 'play.json'; return json.loads(f.read_text(encoding='utf-8')) if f.exists() else {'lines': []}
 def _save_play(state):
     f = config.DATA / 'play.json'; tmp = f.with_suffix('.tmp'); tmp.write_text(json.dumps(state, indent=1, default=w.plain), encoding='utf-8'); tmp.replace(f)
 def _plan(line): return json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8'))
@@ -111,7 +103,10 @@ class Line:
         c = self.q['cargo']; rows = [e for e in self.world.engines if e['wagon'] and e['capacity'] and usable(e, railtype) and (e['cargo'] == c or e['refit'] >> c & 1)]
         return max(rows, key=lambda e: (e['cargo'] == c, e['capacity'] / e['length'], -e['weight']), default=None)
 
-    def fresh(self, railtype, real, other, rebuild=False):
+    @property
+    def days(self): return self.distance * 2 / (economy.TILES_A_DAY * self.usual[0]['speed'])  # a round trip: until every train had its turn
+
+    def fresh(self, railtype, real, rebuild=False):
         """The best other train for this line: (extra profit, price, engine, wagon, wagons), or None. rebuild: nothing of the old train can stay."""
         e0, g0, n0 = self.usual
         if g0 is None or not self.trains: return None
@@ -120,48 +115,55 @@ class Line:
         for g in keep + ([new] if new and new is not g0 else []):
             for e in self.world.engines:
                 if e['wagon'] or not e['power'] or not e['speed'] or not usable(e, railtype): continue
+                if railtype != self.railtype and usable(e, self.railtype): continue  # that one does not need other rails
                 own = e['length'] * (2 if e['dual'] else 1)
                 for n in range(n0, int((self.room - own) // g['length']) + 1):
                     if e['id'] == e0['id'] and g is g0 and n == n0: continue
                     same = [e['id'] == e0['id'] and not rebuild, g is g0 and not rebuild]
                     price = k * ((0 if same[0] else e['cost']) + (n - n0 if same[1] else n) * g['cost'])
-                    gain = self.net(e, g, n, real) - now; value = gain - price * max(other, 1 / PAYBACK)
+                    gain = self.net(e, g, n, real) - now - price / max(5, e['life'] / 365); value = gain - price / PAYBACK
                     if value > 0 and (best is None or value > best[0]): best = value, gain, price, e, g, n
         return best and best[1:]
 
 
-def look(c, world, state=None):
+def look(c, world, state):
     """All running lines with trains that can be judged."""
-    qs = [q for q in (state or _play())['lines'] if q['state'] == 'running' and q.get('stations') and (config.DATA / f"line_{q['id']}.json").exists()]
+    qs = [q for q in state['lines'] if q['state'] == 'running' and q.get('stations') and (config.DATA / f"line_{q['id']}.json").exists()]
     if not qs: return []
     if any('units' not in v for v in world.trains): raise Halt('refused', 'the bot client is too old to see what a train is made of: build it again')
     specs = {e['id']: e for e in c.call('engines', all=True)['engines']}
     types = c.call('railtypes', list=[q_plan['stations'][0]['tile'] for q_plan in map(_plan, qs)])['types']
-    found = [Line(world, q, specs, t[1]) for q, t in zip(qs, types) if t and t[0]]
+    found = [Line(world, q, specs, t[1]) for q, t in zip(qs, types) if t and t[0] and q['cargo'] in world.cargos]
     return [a for a in found if a.trains and a.usual[1]]
 
 
 # -- choosing -----------------------------------------------------------------
-def options(c, world, money, other=0., state=None, memory=None):
-    """Everything that is worth doing for this money, worn-out trains first, then by what it adds. other: return a year of the next best investment."""
-    memory = memory or load(); busy = {i for j in memory['jobs'] for i in j['lines']}; out, nets = [], []
+def options(c, state):
+    """Better trains and other rails that pay back in time. Also what is too expensive now, so that the caller can save for it."""
+    world, memory = World(c), load(); busy = {i for j in memory['jobs'] for i in j['lines']}; out, wanted = [], []
     lines = look(c, world, state); types = [t for t in range(64) if world.status['railtypes'] >> t & 1]
     for a in lines:
+        i = str(a.q['id']); real = memory['real'][i] = a.real(memory['real'].get(i))
         if a.q['id'] in busy or a.q.get('trouble'): continue
-        real = memory['real'][str(a.q['id'])] = a.real(memory['real'].get(str(a.q['id']))); name = f"{a.q['a']} - {a.q['b']}"; e0, g0, n0 = a.usual; best = a.fresh(a.railtype, real, other)
-        if best and best[1] <= money:
-            gain, price, e, g, n = best
-            out.append(Action('trains', a.q['id'], price, gain, f"{name}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {e0['name']} with {n0}",
-                              todo={'engine': e['id'], 'wagon': g['id'], 'wagons': n, 'all': True}))
-        if due := a.due():
-            e = e0 if e0['for_sale'] else heir(a, real); worn = {0: 0, 1: .05}.get(world.limits['breakdowns'], .15)
-            if e and (n := min(len(due), int(money // e['cost']))):
-                gain = max(0, a.net(e0, g0, n0, real)) / len(a.trains) * worn * n
-                out.append(Action('trains', a.q['id'], n * e['cost'], gain, f"{name}: {n} x {e['name']} new, the old ones reach their maximum age", True,
-                                  {'engine': e['id'], 'wagon': g0['id'], 'wagons': n0, 'all': False, 'number': n}))
-        nets += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL)]
-    out += rails(c, world, lines, nets, money, other, busy, memory['real'])
-    return sorted(out, key=lambda o: (not o.must, -(o.gain - o.price * max(other, 1 / PAYBACK))))
+        if best := a.fresh(a.railtype, real):
+            (gain, price, e, g, n), (e0, _, n0) = best, a.usual
+            out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {e0['name']} with {n0}", price, gain, a.days,
+                              data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}}))
+        wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL)]
+    save(memory); return out + rails(c, world, lines, wanted, busy, memory['real'])
+
+
+def worn(c, world, state, memory):
+    """Trains near their maximum age, as one job for each line. From that age on they break down more every year."""
+    out, busy = [], {i for j in memory['jobs'] for i in j['lines']}; money = world.money - world.reserve - committed(memory)
+    for a in look(c, world, state):
+        if a.q['id'] in busy or a.q.get('trouble') or not (due := a.due()): continue
+        e0, g0, n0 = a.usual; e = e0 if e0['for_sale'] else heir(a, memory['real'].get(str(a.q['id']), .8)); n = min(len(due), int(money // e['cost'])) if e else 0
+        if n < 1: continue
+        money -= n * e['cost']
+        out.append(Option('new trains', f"{a.q['a']} - {a.q['b']}: {n} x {e['name']} new, the old ones reach their maximum age", n * e['cost'], 0,
+                          data={'kind': 'trains', 'lines': [a.q['id']], 'number': n, 'todo': {str(a.q['id']): {'engine': e['id'], 'wagon': g0['id'], 'wagons': n0}}}))
+    return out
 
 
 def heir(a, real):
@@ -234,12 +236,12 @@ def piece_price(c, net, target, busy=()):
     return max(cost.values(), default=0)
 
 
-def rails(c, world, lines, wanted, money, other, busy, known):
+def rails(c, world, lines, wanted, busy, known):
     """Whole networks that would earn more on other rails."""
     good = {}
     for a, t, real in wanted:  # cheap test first: would better trains alone pay, without the track?
-        best = a.fresh(t, real, other, rebuild=t != ELECTRIC)
-        if best and best[1] < money: good.setdefault(a.q['id'], {})[t] = a, best, real
+        best = a.fresh(t, real, rebuild=t != ELECTRIC)
+        if best: good.setdefault(a.q['id'], {})[t] = a, best, real
     if not good: return []
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); out, done = [], set()
     for a in lines:
@@ -252,14 +254,14 @@ def rails(c, world, lines, wanted, money, other, busy, known):
             if each is None: continue
             track = each * net.pieces(t) * 1.05; gain, price, todo, idle, names = 0, track, {}, 0, []
             for b in mine:
-                real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, other, rebuild=t != ELECTRIC)
+                real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, rebuild=t != ELECTRIC)
                 if not best and t != ELECTRIC: break  # this line would have to come along at a loss
-                if best: gain += best[0]; price += best[1]; todo[str(b.q['id'])] = {'engine': best[2]['id'], 'wagon': best[3]['id'], 'wagons': best[4], 'all': True}; names.append(best[2]['name'])
-                if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * b.distance * 2 / (economy.TILES_A_DAY * b.usual[0]['speed']) / 365
+                if best: gain += best[0]; price += best[1]; todo[str(b.q['id'])] = {'engine': best[2]['id'], 'wagon': best[3]['id'], 'wagons': best[4]}; names.append(best[2]['name'])
+                if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * b.days / 365
             else:
-                if price <= money and gain - (price + idle) * max(other, 1 / PAYBACK) > 0:
-                    out.append(Action('rail', a.q['id'], price, gain, f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; "
-                                      f"track {track:,.0f}, about {idle:,.0f} missed while the trains stand still", todo={'railtype': t, 'lines': todo, 'all': [b.q['id'] for b in mine]}))
+                if gain > (price + idle) / PAYBACK:
+                    out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
+                                      f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}))
     return out
 
 
@@ -275,48 +277,49 @@ def hindrance(world, net, mine, target):
 
 
 # -- doing --------------------------------------------------------------------
-def do(c, action, state=None):
-    """Write the work down and begin. Returns {'status': 'done' | 'busy' | ..., 'reason'}; step() goes on with it."""
-    memory = load(); lines = action.todo.get('all') if action.kind == 'rail' else [action.line]
-    if set(lines) & {i for j in memory['jobs'] for i in j['lines']}: return {'status': 'refused', 'reason': 'this line is being renewed already'}
-    try: s = _crew(c, 0)._guard()
-    except Halt as h: return {'status': h.status, 'reason': h.reason}
-    reserve = World(c).reserve
-    if s['money'] - reserve - committed(memory) < action.price: return {'status': 'budget', 'reason': 'not enough money for all of it, so nothing is done'}
-    memory['jobs'].append({'kind': action.kind, 'lines': lines, 'price': round(action.price), 'spent': 0, 'from': s['tick'], 'busy': {}, 'count': {},
-                           'reason': action.reason, 'must': action.must} | {'todo': action.todo})
-    w.log('renewal:', action.reason, f'- price about {action.price:,.0f}, extra profit about {action.gain:,.0f} a year')
-    save(memory); return _work(c, memory['jobs'][-1], memory, state if state is not None else _play())
+def do(c, option, state):
+    """Write the work down and begin. Halt when it cannot begin; then nothing was changed."""
+    memory, world = load(), World(c); d = option.data; _crew(c, 0, world.reserve)._guard()
+    if set(d['lines']) & {i for j in memory['jobs'] for i in j['lines']}: raise Halt('refused', 'this line is being renewed already')
+    if world.money - world.reserve - committed(memory) < option.price: raise Halt('budget', 'not enough money for all of it, so nothing is done')
+    job = d | {'price': round(option.price), 'spent': 0, 'from': world.status['tick'], 'busy': {}, 'count': {}, 'text': option.text}
+    memory['jobs'].append(job); save(memory)
+    w.log('renewal:', option.text, f'- price about {option.price:,.0f}' + (f', extra profit about {option.gain:,.0f} a year' if option.gain else ''))
+    _work(c, job, memory, state, world.reserve)
 
 
-def step(c, state=None, other=0.):
-    """Go on with open work; without any, look once a game month for the best thing to do. True when something was changed."""
+def step(c, state):
+    """Go on with open work; once a game month also look for worn-out trains. True when something was changed."""
     if config.STOP.exists() or (s := c.status()).get('paused'): return False
-    memory, before, state = load(), json.dumps(load()), state if state is not None else _play()
-    for job in list(memory['jobs']): _work(c, job, memory, state)
-    if len(memory['jobs']) < 3 and memory['looked'] != (now := [s['year'], s['month']]):
-        memory['looked'] = now; save(memory); world = World(c)
-        for o in options(c, world, world.money - world.reserve - committed(memory), other, state, memory)[:1]: do(c, o, state)
-    clean = lambda m: {k: v for k, v in m.items() if k != 'looked'}
-    return clean(load()) != clean(json.loads(before))
+    memory = load(); now = [s['year'], s['month']]; clean = lambda m: json.dumps({k: v for k, v in m.items() if k not in ('looked', 'real')}); before = clean(memory)
+    if memory['jobs']:
+        reserve = World(c).reserve
+        for job in list(memory['jobs']): _work(c, job, memory, state, reserve)
+    if memory['looked'] != now:
+        memory['looked'] = now; save(memory)
+        for o in worn(c, World(c), state, memory): do(c, o, state)
+    return clean(load()) != before
 
 
-def _crew(c, budget): return builder.Builder(c, int(budget), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=World(c).reserve,
-                                             log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
+def _crew(c, budget, reserve): return builder.Builder(c, int(budget), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=reserve,
+                                                      log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
 
 
-def _work(c, job, memory, state):
-    """As much of a job as can be done now. A job never leaves a train waiting for money or for the next round in a depot."""
-    b = _crew(c, job['price'] * 1.25 + 5_000 - job['spent'])
-    try: status = {'trains': _trains, 'rail': _rail}[job['kind']](c, b, job, memory, state); why = ''
-    except Halt as h: status, why = h.status, h.reason; w.log('renewal halted:', status, why)
+def _work(c, job, memory, state, reserve):
+    """As much of a job as can be done now. A job never leaves a train waiting for money in a depot."""
+    b = _crew(c, job['price'] * 1.25 + 5_000 - job['spent'], reserve)
+    try: status = {'trains': _trains, 'rail': _rail}[job['kind']](c, b, job, memory, state)
+    except Halt as h:
+        status = h.status
+        if job.get('last') != h.reason: job['last'] = h.reason; w.log('renewal halted:', status, h.reason)
+        if status == 'failed' and job['kind'] == 'trains': job['tries'] = job.get('tries', 0) + 1; job['ending'] = job['tries'] > 3
     job['spent'] += b.spent
-    if status in ('done', 'failed'):
-        memory['jobs'].remove(job); w.log('renewal', status + ':', job['reason'], '- spent', f"{job['spent']:,}")
-    save(memory); return {'status': status, 'reason': why, 'spent': job['spent']}
+    if status in ('done', 'given up'):
+        memory['jobs'].remove(job); w.log('renewal', status + ':', job['text'], '- spent', f"{job['spent']:,}")
+    save(memory)
 
 
-def _wish(line, todo): return todo['engine'], todo['wagon'], todo['wagons']
+def _wish(t): return t['engine'], t['wagon'], t['wagons']
 
 
 def _is(v, wish, wagons):
@@ -328,7 +331,7 @@ def _passes_depot(v, plan):
     """Is this the moment to send the train in? The depots lie beside the way out of a station: a train that is just leaving loses nothing,
     any other one would have to make a whole round."""
     for i, s in enumerate(plan['stations']):
-        if not s.get('depot') or v['stops'][i] != v['last_station']: continue
+        if not s.get('depot') or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
         if v['loading']: return i == 0 and v['load'] >= .97 * v['room'] > 0
         (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], s['depot']; ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
         if 1 <= ahead <= s['length'] + 5 and side <= 3: return True
@@ -394,13 +397,14 @@ def _hang(c, b, vid, wagon, cargo):
 
 def _trains(c, b, job, memory, state):
     """New trains for old, one after the other, on one line or on every line of a converted network."""
-    todo = job['todo'].get('lines') or {str(job['lines'][0]): job['todo']}; tick = c.status()['tick']; open_ = False
+    todo, number = job['todo'], job.get('number', math.inf); every = 'number' not in job  # a number: only worn-out trains, and that many of them
+    tick = c.status()['tick']; open_ = False
     wagons = {e['id'] for e in c.call('engines', all=True)['engines'] if e['wagon']}
     if job.get('ending'): return _let_go(c, b, job)
     for q in state['lines']:
         if str(q['id']) not in todo: continue
-        t = todo[str(q['id'])]; wish = _wish(q, t); plan = _plan(q); mine = [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']]
-        job['count'].setdefault(str(q['id']), len(mine)); need = lambda v: not _is(v, wish, wagons) if t['all'] else v['age'] >= v['max_age'] - DUE
+        t = todo[str(q['id'])]; wish = _wish(t); plan = _plan(q); mine = [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']]
+        job['count'].setdefault(str(q['id']), len(mine)); need = lambda v: not _is(v, wish, wagons) if every else v['age'] >= v['max_age'] - DUE
         ids = {v['id'] for v in mine}
         for i in [i for i in job['busy'] if int(i) not in ids]:  # replaced just before we were interrupted
             r = job['busy'].pop(i)
@@ -408,7 +412,10 @@ def _trains(c, b, job, memory, state):
             if n := next((v for v in mine if v['stopped'] and v['tile'] == r.get('at') and v['id'] not in r.get('there', [v['id']])), None): job['busy'][str(n['id'])] = r | {'swapped': True}
         for v in mine:  # those that arrived, also ones that are finished but were not started yet
             r = job['busy'].get(str(v['id']))
-            if not r or not (v['in_depot'] and v['stopped']): continue
+            if not r: continue
+            if not (v['in_depot'] and v['stopped']):
+                if not v['to_depot'] and tick - r['since'] > 5 * DAY: del job['busy'][str(v['id'])]  # the order never arrived
+                continue
             r['at'] = v['tile']; save(memory)
             try: vid = _swap(c, b, v['id'], wish, memory, r)
             except Halt as h:
@@ -419,12 +426,12 @@ def _trains(c, b, job, memory, state):
                 w.log('renewal: train', v['id'], 'drives on as it is:', h.reason); continue
             b._start(vid); job['busy'].pop(str(v['id']), None); save(memory); job['made'] = job.get('made', 0) + 1; save(memory); w.log('renewal: train', v['id'], 'is replaced by', vid)
         mine = [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']]; left = [v for v in mine if need(v)]; job['busy'] = {k: r for k, r in job['busy'].items() if r['line'] != q['id'] or any(str(v['id']) == k for v in mine)}
-        if not left or job.get('made', 0) >= t.get('number', math.inf) and not job['busy']:
-            if t['all'] or t['engine'] != q['train']['engine'] and all(v['engine'] == t['engine'] for v in mine): _note(c, q, wish, state)
+        if not left or job.get('made', 0) >= number and not job['busy']:
+            if every or t['engine'] != q['train']['engine'] and all(v['engine'] == t['engine'] for v in mine): _note(c, q, wish, state)
             continue
         open_ = True; free = max(1, len(mine) // 3) - sum(r['line'] == q['id'] for r in job['busy'].values())
         late = tick - job['from'] > DAY * (2 * 2.4 * plan['stats']['distance'] / (economy.TILES_A_DAY * 60) + 60)  # its moment never came by: then any time in the station will do
-        free = min(free, t.get('number', 10 ** 6) - job.get('made', 0) - len(job['busy']))
+        free = min(free, number - job.get('made', 0) - len(job['busy']))
         for v in left:
             if free <= 0 or str(v['id']) in job['busy'] or v['stopped'] and not v['in_depot']: continue
             if v['stopped'] or _passes_depot(v, plan) or late and v['loading'] and v['last_station'] == q['stations'][0]:
@@ -441,7 +448,7 @@ def _let_go(c, b, job):
         if v and v['stopped'] and v['in_depot']: b._start(v['id'])
         elif v and v['to_depot']: continue
         del job['busy'][i]
-    return 'busy' if job['busy'] else 'failed'
+    return 'busy' if job['busy'] else 'given up'
 
 
 def _note(c, q, wish, state):
@@ -487,7 +494,7 @@ def _convert(c, b, net, tiles, target):
 
 
 def _rail(c, b, job, memory, state):
-    t = job['todo']['railtype']; todo = job['todo']['lines']; qs = [q for q in state['lines'] if q['id'] in job['lines']]; plans = {q['id']: _plan(q) for q in qs}
+    t = job['railtype']; todo = job['todo']; qs = [q for q in state['lines'] if q['id'] in job['lines']]; plans = {q['id']: _plan(q) for q in qs}
     if job.get('stage') == 'engines': return _trains(c, b, job, memory, state)
     grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])) if t == ELECTRIC or job.get('stage') or _all_in(c, qs, plans) else None
     if t == ELECTRIC:
@@ -524,7 +531,7 @@ def _rail(c, b, job, memory, state):
         _convert(c, b, net, set(net.tiles) - occupied, t)
         for q in qs: _successors(c, b, q, todo[str(q['id'])], plans[q['id']], parks[q['id']], job, memory, [d for d in net.depots if d not in occupied])
     _convert(c, b, net, net.tiles, t); _relabel(qs, t)
-    for q in qs: _note(c, q, _wish(q, todo[str(q['id'])]), state)
+    for q in qs: _note(c, q, _wish(todo[str(q['id'])]), state)
     lost = {i: n - len(rows()[int(i)]) for i, n in job['count'].items() if len(rows()[int(i)]) != n}
     if lost: raise Halt('uncertain', f'the number of trains differs per line: {lost}')
     return 'done'
@@ -539,9 +546,9 @@ def _successors(c, b, q, m, plan, park, job, memory, depots):
     """For every old train a new one with the same orders; only then is the old one sold."""
     goal = job['count'][str(q['id'])]; z = plan['stations'][1]['tile']; depot = list(min(depots, key=lambda d: abs(d[0] - z[0]) + abs(d[1] - z[1])))
     def fleet(): return [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']]
-    wagons = {e['id'] for e in c.engines() if e['wagon']}; new = lambda: [v for v in fleet() if _is(v, _wish(q, m), wagons)]
+    wagons = {e['id'] for e in c.engines() if e['wagon']}; new = lambda: [v for v in fleet() if _is(v, _wish(m), wagons)]
     while True:
-        old = [v for v in fleet() if v['tile'] == park and v['stopped'] and not _is(v, _wish(q, m), wagons)]; done = new()
+        old = [v for v in fleet() if v['tile'] == park and v['stopped'] and not _is(v, _wish(m), wagons)]; done = new()
         for v in done: b._start(v['id'])
         for v in old[:max(0, len(old) + len(done) - goal)]:
             _post(b, 'sell', vehicle=v['id'])

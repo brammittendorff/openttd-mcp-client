@@ -6,7 +6,6 @@ import test_strategy as base  # sets the settings for a throwaway data folder
 from test_strategy import Island, engine, industry, wagon
 
 import config
-import economy
 import renewal
 import strategy
 import world
@@ -16,8 +15,8 @@ MONO = 2
 real_crew = renewal._crew
 
 
-def quick(c, budget):  # the fake game answers at once
-    b = real_crew(c, budget); b.appear_timeout, b.retries, b.retry_wait, b.poll = .5, 2, 0, 0; return b
+def quick(c, budget, reserve):  # the fake game answers at once
+    b = real_crew(c, budget, reserve); b.appear_timeout, b.retries, b.retry_wait, b.poll = .5, 2, 0, 0; return b
 
 
 renewal._crew = quick
@@ -39,7 +38,7 @@ class Yard(Island):
 
     def engines(self): return [e for e in self.catalogue() if e["for_sale"]]
 
-    def status(self): return super().status() | {"tick": 1000, "date": self.date, "month": 1 + self.date % 12, "railtypes": 7 if self.modern else 1, "money": self.money, "renew": {"engine_renew": True, "engine_renew_months": self.months, "engine_renew_money": 0}}
+    def status(self): return super().status() | {"tick": 1000 + 300 * self.date, "date": self.date, "month": 1 + self.date % 12, "railtypes": 7 if self.modern else 1, "money": self.money, "renew": {"engine_renew": True, "engine_renew_months": self.months, "engine_renew_money": 0}}
 
     def new(self, **kw):
         super().new(**kw); v = self.veh[self.next]; free = not v["primary"]; q = getattr(self, "src", None)
@@ -50,7 +49,7 @@ class Yard(Island):
     def vehicles(self): return [dict(v, units=[list(u) for u in v["units"]], stops=list(v["stops"])) for v in super().vehicles()]
 
     def cmd(self, name, a, test=True):
-        v = self.veh.get(a.get("vehicle")); no = lambda why: {"ok": False, "error": why}
+        self._tick(); v = self.veh.get(a.get("vehicle")); no = lambda why: {"ok": False, "error": why}
         if name == "to_depot" and v["stopped"]: return no("stands still")
         if name == "autoreplace":
             if not v["stopped"] or not v["in_depot"]: return no("not in a depot")
@@ -85,7 +84,7 @@ class Yard(Island):
         if name == "station":
             super().apply(name, a, t)
             for x, y in self.area({"tile": t, "end": (t[0] + (a["length"] if a["axis"] == 0 else 2) - 1, t[1] + (2 if a["axis"] == 0 else a["length"]) - 1)}):
-                self.row(x, y)[:] = [0x50, 1, 0, 16 | self.company, 0, 0, a["axis"], 0, 1]
+                self.row(x, y)[:] = [0x50, 1, 0, self.company, 0, 0, a["axis"], 0, 1]
         elif name == "order_station": super().apply(name, a, t); v["stops"].append(a["station"])
         elif name == "clone": self.src = self.veh[a["vehicle"]]; super().apply(name, a, t)
         elif name == "buy" and a["engine"] in (3, 11, 12): self.new(tile=list(t), engine=a["engine"], parts=1)
@@ -129,122 +128,109 @@ class Renewal(unittest.TestCase):
         for v in g.veh.values(): v.update(profit_last=30_000, age=2000)
         self.line = strategy.load()["lines"][0]; self.n = len(g.veh); self.assertGreater(self.n, 1); self.assertTrue(self.line["double"])
 
-    def play(self, rounds=40, other=0.):
+    def play(self, option=None, rounds=40):
+        if option: renewal.do(self.g, option, strategy.load())
         for i in range(rounds):
-            self.g.date += 1; renewal.step(self.g, strategy.load(), other)
-            self.healthy()
+            self.g.date += 1; renewal.step(self.g, strategy.load()); self.healthy()
         self.assertEqual(renewal.load()["jobs"], [])
 
     def healthy(self):
         running = [v for v in self.g.veh.values() if v["primary"] and v["stops"] == self.line["stations"]]
         self.assertGreaterEqual(len(running), self.n); return running
 
-    def options(self, money=3_000_000, **kw): return renewal.options(self.g, world.World(self.g), money, **kw)
+    def options(self, kind="better trains"): return [o for o in renewal.options(self.g, strategy.load()) if o.kind == kind]
+    def worn(self): return renewal.worn(self.g, world.World(self.g), strategy.load(), renewal.load())
+    def old(self):
+        for v in self.g.veh.values(): v["age"] = 6800
     def names(self): return [n for n, _ in self.g.posts]
 
-    def test_nothing_to_do_costs_nothing(self):
-        for v in self.g.veh.values(): v["profit_last"] = 10
-        self.assertFalse([o for o in self.options() if o.must]); self.play(3, other=99); self.assertEqual(self.names(), [])
+    def test_young_trains_are_left_alone(self): self.play(rounds=3); self.assertEqual(self.names(), [])
 
     def test_old_trains_are_replaced_one_by_one_with_the_same_orders(self):
-        for v in self.g.veh.values(): v["age"] = 6800
-        old = set(self.g.veh); o = self.options(other=99)[0]; self.assertTrue(o.must); self.play(other=99)
+        self.old(); old = set(self.g.veh); self.play()
         self.assertFalse(old & set(self.g.veh)); self.assertEqual(len(self.healthy()), self.n); self.assertNotIn("sell", self.names())
         self.assertFalse(any(v["stopped"] or v["group"] != 65534 for v in self.g.veh.values())); self.assertEqual(self.g.rules, {})
         self.assertEqual(self.names().count("autoreplace"), self.n)
 
     def test_only_as_many_old_trains_as_there_is_money_for(self):
-        for v in self.g.veh.values(): v["age"] = 6800
-        price = next(e["cost"] for e in self.g.engines() if e["id"] == self.line["train"]["engine"])
-        o = self.options(money=price * 1.5, other=99)[0]; self.assertEqual(o.price, price); renewal.do(self.g, o)
-        for _ in range(9): renewal.step(self.g, strategy.load(), 99) if renewal.load()["jobs"] else None
-        self.assertEqual(self.names().count("autoreplace"), 1)
+        self.old(); price = next(e["cost"] for e in self.g.engines() if e["id"] == self.line["train"]["engine"]); reserve = 8000
+        self.g.money = int(reserve + price * 1.5); self.assertEqual([o.price for o in self.worn()], [price])
+        self.play(rounds=9); self.assertEqual(self.names().count("autoreplace"), 1); self.assertGreaterEqual(self.g.money, 8000)
 
     def test_an_engine_that_is_no_longer_sold_gets_an_heir(self):
-        self.g.modern = True; self.g.gone = {self.line["train"]["engine"]}; self.g.types = {}
-        for v in self.g.veh.values(): v["age"] = 6800
-        self.assertIn("Fast", next(o for o in self.options(other=99) if o.must).reason)
-        self.play(other=99); self.assertEqual({v["engine"] for v in self.g.veh.values()}, {3}); self.assertEqual(strategy.load()["lines"][0]["train"]["engine"], 3)
+        self.g.modern = True; self.g.gone = {self.line["train"]["engine"]}; self.old(); self.assertIn("Fast", self.worn()[0].text)
+        self.play(); self.assertEqual({v["engine"] for v in self.g.veh.values()}, {3}); self.assertEqual(strategy.load()["lines"][0]["train"]["engine"], 3)
 
-    def test_a_better_engine_only_when_it_beats_the_next_best_use(self):
-        self.g.modern = True; good = [o for o in self.options() if o.kind == "trains"]; self.assertTrue(good and good[0].gain > good[0].price / 4)
-        self.assertFalse(self.options(other=good[0].rate * 20)); self.assertFalse(self.options(money=1000))
+    def test_a_better_train_must_pay_back(self):
+        self.g.modern = True; o = self.options()[0]; self.assertGreater(o.gain, o.price / 4); self.assertLess(o.payback, 5)
+        for v in self.g.veh.values(): v["profit_last"] = -500  # what the trains really earn counts, not the calculation
+        poor = self.options(); self.assertTrue(not poor or poor[0].gain < o.gain / 2)
 
     def test_the_line_remembers_its_new_train(self):
-        self.g.modern = True; o = next(o for o in self.options() if o.kind == "trains"); renewal.do(self.g, o)
-        for _ in range(30): renewal.step(self.g, strategy.load(), 99)
-        t = strategy.load()["lines"][0]["train"]; self.assertEqual(t["engine"], o.todo["engine"])
+        self.g.modern = True; o = self.options()[0]; self.play(o); t = strategy.load()["lines"][0]["train"]; self.assertEqual(t, o.data["todo"]["1"])
         for v in self.healthy(): self.assertEqual((v["engine"], sum(u[0] == t["wagon"] for u in v["units"])), (t["engine"], t["wagons"]))
 
     def test_never_more_than_a_third_in_the_depot(self):
         self.g.modern = True; most = []; self.g.on_post = lambda: most.append(sum(v["stopped"] for v in self.g.veh.values()))
-        self.play(); self.assertLessEqual(max(most), max(1, self.n // 3) + 1)
+        self.play(self.options()[0]); self.assertLessEqual(max(most), max(1, self.n // 3))
 
-    def test_without_money_the_train_drives_on(self):
-        for v in self.g.veh.values(): v["age"] = 6800
-        renewal.do(self.g, self.options(other=99)[0]); self.g.money = 100
-        for _ in range(9): renewal.step(self.g, strategy.load(), 99)
+    def test_nothing_is_started_that_cannot_be_paid(self):
+        self.g.modern = True; o = self.options()[0]; self.g.money = int(o.price)
+        self.assertRaises(Halt, renewal.do, self.g, o, strategy.load()); self.assertEqual((self.g.posts, renewal.load()["jobs"]), ([], []))
+
+    def test_when_the_money_goes_elsewhere_the_trains_drive_on(self):
+        self.g.modern = True; renewal.do(self.g, self.options()[0], strategy.load()); self.g.money = 100; self.play(rounds=20)
         self.assertNotIn("autoreplace", self.names()); self.assertFalse(any(v["stopped"] for v in self.g.veh.values()))
 
     def test_stop_file_and_wrong_company(self):
-        for v in self.g.veh.values(): v["age"] = 6800
-        config.STOP.touch(); self.assertFalse(renewal.step(self.g, strategy.load())); self.assertEqual(self.g.posts, []); config.STOP.unlink()
-        self.g.company = 5; self.assertEqual(renewal.do(self.g, self.options(other=99)[0])["status"], "refused"); self.assertEqual((self.g.posts, renewal.load()["jobs"]), ([], []))
+        self.old(); config.STOP.touch(); self.assertFalse(renewal.step(self.g, strategy.load())); self.assertEqual(self.g.posts, []); config.STOP.unlink()
+        self.g.company = 5; self.assertRaises(Halt, renewal.do, self.g, self.worn()[0], strategy.load()); self.assertEqual((self.g.posts, renewal.load()["jobs"]), ([], []))
 
-    def broken(self, at, rounds=60):
+    def broken(self, at, option, rounds=60):
         """The bot dies after its at-th command and starts again."""
         class Dead(Exception): pass
         def die():
             if len(self.g.posts) == at: self.g.on_post = None; raise Dead
-        self.g.on_post = die
+        self.g.on_post = die; first = True
         for _ in range(rounds):
             self.g.date += 1
-            try: renewal.step(self.g, strategy.load())
-            except Dead: self.g.queue.clear()
-            self.healthy()
+            try: renewal.do(self.g, option, strategy.load()) if first else renewal.step(self.g, strategy.load())
+            except Dead: pass
+            first = False; self.healthy()
         self.assertEqual(renewal.load()["jobs"], []); self.assertFalse(any(v["stopped"] for v in self.healthy()))
+        self.assertEqual({v["engine"] for v in self.healthy()}, {option.data["todo"]["1"]["engine"]}); self.assertEqual(len(self.g.veh), self.n)
 
     def test_goes_on_after_an_interruption_anywhere(self):
-        for at in range(1, 26, 2):
-            with self.subTest(at=at):
-                self.setUp(); self.g.modern = True; self.g.gone = {11, 12, 15}; self.broken(at)
-                self.assertEqual({v["engine"] for v in self.g.veh.values()}, {3}); self.assertEqual(len(self.g.veh), self.n)
+        for at in range(1, 34):
+            with self.subTest(at=at): self.setUp(); self.g.modern = True; self.broken(at, self.options()[0])
 
     # -- other rails
     def rails(self, kind):
-        self.g.modern = True; self.g.gone = {3, 11, 15} if kind == 1 else {3, 12}
-        return next((o for o in self.options() if o.kind == "rail"), None)
+        self.g.modern = True; self.g.gone = {3, 11, 15} if kind == 1 else {3, 12}; o = self.options("better rails"); self.assertEqual(len(o), 1); return o[0]
 
     def test_electric_rail_first_then_the_engines(self):
-        o = self.rails(1); self.assertIsNotNone(o); self.play()
+        self.play(self.rails(1))
         self.assertEqual({v["engine"] for v in self.healthy()}, {12}); self.assertEqual(set(self.g.types.values()), {1}); self.assertEqual(len(self.g.veh), self.n)
         first = self.names().index("autoreplace"); self.assertGreater(first, max(i for i, n in enumerate(self.names()) if n == "convert"))
 
     def test_monorail_gives_every_train_a_successor_before_it_is_sold(self):
-        o = self.rails(MONO); self.assertIsNotNone(o); self.play()
+        o = self.rails(MONO); before = self.g.money; self.play(o)
         self.assertEqual({v["engine"] for v in self.healthy()}, {11}); self.assertEqual((len(self.g.veh), len(self.g.sold)), (self.n, self.n))
         rails = [t for t, r in self.g.grid.items() if r[0] >> 4 in (1, 5, 9)]; self.assertEqual({self.g.types.get(t, 0) for t in rails}, {MONO})
         self.assertEqual(json.loads((config.DATA / "line_1.json").read_text())["railtype"], MONO)
-
-    def test_the_price_of_the_rails_is_known_beforehand(self):
-        o = self.rails(MONO); before = self.g.money; self.play()
-        self.assertLessEqual(before - self.g.money, o.price); self.assertGreater(before - self.g.money, .8 * o.price - 500 * self.n)
+        self.assertLessEqual(before - self.g.money, o.price); self.assertGreater(before - self.g.money, .8 * o.price)  # the price was known beforehand
 
     def test_too_little_money_for_all_of_it_changes_nothing(self):
-        o = self.rails(MONO); self.assertFalse([q for q in self.options(money=o.price - 1) if q.kind == "rail"])
-        renewal.do(self.g, o); self.g.money = int(o.price * .7)
-        for _ in range(20): renewal.step(self.g, strategy.load(), 99)
-        self.assertNotIn("convert", self.names()); self.assertFalse(any(v["stopped"] for v in self.g.veh.values())); self.assertEqual(renewal.load()["jobs"], [])
+        o = self.rails(MONO); renewal.do(self.g, o, strategy.load()); self.g.money = int(o.price * .7); self.play()
+        self.assertNotIn("convert", self.names()); self.assertFalse(any(v["stopped"] for v in self.g.veh.values()))
 
     def test_monorail_goes_on_after_an_interruption_anywhere(self):
-        for at in range(1, 60, 4):
-            with self.subTest(at=at):
-                self.setUp(); self.rails(MONO); self.broken(at)
-                self.assertEqual({v["engine"] for v in self.healthy()}, {11}); self.assertEqual(len(self.g.veh), self.n)
+        for at in range(1, 80, 2):
+            with self.subTest(at=at): self.setUp(); self.broken(at, self.rails(MONO))
 
     def test_rails_that_others_use_stay(self):
         self.g.modern = True; self.g.gone = {3, 12}; v = dict(next(iter(self.g.veh.values()))); self.g.veh[900] = v | {"id": 900, "stops": [self.line["stations"][0], 99]}
-        self.assertFalse([o for o in self.options() if o.kind == "rail"])
+        self.assertFalse(self.options("better rails"))
 
     def test_strips_only_hold_listed_tiles(self):
         import random
