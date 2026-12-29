@@ -112,7 +112,7 @@ class FakeGame:
                 q = self.row(*xy)
                 q[0], q[3], q[6] = 0x90, self.company, 0x80 | k
         elif name == "buy":
-            if a["engine"] in (3, 4, 5):
+            if a["engine"] >= 3:
                 chain = [v for v in self.veh.values() if v["engine"] == a["engine"] and not v["primary"]]
                 if chain:
                     chain[0]["parts"] += 1
