@@ -2,13 +2,14 @@
 
 hook.hook_options(c, world, mainline) and hook.hook(c, option, state) connect new sources to a main line; hook.resume(c, line, state) finishes one.
 A module in PROVIDERS offers investments:
-  options(c, state) -> list of Option       reads only; price and gain (profit a year) in pounds, days until the money starts to come in
+  options(c, state) -> list of Option       (or options(c, state, years): what pays back within so many) reads only; price and gain (profit a year) in pounds, days until the money starts to come in
   do(c, option, state)                      builds it, keeps play.json up to date, raises builder.Halt when it could not
 jams.step(c, state) -> ids of lines that must not get more trains; it may also clear a jam.
-renewal.step(c, state) -> True when it changed something.
+renewal.step(c, state) goes on with trains on their way to a depot; it is called on every round. renewal.committed(): money its open work still needs.
 A module that is not there yet is skipped.
 """
 import importlib
+import inspect
 import json
 from dataclasses import dataclass, field
 
@@ -16,7 +17,8 @@ import config
 import lines_base as w
 from builder import Halt
 
-PROVIDERS = ['stations']
+PROVIDERS = ['stations', 'renewal']
+RAILS = {1}      # rail types renewal may convert to: only the change that was seen to work in a real game
 
 
 @dataclass
@@ -44,6 +46,16 @@ def module(name, *needs):
 ASK, AGAIN = 2, 180  # sources planned in one look, and days before a refused one is tried again
 
 
+def ask(name, function, *args, default=None):
+    """Call a plugged-in module. When it cannot do its work that is logged once, and everything else goes on."""
+    if not (m := module(name, function)): return default
+    try: return getattr(m, function)(*args)
+    except Halt as h:
+        if h.status == 'stopped': raise
+        if (name, h.reason) not in _told: _told.add((name, h.reason)); w.log(f'{name}: {h.status}, {h.reason}')
+        return default
+
+
 def hooks(c, world, state, memory):
     """New sources that can join one of our main lines. Planning one takes seconds, so only the most promising few at a time."""
     import strategy
@@ -67,12 +79,13 @@ def do(c, option, state):
     return m.hook(c, option.data['option'], state) if option.maker == 'hook' else m.do(c, option, state)
 
 
-def offered(c, world, state, memory):
+def offered(c, world, state, memory, years=4):
     """What every plugged-in module proposes now."""
     out = hooks(c, world, state, memory)
     for name in PROVIDERS:
         if m := module(name, 'options', 'do'):
-            for o in m.options(c, state): o.maker = name; out.append(o)
+            for o in ask(name, 'options', c, state, *([years] if len(inspect.signature(m.options).parameters) > 2 else []), default=()):
+                if o.data.get('kind') != 'rail' or o.data.get('railtype') in RAILS: o.maker = name; out.append(o)
     return out
 
 

@@ -45,6 +45,8 @@ class World:
         middle = [[max(1, x - 1), max(1, y - 1), 3, 3] for x, y in (t['tile'] for t in self.towns)]
         areas = [a for k in range(0, len(middle), 256) for a in c.call('catchment', list=middle[k:k + 256])['areas']]  # the bridge takes 256 at a time
         self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
+        try: import renewal; self.committed = renewal.committed()  # trains on their way to a depot get theirs
+        except ImportError: self.committed = 0
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 
     @property
@@ -70,7 +72,7 @@ class World:
     @property
     def spendable(self):
         """What may be invested now, loan included, without touching the reserve."""
-        free = max(0, self.money + self.borrowable - self.reserve)
+        free = max(0, self.money + self.borrowable - self.reserve - self.committed)
         return min(free, config.BUDGET) if config.BUDGET is not None else free
 
     def railtypes(self):

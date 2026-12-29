@@ -445,7 +445,11 @@ def watch(c, state, last):
 
 
 # -- growing ----------------------------------------------------------------
-PAYBACK = 4       # years: what takes longer to earn its price back is not worth building
+def patience(world):
+    """Years in which something must earn its price back: few while money is short, more when cash lies idle."""
+    return 4 if world.spendable < 3 * world.most_loan else 8
+
+
 def day_of(s): return s['year'] * 365 + s['month'] * 30 + s['day']
 def trains_of(world, line):
     if any('stops' not in v for v in world.trains): raise Halt('refused', 'the bot client is too old to tell which train runs where: build it again')
@@ -487,7 +491,7 @@ def train_options(world, state, closed=()):
         spare = max(0, made * 12 * .75 - carried) + waiting; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
         good = [o for o in economy.offers(world, plan['railtype'], q['cargo'], spare / 12, far, far * 1.15, lambda double: track, n, room, both=both)
-                if o.double and o.net * PAYBACK > o.capital and o.need <= world.spendable]
+                if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable]
         if not good: continue
         o = max(good, key=lambda o: o.worth)
         out.append(options.Option('trains', f"{waiting} waiting at {q['a']}: {o.trains} more {o.engine['name']} with {o.wagons} {o.wagon['name']}" + ('' if q['double'] else ' and the second lane'),
@@ -570,6 +574,7 @@ def grow(c, state, memory):
             for v in trains_of(World(c), q):
                 if v['stopped'] and list(v['tile']) == list(plan['stations'][0]['depot']): b._start(v['id'])
             q['adding'] = False; save(state)
+    if options.ask('renewal', 'step', c, state): return
     money = s['money'] - s['loan']
     # Look again when there is clearly more money than at the last look that found nothing, or after two months.
     if 'looked' in memory and money < memory['money'] and day_of(s) - memory['looked'] < 60: return
@@ -580,10 +585,10 @@ def grow(c, state, memory):
             if q['double'] and 'main' not in state: state['main'] = q['id']; w.log(f"Main line: {q['a']} - {q['b']}. Everything that can be hooked on goes there.")
             if not isinstance(q['src'], str) and str(q['cargo']) not in state.get('goals', {}): set_goal(state, q['cargo'], q['dst'])
         save(state)
-    jams = options.module('jams', 'step'); closed = {i for j in (jams.step(c, state) if jams else None) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])}
-    pick, later, wait = options.rank(train_options(world, state, closed) + options.offered(c, world, state, memory), world.spendable, daily(world))
+    closed = {i for j in options.ask('jams', 'step', c, state) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])}
+    pick, later, wait = options.rank(train_options(world, state, closed) + options.offered(c, world, state, memory, patience(world)), world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
-    if pick and pick.payback < PAYBACK and not later:
+    if pick and pick.payback < patience(world) and not later:
         quiet = []; limit = pick.payback / (options.SEPARATE if pick.kind == 'hook' else 1)
         # Something that takes long to pay back is compared with a new line first.
         if limit > 1 and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory, limit):
@@ -646,7 +651,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     built, tries = 0, 0
     while tries < 5 and built < most:
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
-        picks = [d for d in picks if d.offer.net * PAYBACK > d.offer.capital]
+        picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:
             if not built: say('Nothing is built.')
