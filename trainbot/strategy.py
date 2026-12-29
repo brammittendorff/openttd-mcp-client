@@ -627,7 +627,7 @@ def start(c, act):
     say('\n'.join(world.report()))
     todo = [q for q in state['lines'] if q['state'] == 'building']
     if todo:
-        say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'play --build finishes it.'))
+        say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'bot.cmd play --build finishes it.'))
         if act: finish(c, todo[0], state)
         return act
     if any(q['state'] == 'running' for q in state['lines']): return act
@@ -637,7 +637,7 @@ def start(c, act):
     say('Main lines, with what could join them:'); d = main_line(c, world, say)
     if d is None: say('No double main line can be paid; the best separate lines instead.'); return expand(c, act, state, say)
     o = d.offer; say(f"Main line: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year. It is where most can join.")
-    if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
+    if not act: say('Dry run: nothing was changed. Use bot.cmd play --build to do it.'); return False
     line = open_line(world, d, state); state['main'] = line['id']; state['track_price'] = round(d.price)
     if not is_town(d.src): set_goal(state, d.cargo, line['dst'])
     save(state)
@@ -664,7 +664,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             break
         for d in picks:
             o = d.offer; (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
-        if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
+        if not act: say('Dry run: nothing was changed. Use bot.cmd play --build to do it.'); return False
         for n, d in enumerate(picks):
             if n:  # the line before it changed the map, so plan this one again
                 world = World(c); grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
@@ -695,7 +695,7 @@ def play(connect, act, once=False, pause=2):
             with c: return fn(c)
     try:
         if not held(lambda c: start(c, act)) or once: return
-    except Halt as h: w.log('halted:', h.status, h.reason, '- run play --build again to go on'); raise SystemExit(1)
+    except Halt as h: w.log('halted:', h.status, h.reason, '- run bot.cmd play --build again to go on'); raise SystemExit(1)
     last, memory, rest = None, {}, pause
     while not config.STOP.exists():
         def look(c):

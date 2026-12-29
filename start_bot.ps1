@@ -49,4 +49,4 @@ try {
     $p = Start-Process $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru -ArgumentList $argv -RedirectStandardError "$data\client.log" -RedirectStandardOutput "$data\client.out"
 } finally { foreach ($k in $vars.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
 $p.Id | Out-File $pidFile -Encoding ascii
-"Bot started as $name (pid $($p.Id)). Check it with: python trainbot\bot.py status"
+"Bot started as $name (pid $($p.Id)). Check it with: bot.cmd status"
