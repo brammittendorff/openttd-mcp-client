@@ -656,7 +656,9 @@ def watch(c, state, last):
     here = world.places()
     for q in state['lines']:
         if q['state'] != 'running': continue
-        if q['dst'] is None: q['dst'] = next((k for k, p in here.items() if p['name'] == q['b']), None)  # a hook-up to a station that serves more than one place
+        if q['dst'] is None:  # a hook-up to a station that serves more than one place, or a town: by name, or as the other line that ends there with this cargo
+            q['dst'] = next((k for k, p in here.items() if p['name'] == q['b']), None) or next((p['dst'] for p in state['lines'] if p['dst'] is not None and p['cargo'] == q['cargo'] and p.get('stations') and q.get('stations') and p['stations'][-1] == q['stations'][-1]), None)
+            if q['dst'] in here: q['b'] = here[q['dst']]['name']
         i, j = here.get(q['src']), here.get(q['dst']); made = next((p[1] for p in i['produces'] if p[0] == q['cargo']), 0) if i else 0
         trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if q['dst'] is not None and (not j or j['name'] != q['b']) else f"{q['a']} makes nothing any more" if not made and not world.usual(i, q['cargo']) else ''
         if not trouble and accept.missing(world, q): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"

@@ -422,6 +422,10 @@ class FirstLine(unittest.TestCase):
         for other in (at(speed=40), at(load=20, order=2), at(stopped=True)): self.assertFalse(strategy.queue(line, [*two, other]))
         self.assertFalse(strategy.queue(line, [two[0], at()]))
 
+    def test_a_hook_up_without_a_destination_takes_that_of_the_line_it_ends_with(self):
+        g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; other = json.loads(json.dumps(q)) | {"id": 99, "dst": None, "b": "Some Station"}; state["lines"].append(other)
+        strategy.watch(g, state, None); self.assertEqual((other["dst"], other["b"], other.get("trouble", "")), (q["dst"], q["b"], ""))
+
     def test_the_tracks_before_the_platforms_belong_to_the_line(self):
         plan = {"mainline": {"lanes": {}}, "stations": [], "steps": [{"name": "track", "args": {"tile": [5, 6], "track": 0}}, {"name": "bridge", "args": {"tile": [9, 6], "end": [12, 6]}}]}
         self.assertEqual(strategy.footprint(plan), {(5, 6), (9, 6), (12, 6)})
