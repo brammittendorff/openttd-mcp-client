@@ -63,6 +63,7 @@ def widen(c, world, line, crew, today):
         w.log(f"{line['a']} - {line['b']}: the station has one more tile at {tile} for {test['cost']:,}, so it accepts {what} again"); line['paid'] = today; return True
     town = next((t for t in world.towns if 't%s' % t.get('id') == line.get('dst')), None)
     line['refused'] = not angry  # then the factory may get a line to another town
+    if angry and not town: town = min(world.towns, key=lambda t: abs(t['tile'][0] - s['tile'][0]) + abs(t['tile'][1] - s['tile'][1]), default=None)
     if angry and town and (n := plant(c, world, town, crew)):
         line['widened'] = today - WAIT; w.log(f"{line['a']} - {line['b']}: the council of {town['name']} refuses another station tile ({town['rating']}), so {n} trees were planted there"); return False
     w.log(f"{line['a']} - {line['b']}: no free tile near the station would make it accept {what} again"); return False

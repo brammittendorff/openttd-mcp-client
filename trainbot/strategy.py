@@ -21,8 +21,9 @@ STATE = config.DATA / 'play.json'
 
 
 # -- choosing ---------------------------------------------------------------
-def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, tries=60, keep=6):
-    """Station sites that reach an industry, on the side of the other end. load: must it produce the cargo here, or accept it?"""
+def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, tries=60, keep=6, far=False):
+    """Station sites that reach an industry, on the side of the other end. load: must it produce the cargo here, or accept it?
+    far: when there is no room, also sites that reach it only with a joined tile, which put_feet() then has to choose."""
     x, y, iw, ih = *there['tile'], there['w'], there['h']; W = np.zeros(kind.shape, np.int64); town = is_town(there)
     if town: iw = ih = 13; x, y = max(0, x - 6), max(0, y - 6)
     W[y:y + ih, x:x + iw] = kind[y:y + ih, x:x + iw] == (planner.HOUSE if town else 8)
@@ -35,7 +36,7 @@ def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, trie
     rect = lambda s: [*np.min([s.at(u, v) for u in range(length) for v in (0, 1)], axis=0).tolist(), *((length, 2) if s.d % 2 == 0 else (2, length))]
     areas = c.call('catchment', list=[rect(s) for s in found])['areas'] if found else []
     good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
-    if not good and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
+    if far and not good and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
         W[:] = 0
         for a, b in at: W[b, a] = 1
         planner.WEIGHT, planner.CATCHMENT = W, spread(c) - length
@@ -202,7 +203,7 @@ def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=()):
     mid = lambda q: (q['tile'][0] + q['w'] // 2, q['tile'][1] + q['h'] // 2)
     both = is_town(i)
     if both: blocked = [*blocked, *((int(x), int(y)) for y, x in stations_ring(kind))]
-    sites = None if both else [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False)]
+    sites = None if both else [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True, far=True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False, far=True)]
     for q, found in zip((i, j), sites or ()):
         if not found: return f"no flat free land for a {n}-tile station at {q['name']}"
     old, planner.MAX_SPAN = planner.MAX_SPAN, min(20, max((b[3] for b in world.bridges), default=1))
@@ -603,8 +604,9 @@ def watch(c, state, last):
     here = world.places()
     for q in state['lines']:
         if q['state'] != 'running': continue
+        if q['dst'] is None: q['dst'] = next((k for k, p in here.items() if p['name'] == q['b']), None)  # a hook-up to a station that serves more than one place
         i, j = here.get(q['src']), here.get(q['dst']); made = next((p[1] for p in i['produces'] if p[0] == q['cargo']), 0) if i else 0
-        trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if not j or j['name'] != q['b'] else f"{q['a']} makes nothing any more" if not made and not world.usual(i, q['cargo']) else ''
+        trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if q['dst'] is not None and (not j or j['name'] != q['b']) else f"{q['a']} makes nothing any more" if not made and not world.usual(i, q['cargo']) else ''
         if not trouble and accept.missing(world, q): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
         idle = unpaid(world, q)
         if not trouble and idle: trouble = q['trouble'] if 'no income' in q.get('trouble', '') else f"no income for {idle} days"
@@ -615,7 +617,7 @@ def watch(c, state, last):
             if trouble and q['dst'] in goal and (not j or j['name'] != q['b']): goal.remove(q['dst'])  # the next lines choose another one
             save(state)
             w.log(f"{q['a']} - {q['b']}: {trouble}. It gets no more trains; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
-        if 'does not accept' in trouble and isinstance(q['dst'], str) and not config.STOP.exists():
+        if 'does not accept' in trouble and not config.STOP.exists():
             options.ask(None, accept.widen, c, world, q, crew, day_of(s))
             if q.get('refused') and q['dst'] in (goal := state.get('goals', {}).get(str(q['cargo']), [])): goal.remove(q['dst'])
             save(state)
