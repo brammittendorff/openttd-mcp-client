@@ -4,7 +4,8 @@ Local tiles (u, v): u counts from the first tile of the throat (0) towards the o
 Row v = 0 is the lane that arrives, v = 1 the lane that departs. F = towards the line, B = away from it, R = to higher v, M = to lower v.
 
 'through': trains arrive over row 0, a cross track at u = 0 leads to every platform, they leave at the far end, and a return
-track around the station brings them back to the departing lane at u = 3. Arriving and departing trains never share a tile.
+track around the station brings them back to the departing lane at u = 2, before the depot at u = 4: from u = 3 a train could not turn
+into the depot that its orders send it to. Arriving and departing trains never use the same track.
 'ends':    the platforms are dead ends as before, only more of them: for places where the return track does not fit.
 """
 import json, math, time
@@ -15,8 +16,10 @@ from builder import Halt
 
 F, R, B, M = 0, 1, 2, 3            # added to the exit direction this gives the direction on the map
 MOST = 8                           # platforms of the largest stage
+CLOSE = 2                          # tiles between signals near a station: a queue moves off faster, see docs/stations.md
+REACH = 45                         # tiles of the line on which trains still gather speed or slow down
 FREE = (planner.CLEAR, planner.TREES)
-OLD_WAY = [((1, 0), F, R), ((2, 1), F, F), ((1, 1), R, F), ((3, 1), F, F)]  # what only a train that leaves backwards needs; the first two cut it
+OLD_WAY = [((1, 0), F, R), ((2, 1), F, F), ((1, 1), R, F)]  # what only a train that leaves backwards needs; the first two cut it
 
 THROAT = [((u, v), F, F, 0) for u in range(7) for v in (0, 1)] + [((1, 0), F, R, 0), ((1, 1), R, F, 0), ((2, 1), F, M, 0), ((2, 0), M, F, 0), ((4, 1), F, R, 0), ((4, 1), M, F, 0)]  # what every station starts with
 
@@ -26,11 +29,14 @@ class NoRoom(planner.PlanError):
 
 
 # -- shape --------------------------------------------------------------------
+def return_track(end): return [((2, 1), M, F, 0), ((3, 1), F, F, 0)] + [((2, v), M, M, 0) for v in range(2, end + 1)] + [((2, end + 1), F, M, 0)]
+
+
 def pieces_through(length, rows, end):
     """The track of a through station as phases, each a list of (tile, in, out, signal). end: the last row the return track goes around."""
     L, lo, hi = length, min(rows), max(rows)
-    ring = [((3, 1), M, F, 0)] + [((3, v), M, M, 0) for v in range(2, end + 1)] + [((3, end + 1), F, M, 0)]
-    ring += [((u, end + 1), F, F, u == 1 - L) for u in range(2, -L, -1)]
+    ring = return_track(end)
+    ring += [((u, end + 1), F, F, u < 2 and (u + L) % CLOSE == 1) for u in range(1, -L, -1)]
     # A little detour, because a train cannot turn 90 degrees at once.
     ring += [((-L, end + 1), M, F, 0), ((-L, end + 2), F, M, 0), ((-L - 1, end + 2), F, F, 0), ((-L - 2, end + 2), R, F, 0), ((-L - 2, end + 1), R, R, 0)]
     out = [((-L - 2, v), R, R, 0) for v in range(end, lo, -1)]
@@ -225,9 +231,29 @@ def plan_stage(c, plan, which, shape, stage, land=None):
     phases += [(k, place.steps(v, rt, line)) for k, v in parts.items()]
     if shape['kind'] == 'through':
         phases.append(('old way out', [{'name': 'remove_track', 'args': {'tile': list(place.at(*t)), 'track': place.track(a, b)}, 'line': line} for t, a, b in OLD_WAY]))
+    phases.append(('close signals', close_signals(c, plan, which)))
     phases = json.loads(json.dumps(phases, default=w.plain)); unit = unit_prices(c, land, rt); cost = sum(price(c, s, unit) for _, s in phases)
-    after = info | {'tile': place.corner(range(-L, 0), rows), 'platforms': len(rows), 'length': L, 'rows': rows, 'kind': shape['kind'], 'full_length': L, 'low': shape['low'], 'high': end, 'stages': shape['stages'], 'stage': stage}
+    after = info | {'tile': place.corner(range(-L, 0), rows), 'platforms': len(rows), 'length': L, 'rows': rows, 'kind': shape['kind'], 'full_length': L, 'low': shape['low'], 'high': end, 'stages': shape['stages'], 'stage': stage} | ({'ring': 2} if shape['kind'] == 'through' else {})
     return {'which': which, 'stage': stage, 'station': sid, 'price': round(cost), 'phases': phases, 'before': info, 'after': json.loads(json.dumps(after, default=w.plain))}
+
+
+def close_signals(c, plan, which):
+    """Extra one-way signals on the last tiles before and the first tiles after a station. None where a train that waits would stand on a junction."""
+    if 'mainline' not in plan: return []
+    main = plan['mainline']; out, back = ('out', 'back') if which == 0 else ('back', 'out'); steps = []; half = {2: 3, 3: 2, 4: 5, 5: 4}
+    for name, part in ((out, slice(0, REACH)), (back, slice(-REACH, None))):
+        lane = main['lanes'][name]; first, last, _ = part.indices(len(lane)); size = main['train_length'] + 1
+        near = lane[max(0, first - size):last]; rows = c.call('tiles_at', list=[list(q[:2]) for q in near])['tiles']
+        planned = {i for q in main.get('slots', []) for i in range(q[name][0], q[name][1] + size + 1)}; clear, since = 0, 0
+        for i, (q, r) in enumerate(zip(near, rows), max(0, first - size)):
+            track = int(planner.TRACK[q[2], q[3]]); bits = {k for k in range(6) if r[6] >> k & 1} if r[0] >> 4 == planner.RAIL and r[6] >> 6 < 2 else set()
+            clear, since = max(0, clear - 1), since + 1
+            if bits - {track, half.get(track)}: clear = size  # another line joins or leaves here
+            signal = r[6] >> 6 == 1 and bool(r[4] >> 4 & builder.SIGNAL_MASK[track]) if bits else False
+            if signal: since = 0
+            if signal or q[4] or not bits or clear or i in planned or i < first or since < CLOSE: continue
+            since = 0; steps.append({'name': 'signal', 'args': {'tile': list(q[:2]), 'track': track}, 'facing': int(q[3]), 'line': 'station_' + 'ab'[which]})
+    return steps
 
 
 def reserved(info):
@@ -235,6 +261,30 @@ def reserved(info):
     if not info.get('kind'): return set()
     place = Place(info); L, end = info['full_length'], info['high']
     return footprint(info['kind'], place, L, info['stages'][-1], end)
+
+
+def reached(land, tile, d):
+    """Every (tile, in, out) that a train entering `tile` in direction d can reach, with one-way signals and without turns of 90 degrees."""
+    todo, seen = [(tuple(tile), d, None)], set()
+    while todo:
+        (x, y), d, before = todo.pop()
+        if not (land.x0 <= x < land.x0 + land.w and land.y0 <= y < land.y0 + land.h): continue
+        t = land.rows[(y - land.y0) * land.w + x - land.x0]; rail = t[0] >> 4 == planner.RAIL and t[6] >> 6 < 2
+        for e in range(4):
+            track = int(planner.TRACK[d, e])
+            if t[0] >> 4 == builder.TILE_STATION: ok = e == d
+            else: ok = rail and track >= 0 and t[6] >> track & 1 and not (before not in (None, d) and e == (before + 2) % 4)
+            if not ok or ((x, y), d, e) in seen: continue
+            if rail and t[6] >> 6 == 1 and (have := t[4] >> 4 & builder.SIGNAL_MASK[track]) and not have & builder.SIGNAL_BIT[track, e]: continue
+            seen.add(((x, y), d, e)); todo.append(((x + int(planner.DX[e]), y + int(planner.DY[e])), e, d))
+    return seen
+
+
+def cut_off(c, info):
+    """What trains cannot reach from the platforms of a through station: [(row, 'line' or 'depot')]. Empty when all is well."""
+    place = Place(info); land = Land(c, place); d = place.d; goals = {'line': (place.at(6, 1), d, d), 'depot': (place.at(4, 1), d, (d + 1) % 4)}
+    found = {v: reached(land, place.at(-place.length, v), (d + 2) % 4) for v in place.rows}
+    return [(v, k) for v in place.rows for k, g in goals.items() if g not in found[v]]
 
 
 # -- building -----------------------------------------------------------------
@@ -301,7 +351,9 @@ def build_stage(b, plan, job):
         for s in place_now.steps([q for part in p.values() for q in part], plan['railtype'], ''):
             if s['name'] == 'track': b.tracks.setdefault(tuple(s['args']['tile']), set()).add(s['args']['track'])
     for name, part in job['phases']:
-        if name == 'old way out': close_old_way(b, place, part)
+        if name == 'old way out':
+            if bad := cut_off(b.c, job['after']): raise Halt('failed', f'the new way out does not lead everywhere, so the old one stays open: {bad}')
+            close_old_way(b, place, part)
         elif part:
             r = b.build({'steps': part})
             if r['status'] != 'done': raise Halt(r['status'], f"{name}: {r.get('reason')}", tile=r.get('avoid'))
@@ -310,7 +362,8 @@ def build_stage(b, plan, job):
 
 # -- how full is it? ----------------------------------------------------------
 # Trains a month one station handles, measured in a test world at 112 km/h: {(kind, platforms): (3-tile trains, 7-tile trains)}. See docs/stations.md.
-MEASURED = {("old", 2): (5.6, 4), ("ends", 4): (5.7, 4), ("through", 2): (5.6, 4), ("through", 4): (6.5, 5), ("through", 6): (7, 5)}
+MEASURED = {("old", 2): (5.6, 3.9), ("ends", 4): (5.7, 3.9), ("through", 2): (7.5, 4.5), ("through", 4): (7.1, 4.5)}  # (kind, platforms): trains a month of 3 and of 7 tiles; the 4.5 is an estimate
+OFFERED = 2                        # platforms of the largest stage offered: with 4, single trains stood still for months in the test, cause not known yet
 DAY = 74                           # ticks
 PAYBACK = 4                        # years
 SHARED = 3                         # sources on one end station: time for a separate way in and out
@@ -370,14 +423,37 @@ def look(c, state, trains=None, tick=None):
         last = {}
         for v in trains:
             if sid not in v['stops']: continue
-            k = str(v['id']); last[k] = v['last_station']; m['arrived'] += v['last_station'] == sid and m['last'].get(k, sid) != sid
+            k = str(v['id']); last[k] = v.get('last_station'); m['arrived'] += last[k] == sid and m['last'].get(k, sid) != sid
         m['waited'] += (tick - m['seen']) * len(queue(trains, sid, approach(plan, which))); m['last'], m['seen'] = last, tick
         if tick - m['since'] > DAY * 240: m['since'] += (tick - m['since']) // 2; m['arrived'] /= 2; m['waited'] /= 2  # old numbers count for less and less
-        q['meter'] = m
+        q['meter'] = m; prove(q, sid, plan['stations'][which]['town'], trains, tick)
     keep(n)
 
 
+def prove(q, sid, name, trains, tick):
+    """After a rebuild: does a train that was loaded or unloaded here reach the next station? Lost trains are reported at once."""
+    p = q.get('proof')
+    if p is None or p.get('done'): return
+    p.setdefault('since', tick); left = p.setdefault('left', {})
+    for v in trains:
+        if sid not in v['stops']: continue
+        k, now = str(v['id']), v.get('last_station')
+        if v.get('lost') and k in left and not p.get('lost'): p['lost'] = True; w.log(f'{name}: a train is lost since the station was rebuilt. No other station is enlarged.')
+        if now == sid and not v.get('loading') and v.get('speed'): left[k] = v.get('load', 0)
+        elif k in left and now != sid and not v.get('lost'): p['done'] = True; w.log(f'{name}: the first train after the rebuild reached the next station with {left[k]} units.'); return
+    if tick - p['since'] > DAY * 300 and not p.get('late'): p['late'] = True; w.log(f'{name}: no train reached the next station in 300 days after the rebuild.')
+
+
+def proving(): return [sid for sid, q in notes().items() if 'proof' in q and not q['proof'].get('done')]
+
+
 def visitors(world, sid): return [v for v in world.trains if sid in v['stops'] and not v['stopped']]
+
+
+def waits_for_platform(world, sid, line):
+    """Whether more platforms at a loading station would help: a full train load is waiting. Otherwise the trains queue for cargo."""
+    size = next((e['capacity'] for e in world.engines if e['id'] == line['train']['wagon']), 0) * line['train']['wagons']
+    return any(g[1] >= max(1, size) for q in world.stations if q['id'] == sid for g in q['cargo'] if g[0] == line['cargo'])
 
 
 def fullness(world, sid, line, which, plan, meter):
@@ -387,8 +463,9 @@ def fullness(world, sid, line, which, plan, meter):
     speed = min((kinds[v['engine']]['speed'] for v in trains if v['engine'] in kinds), default=112)
     can = capacity(info.get('kind') or 'old', info['platforms'], tiles, speed); trip = 2.4 * plan['stats']['distance'] / (economy.TILES_A_DAY * speed * .85) + 10
     month = len(trains) * 30.4 / trip; waits = len(queue(trains, sid, approach(plan, which))) / max(month / 30.4, .01) if trains else 0  # one look: trains waiting / trains a day
+    if which == 0 and not waits_for_platform(world, sid, line): waits = 0
     if meter and meter['seen'] - meter['since'] >= DAY * 60 and meter['arrived'] >= 3:
-        days = (meter['seen'] - meter['since']) / DAY; month = meter['arrived'] / days * 30.4; waits = meter['waited'] / DAY / meter['arrived']; trip = max(10, len(trains) * 30.4 / month)
+        days = (meter['seen'] - meter['since']) / DAY; month = meter['arrived'] / days * 30.4; waits = meter['waited'] / DAY / meter['arrived'] if which or waits_for_platform(world, sid, line) else 0; trip = max(10, len(trains) * 30.4 / month)
         full = max(month / can, min(1, WARN * waits / PATIENT))
     else: full = month / can  # one look at the queue proves nothing yet
     return {'can': round(can, 1), 'trains': len(trains), 'tiles': tiles, 'speed': speed, 'trip': trip, 'month': round(month, 1), 'waits': round(waits, 1), 'full': round(full, 2)}
@@ -419,6 +496,7 @@ def status(c, state, more=0, world=None):
         try:
             shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
             for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])):
+                if len(shape['stages'][i]) > OFFERED: break
                 can = capacity(shape['kind'], len(shape['stages'][i]), use['tiles'], use['speed'])
                 if can < use['can'] * 1.1: continue
                 job = plan_stage(c, plan, which, shape, i); room = max(0, int((can * WARN - use['month']) * trip / 30.4))
@@ -438,6 +516,7 @@ def status(c, state, more=0, world=None):
 def options(c, state):
     """For options.py: the stations worth enlarging now."""
     from options import Option
+    if proving(): return []  # first see that trains get through the last one
     return [Option('station', r['reason'], r['price'], r['gain'], 0, 'stations', {'job': r['job'], 'line': r['line']}) for r in status(c, state) if r['advice'] == 'enlarge']
 
 
@@ -465,16 +544,45 @@ def do(c, option, state=None):
     return finish(c, sid, world)
 
 
-def unfinished(): return [sid for sid, q in notes().items() if 'job' in q]
+def unfinished(): return [sid for sid, q in notes().items() if 'job' in q] + [sid for sid in first_rings() if 'job' not in notes().get(sid, {})]
+
+
+def first_rings():
+    """Stations of the first version, whose return track joins too late to turn into the depot."""
+    f = config.DATA / 'play.json'; state = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {'lines': []}
+    return {str(sid): (line, which, plan) for sid, (line, which, plan) in places(state).items() if (s := plan['stations'][which]).get('kind') == 'through' and s.get('ring') != 2}
+
+
+def mend(c, sid, world):
+    """Lead the return track of such a station into the departing lane one tile earlier, so that every train can turn into the depot."""
+    line, which, plan = first_rings()[str(sid)]; info = plan['stations'][which]; place = Place(info); land = Land(c, place); rt = plan['railtype']
+    pieces = return_track(info['high']); new = {place.at(*q[0]) for q in pieces if q[0][1] > 1 and q[0][1] <= info['high']}
+    for t in new:
+        if not land.free(t) and land[t][0] >> 4 != planner.RAIL: raise NoRoom(f'{t} is not free')
+    steps = levelling(land, {t for t in new if land.free(t)}, land[tuple(info['tile'])][8])[0]
+    # From the lane outwards: the new way opens only with its last piece.
+    track = json.loads(json.dumps(steps + place.steps(pieces, rt, 'station_' + 'ab'[which]), default=w.plain)); cost = price(c, track, unit_prices(c, land, rt))
+    b = Crew(c, int(cost * 1.25 + 2_000), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=0, log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
+    b.railtype = rt; ring = pieces_through(info['length'], info['rows'], info['high'])
+    known = [((u, v), a, z, 0) for u in (2, 3) for v in range(1, info['high'] + 2) for a, z in ((M, F), (M, M), (F, M), (F, F))]
+    b.use({'steps': place.steps([q for part in ring.values() for q in part] + THROAT + known, rt, '')})
+    r = b.build({'steps': track})
+    if r['status'] != 'done': raise Halt(r['status'], f"return track: {r.get('reason')}", tile=r.get('avoid'))
+    after = info | {'ring': 2}
+    if bad := cut_off(c, after): raise Halt('failed', f'the new way out does not lead everywhere: {bad}')
+    record({'before': info, 'after': after}); n = notes(); n.setdefault(str(sid), {})['proof'] = {}; keep(n)
+    w.log(f"{info['town']}: trains can reach the depot again, spent {b.spent:,}"); return b.spent
 
 
 def finish(c, sid, world=None):
     """Build a stage that was written down, from the start or after an interruption, then record the new station in the files of its lines."""
     from world import World
-    world = world or World(c); job = notes()[str(sid)]['job']; f = config.DATA / f"line_{job['line']}.json"; plan = json.loads(f.read_text(encoding='utf-8'))
+    world = world or World(c)
+    if 'job' not in notes().get(str(sid), {}): return mend(c, sid, world)
+    job = notes()[str(sid)]['job']; f = config.DATA / f"line_{job['line']}.json"; plan = json.loads(f.read_text(encoding='utf-8'))
     b = Crew(c, int(job['price'] * 1.25 + 2_000), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=int(world.reserve),
              log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
-    spent = build_stage(b, plan, job); record(job); n = notes(); q = n[str(sid)]; q.pop('job'); q.pop('meter', None); q['spent'] = q.get('spent', 0) + spent; keep(n)
+    spent = build_stage(b, plan, job); record(job); n = notes(); q = n[str(sid)]; q.pop('job'); q.pop('meter', None); q['proof'] = {}; q['spent'] = q.get('spent', 0) + spent; keep(n)
     w.log(f"{job['after']['town']}: {job['after']['platforms']} platforms of {job['after']['length']} tiles, spent {spent:,}"); return spent
 
 
