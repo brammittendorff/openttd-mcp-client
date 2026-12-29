@@ -660,6 +660,12 @@ def trains_of(world, line):
 def track_cost(q): return q.setdefault('track_cost', max(5_000, q['capital'] - q['trains'] * q['train_cost']))
 
 
+def queue(line, mine):
+    """Whether trains already wait for each other's cargo: two stand loading at the source, and an empty one stands behind them."""
+    return (sum(v.get('loading', False) and v['last_station'] == line['stations'][0] for v in mine) >= 2
+            and any(v.get('speed') == 0 and not (v.get('loading') or v['stopped'] or v.get('load') or v.get('order')) for v in mine))
+
+
 def stuck(world, line, end=None):
     """Why a line must not get more trains now, or ''. Trains that stand in a station are loading and do not count. end: only look at trains waiting near this station."""
     inside = lambda t: any(s['tile'][0] <= t[0] < s['tile'][0] + s.get('w', 1) and s['tile'][1] <= t[1] < s['tile'][1] + s.get('h', 1) for s in world.stations)
@@ -746,6 +752,7 @@ def train_options(world, state, closed=()):
         rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
         if room < 1 or waiting < cap and lost < 2 * cap: continue
         if waiting < cap and q['adds']: continue  # the rating follows slowly: without cargo in sight the last train must have made its round first
+        if waiting < 2 * cap and queue(q, mine): continue  # the last one brought nothing more
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue

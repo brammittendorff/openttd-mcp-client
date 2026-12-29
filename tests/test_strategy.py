@@ -399,6 +399,12 @@ class FirstLine(unittest.TestCase):
         lane = json.loads((config.DATA / f"mainline_{id_}.json").read_text())["lanes"]["out"]; mid = list(lane[len(lane) // 2][:2])
         for v in g.veh.values(): v["tile"], v["stopped"] = mid, False
 
+    def test_no_more_trains_when_one_waits_behind_two_that_load(self):
+        at = lambda **k: {"loading": False, "last_station": 8, "speed": 0, "stopped": False, "load": 0, "order": 0} | k; line = {"stations": [7, 8]}; two = [at(loading=True, last_station=7)] * 2
+        self.assertTrue(strategy.queue(line, [*two, at()]))
+        for other in (at(speed=40), at(load=20, order=2), at(stopped=True)): self.assertFalse(strategy.queue(line, [*two, other]))
+        self.assertFalse(strategy.queue(line, [two[0], at()]))
+
     def test_the_tracks_before_the_platforms_belong_to_the_line(self):
         plan = {"mainline": {"lanes": {}}, "stations": [], "steps": [{"name": "track", "args": {"tile": [5, 6], "track": 0}}, {"name": "bridge", "args": {"tile": [9, 6], "end": [12, 6]}}]}
         self.assertEqual(strategy.footprint(plan), {(5, 6), (9, 6), (12, 6)})
