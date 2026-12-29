@@ -261,7 +261,7 @@ def main_line(c, world, say):
         if isinstance(d, str) or not d.offer.double: continue
         lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']])
         d.price = price; d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
-        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth - o.bonus); d.total = d.offer.worth + .6 * sum(q[0] for q in d.along); found.append(d)
+        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth_at(.8) - o.bonus); d.total = d.offer.worth + .6 * sum(q[0] for q in d.along); found.append(d)
         say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}, {d.plan['stats']['distance']} tiles: earns about {d.offer.net:,.0f} a year itself, {len(d.along)} more sources can join"
             + (': ' + ', '.join(f"{q[1]['name']} ({q[2]} tiles off)" for q in d.along) if d.along else '') + '.')
     # The first line pays for all that follows, so it must earn its price back nearly as fast as the best one.
@@ -278,7 +278,7 @@ def set_goal(state, cargo, place):
 SAVE = 120        # days: how long the bot saves at most for a better line
 
 
-def choose(c, world, say=print, most=3, memory=None):
+def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     """The lines that together earn most for the money there is, and why. No line when saving a little for a better one pays more."""
     if memory is not None and day_of(world.status) - memory.setdefault('since', day_of(world.status)) < 2 * SAVE: world.ahead = max(0, daily(world)) * SAVE
     say('Lines:'); found = survey(c, world, 12, say)
@@ -295,10 +295,11 @@ def choose(c, world, say=print, most=3, memory=None):
     if world.ahead:  # everything on one scale: years until the price is back, the time to save for it included
         wait = lambda o: (o.need - world.spendable) / income / 365
         dear = [(o.payback + wait(o), wait(o) * 365, o, d) for d in found for o in d.offers if world.spendable < o.need <= world.spendable + world.ahead]
-        if dear and (not picks or min(dear, key=lambda q: q[0])[0] < .9 * picks[0].offer.payback):
+        if dear and min(dear, key=lambda q: q[0])[0] < min(.9 * picks[0].offer.payback if picks else math.inf, versus):
             pay, days, o, d = min(dear, key=lambda q: q[0]); memory['short'] = max(1_000, o.need - world.spendable)
             return [], (f"Saving about {days:.0f} days for {d.src['name']} - {d.dst['name']}: {o.capital:,.0f}, earns about {o.net:,.0f} a year and is back in {pay:.1f} years"
                         + (f"; {picks[0].src['name']} - {picks[0].dst['name']} for {picks[0].offer.capital:,.0f} would take {picks[0].offer.payback:.1f}." if picks else '.'))
+    if picks and picks[0].offer.payback > versus: return [], 'No line pays back faster than what can be done on the lines there are.'
     if not picks: return [], 'No line would earn enough to be worth its price.'
     return picks, 'Best return for the money there is now' + (f': {len(picks)} lines together earn more than one.' if len(picks) > 1 else '.')
 
@@ -529,6 +530,11 @@ def give_up(c, line, reason):
         except Exception as e: w.log('its branch stays where it is:', e)
 
 
+def rest_until(c, memory):
+    """Look again when there is clearly more money than now, or after two months."""
+    world = World(c); memory.update(looked=day_of(world.status), money=(world.money - world.loan) + memory.pop('short', max(5_000, .15 * world.spendable))); return world
+
+
 def spread_out(world, state, memory):
     """When trains keep queuing for a shared destination and it cannot be enlarged any more, the next sources go to a second one."""
     goals = {i for ids in state.get('goals', {}).values() for i in ids if str(i) not in state.get('full', {})}; now = day_of(world.status); seen = memory.setdefault('queues', {})
@@ -578,13 +584,20 @@ def grow(c, state, memory):
     pick, later, wait = options.rank(train_options(world, state, closed) + options.offered(c, world, state, memory), world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
     if pick and pick.payback < PAYBACK and not later:
-        w.log(f'{pick.text}: about {pick.price:,.0f}, earns about {pick.gain:,.0f} a year and pays back in {pick.payback:.1f} years.')
+        quiet = []; limit = pick.payback / (options.SEPARATE if pick.kind == 'hook' else 1)
+        # Something that takes long to pay back is compared with a new line first.
+        if limit > 1 and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory, limit):
+            w.log(quiet[-2] if quiet[-1].startswith('Nothing') else quiet[-1])
+            if 'short' in memory: rest_until(c, memory)
+            else: looked_after(memory)
+            return
+        world.ahead = 0; w.log(f'{pick.text}: about {pick.price:,.0f}, earns about {pick.gain:,.0f} a year and pays back in {pick.payback:.1f} years.')
         options.do(c, pick, state) if pick.maker else add_trains(c, pick, state)
         looked_after(memory); return
     if spread_out(world, state, memory): return
     quiet = []
     if not later and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory): w.log(quiet[-1]); looked_after(memory); return
-    world = World(c); memory.update(looked=day_of(world.status), money=(world.money - world.loan) + memory.pop('short', max(5_000, .15 * world.spendable)))
+    world = rest_until(c, memory)
     if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
     # With this much cash any line could be built, so nothing is worth it: the bank gets its money back.
     if world.loan and world.steady and world.spendable > .5 * world.most_loan: bank(crew(c, 0, world.reserve), world.reserve - world.money)
@@ -625,15 +638,19 @@ def start(c, act):
     return True
 
 
-def expand(c, act, state, say, most=3, memory=None):
-    """Choose and build up to `most` lines for the money there is. True when something was built."""
+def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
+    """Choose and build up to `most` lines for the money there is. True when something was built.
+
+    versus: years in which something else pays back; a line must do better. True as well when it is worth saving for one that does.
+    """
     built, tries = 0, 0
     while tries < 5 and built < most:
-        world = World(c); picks, why = choose(c, world, say, most - built, memory)
+        world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         picks = [d for d in picks if d.offer.net * PAYBACK > d.offer.capital]
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:
             if not built: say('Nothing is built.')
+            if versus < math.inf and why.startswith('Saving'): return True
             break
         for d in picks:
             o = d.offer; (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")

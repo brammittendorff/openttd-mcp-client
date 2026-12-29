@@ -76,6 +76,9 @@ def offered(c, world, state, memory):
     return out
 
 
+SEPARATE = 1.25   # a separate line must pay back this much faster than a hook-up on a main line: that one makes the main line busier, not the map
+
+
 def rank(found, money, daily, longest=90):
     """(option to take now, option worth saving for, days to save). Fastest payback first; saving only when it wins including the wait."""
     now = min((o for o in found if o.price <= money), key=lambda o: o.payback, default=None)

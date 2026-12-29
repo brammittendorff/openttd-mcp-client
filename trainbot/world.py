@@ -49,6 +49,11 @@ class World:
     @property
     def borrowable(self): return 0 if self.steady else max(0, self.most_loan - self.loan)
 
+    @property
+    def scarce(self):
+        """What a pound could earn elsewhere in a year: much while the company has little, little once cash piles up."""
+        return min(.5, max(.15, .5 * self.most_loan / max(self.spendable, 1)))
+
     ahead = 0  # money that will be there soon and may be planned with, but not spent yet
 
     @property

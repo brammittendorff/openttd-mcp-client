@@ -30,7 +30,7 @@ class Offer:
     """One way to run a line, with what it costs and earns in a year."""
     engine: dict; wagon: dict; wagons: int; trains: int; double: bool; length: int
     capital: float = 0; net: float = 0; carried: float = 0; days: float = 0; train_cost: float = 0; first: float = 0
-    score: float = field(default=-math.inf); bonus: float = 0
+    score: float = field(default=-math.inf); bonus: float = 0; rate: float = .2
 
     @property
     def need(self):
@@ -45,7 +45,9 @@ class Offer:
     @property
     def worth(self):
         """Profit a year, less for a late start and for the money it keeps from other uses."""
-        return self.net * max(.1, 1 - self.first / HORIZON) - .2 * self.capital + self.bonus
+        return self.worth_at(self.rate)
+
+    def worth_at(self, rate): return self.net * max(.1, 1 - self.first / HORIZON) - rate * self.capital + self.bonus
 
     def words(self):
         return (f"{self.trains} x {self.engine['name']} with {self.wagons} {self.wagon['name']}, {'double' if self.double else 'single'} track, "
@@ -62,7 +64,7 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
     cargo, wagon = world.cargos[cargo_id], world.wagon(railtype, cargo_id)
     if wagon is None: return
     room, slope, load = platform * 16, world.limits['slope'], wagon['capacity']
-    max_trains = min(max_trains, world.slots)
+    max_trains, rate = min(max_trains, world.slots), world.scarce
     full = wagon['weight'] + load * cargo['weight'] / 16
     money = max(world.spendable + world.ahead, 1)
     for e in world.locomotives(railtype):
@@ -82,7 +84,7 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
                     # The station rating falls while no train stands there (measured: about 35% with one train that is away for 90 days).
                     rating = max(.25, .75 - .0045 * away); fill = cap / max(supply / 30.4 * rating, .01)
                     possible = k * cap * 365 / trip; carried = min(possible, supply * 12 * rating)
-                    o = Offer(e, wagon, n, k, double, platform, days=trip, carried=carried, first=(stop if both else fill) + there + stop)
+                    o = Offer(e, wagon, n, k, double, platform, rate=rate, days=trip, carried=carried, first=(stop if both else fill) + there + stop)
                     if both: carried *= 2; o.carried = carried
                     o.train_cost = e['cost'] + n * wagon['cost']; o.capital = line_cost(double) + k * o.train_cost
                     life = max(5, e['life'] / 365)
