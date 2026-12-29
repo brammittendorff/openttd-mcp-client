@@ -168,14 +168,23 @@ for _s in range(15):
         elif _s in (1, 2, 4, 8): HEAD[_s, _o] = 0 if _s & _SIDE[_o] else -1
         else: HEAD[_s, _o] = 1
 RUN = 8  # tiles since the last curve, capped; a 7 tile train then never bends twice
+WHOLE = 64  # bit in the allowed tracks: nothing else is on the tile, so a bridge may start here
+APART = 150  # price of every tile where the two lanes would not lie next to each other: only an obstacle is worth that
+# Slopes on which one tile can hold both parallel halves of a diagonal pair.
+DOUBLE_OK = np.array([s < 16 and SLOPE_OK[s] == 63 for s in range(256)])
 
 
 @njit(cache=True)
-def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, sx, sy, sd, gx, gy, gd, limit):
+def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_span, apart, sx, sy, sd, gx, gy, gd, limit):
+    """allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
     ddx = (-1, 0, 1, 0)
     ddy = (0, 1, 0, -1)
-    h, w = free.shape
+    h, w = allow.shape
     per = 4 * 3 * RUN
+
+    def partner(x, y, d, tr):
+        px, py = x + ddx[(d + 3) % 4], y + ddy[(d + 3) % 4]
+        return 0 <= px < w and 0 <= py < h and (pair[py, px] >> tr & 1) == 1
     best = np.full(h * w * per, 2**31 - 1, np.int32)
     parent = np.full(h * w * per, -1, np.int32)
     span = np.zeros(h * w * per, np.int8)
@@ -207,17 +216,20 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, sx, sy
             if d == gd:
                 return s, best[s], parent, span
             continue
-        if not free[y, x]:
+        if not allow[y, x]:
             continue
-        g = best[s]
+        g = best[s] + extra[y, x]
         for turn in (0, 1, -1):  # new heading is 2d + turn
             bend = abs(turn - rel)
             if bend > 1:
                 continue  # 90 degrees
             e = (d + turn) % 4
-            if not slope_ok[slope[y, x]] >> track[d, e] & 1:
+            if not allow[y, x] >> track[d, e] & 1:
                 continue
             c = (10 if turn == 0 else 7) + (8 if slope[y, x] else 0) + (3 if trees[y, x] else 0)
+            # Moved one tile to the left, the same track is the partner lane; on a right-hand curve piece both halves share this tile.
+            if apart and not (partner(x, y, d, track[d, e]) and partner(x, y, e, track[d, e]) and (turn != 1 or double[y, x])):
+                c += apart
             nrun = min(run + 1, RUN - 1)
             if bend:
                 c += 5 + 12 * (RUN - 1 - run)
@@ -233,6 +245,8 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, sx, sy
                 span[ns] = 0
                 heapq.heappush(heap, (g + c + est(nx, ny), ns))
         # bridge: this tile is the first head
+        if not allow[y, x] & WHOLE:
+            continue
         base = head[slope[y, x], (d + 2) % 4]
         if base < 0:
             continue
@@ -248,9 +262,15 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, sx, sy
             nx, ny = ex + ddx[d], ey + ddy[d]
             if not (0 <= nx < w and 0 <= ny < h):
                 break
-            if not free[ey, ex] or head[slope[ey, ex], d] < 0 or z[ey, ex] + head[slope[ey, ex], d] != base:
+            if not allow[ey, ex] & WHOLE or head[slope[ey, ex], d] < 0 or z[ey, ex] + head[slope[ey, ex], d] != base:
                 continue
-            c = 60 + 14 * (n + 2) + (25 * (n - 9) if n > 9 else 0) + (40 if n == 1 else 0) + (8 if slope[y, x] else 0) + (8 if slope[ey, ex] else 0)
+            side = 0
+            if apart:  # the partner needs its own bridge beside this one
+                if not partner(x, y, d, 6):
+                    side = apart
+                if not partner(ex, ey, d, 6):
+                    side += apart
+            c = side + extra[ey, ex] + 60 + 14 * (n + 2) + (25 * (n - 9) if n > 9 else 0) + (40 if n == 1 else 0) + (8 if slope[y, x] else 0) + (8 if slope[ey, ex] else 0)
             nrun = min((0 if bend else run) + n + 2, RUN - 1)
             if bend:
                 c += 5 + 12 * (RUN - 1 - run)
@@ -287,28 +307,41 @@ def self_clash(pieces):
     return None
 
 
-def find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, retries=8):
+def allowed(grid, free):
+    """Tracks that may be laid per tile, as bits, plus WHOLE; 0 where nothing may be built."""
+    return np.where(free, SLOPE_OK[grid["slope"].astype(np.int64)] | WHOLE, 0)
+
+
+def find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, retries=8, pair=None, extra=None):
     """A line that never crosses itself: every tile where it would is closed and the search runs again."""
     for _ in range(retries):
-        pieces = _find_line(grid, kind, free, over, start, sd, goal, gd, margin)
+        pieces = _find_line(grid, kind, free, over, start, sd, goal, gd, margin, pair, extra)
         clash = pieces and self_clash(pieces)
         if not clash:
             return pieces
         free, over = free.copy(), over.copy()
-        free[clash[1], clash[0]] = over[clash[1], clash[0]] = False
+        free[clash[1], clash[0]] = over[clash[1], clash[0]] = 0
     return None
 
 
-def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70):
-    """Pieces from `start` (first tile to lay, entered going sd) until about to enter `goal` going gd."""
+def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None, extra=None):
+    """Pieces from `start` (first tile to lay, entered going sd) until about to enter `goal` going gd.
+
+    free: free tiles, or the tracks allowed per tile. pair: the same for a second lane that has to fit on the left.
+    """
     h, w = free.shape
+    allow = allowed(grid, free) if free.dtype == bool else free
+    none = np.zeros(free.shape, np.int64)
+    pair, extra, apart = none if pair is None else pair, none if extra is None else extra, 0 if pair is None else APART
     for m in (margin, margin * 3):
         x0, x1 = max(0, min(start[0], goal[0]) - m), min(w, max(start[0], goal[0]) + m + 1)
         y0, y1 = max(0, min(start[1], goal[1]) - m), min(h, max(start[1], goal[1]) + m + 1)
         cut = np.s_[y0:y1, x0:x1]
         s, cost, parent, span = _search(
-            np.ascontiguousarray(free[cut]), np.ascontiguousarray(over[cut]), np.ascontiguousarray(grid["slope"][cut].astype(np.int64)),
-            np.ascontiguousarray(grid["z"][cut].astype(np.int64)), np.ascontiguousarray(kind[cut] == TREES), TRACK, SLOPE_OK, HEAD, MAX_SPAN,
+            np.ascontiguousarray(allow[cut].astype(np.int64)), np.ascontiguousarray(over[cut]), np.ascontiguousarray(grid["slope"][cut].astype(np.int64)),
+            np.ascontiguousarray(grid["z"][cut].astype(np.int64)), np.ascontiguousarray(kind[cut] == TREES),
+            np.ascontiguousarray(extra[cut].astype(np.int64)), np.ascontiguousarray(pair[cut].astype(np.int64)),
+            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, MAX_SPAN, apart,
             start[0] - x0, start[1] - y0, sd, goal[0] - x0, goal[1] - y0, gd, 40_000_000)
         if cost >= 0:
             break
@@ -331,6 +364,63 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70):
     return pieces
 
 
+# -- two lanes, one main line ----------------------------------------------
+def step(t, d, n=1):
+    return int(t[0] + DX[d] * n), int(t[1] + DY[d] * n)
+
+
+def piece_tiles(p):
+    return [step(p["tile"], p["d"], k) for k in range(p["span"] + 2)] if p["kind"] == "bridge" else [tuple(int(v) for v in p["tile"])]
+
+
+def beside(pieces):
+    """Tiles directly on the left of a lane, where the lane of the other direction belongs (trains keep to the right)."""
+    out = set()
+    for p in pieces:
+        for t in piece_tiles(p):
+            out |= {step(t, (p["d"] + 3) % 4), step(t, (p["e"] + 3) % 4)}
+        if p["kind"] == "track" and p["e"] == (p["d"] + 1) % 4:
+            out.add(tuple(int(v) for v in p["tile"]))  # the other half of the same tile
+    return out
+
+
+def allow_beside(grid, free, pieces):
+    """Tracks the second lane may use once the first is laid: the free half of a diagonal tile stays open."""
+    allow, half = allowed(grid, free), {UPPER: LOWER, LOWER: UPPER, LEFT: RIGHT, RIGHT: LEFT}
+    for p in pieces:
+        for x, y in piece_tiles(p):
+            allow[y, x] = 1 << half[p["track"]] if p["kind"] == "track" and p["track"] in half and DOUBLE_OK[grid["slope"][y, x]] and allow[y, x] else 0
+    return allow
+
+
+def apart_tiles(out, back):
+    """Tiles of the second lane that do not lie next to the first."""
+    near = beside(out)
+    return [t for p in back for t in piece_tiles(p) if t not in near]
+
+
+SLOT = 8  # tiles of straight, flat, paired track where a branch can leave and join
+
+
+def junction_slots(grid, out, back, length, every=20):
+    """Places for a branch, as piece ranges [first, last] of both lanes, clear of the stations by the length of a train."""
+    flat = lambda p: p["kind"] == "track" and p["d"] == p["e"] and grid["slope"][p["tile"][1], p["tile"][0]] == 0
+    where = {tuple(map(int, p["tile"])): j for j, p in enumerate(back) if flat(p)}
+    slots, i = [], length + 2
+    while i + SLOT + 2 * (length + 1) < len(out):
+        part = out[i:i + SLOT]
+        other = [where.get(step(p["tile"], (p["d"] + 3) % 4)) for p in part]
+        level = len({int(grid["z"][p["tile"][1], p["tile"][0]]) for p in part}) == 1
+        if all(map(flat, part)) and level and None not in other and other == list(range(other[0], other[0] - SLOT, -1)) \
+                and other[-1] > length + 2 and other[0] + 2 * (length + 1) < len(back):
+            slots.append({"out": [i, i + SLOT - 1], "back": [other[-1], other[0]], "dir": int(part[0]["d"]),
+                          "first": list(map(int, part[0]["tile"])), "last": list(map(int, part[-1]["tile"]))})
+            i += every
+        else:
+            i += 1
+    return slots
+
+
 # -- plan assembly ---------------------------------------------------------
 def signal_cycles(d, e):
     """rail_cmd.cpp starts a path signal on KillFirstBit(SignalOnTrack), which serves headings N, NE, E and SE.
@@ -341,8 +431,17 @@ def signal_cycles(d, e):
     return 0 if heading in (7, 0, 1, 2) else 1
 
 
-def bridge_type(span):
-    """Tubular silicon needs a span of 2 or more; the steel girder is the fastest for a single tile."""
+def bridge_type(span, bridges=None, speed=0):
+    """The cheapest bridge that does not slow a train of this speed much. bridges: rows [id, speed, shortest, longest, price].
+
+    Without a list: tubular silicon needs a span of 2 or more; the steel girder is the fastest for a single tile.
+    """
+    if bridges is not None:
+        fit = [b for b in bridges if b[2] <= span <= b[3]]
+        if not fit:
+            raise PlanError(f"no bridge type spans {span} tiles")
+        quick = [b for b in fit if b[1] >= 0.6 * speed]
+        return min(quick, key=lambda b: b[4])[0] if quick else max(fit, key=lambda b: b[1])[0]
     return 12 if span >= 2 else 9
 
 
@@ -375,38 +474,51 @@ def _station_steps(s, rt, line):
     return station, throat, depot, signals, info
 
 
-def _line_steps(pieces, rt, line):
+def _line_steps(pieces, rt, line, bridges=None, speed=0):
     out = []
     for p in pieces:
         if p["kind"] == "track":
             out.append(_track(p["tile"], p["track"], rt, line))
         else:
             out.append({"name": "bridge", "args": {"tile": list(p["tile"]), "end": list(p["end"]),
-                                                   "bridge": bridge_type(p["span"]), "railtype": rt}, "line": line})
+                                                   "bridge": bridge_type(p["span"], bridges, speed), "railtype": rt}, "line": line})
     return out
 
 
-def _line_signals(pieces, line, length):
-    """One-way signals at least a train length + 1 apart (16 units a tile, 8 for a diagonal half tile)."""
+def _line_signals(pieces, line, length, slots=()):
+    """One-way signals at least a train length + 1 apart (16 units a tile, 8 for a diagonal half tile).
+
+    A slot gets a signal right before it and none until a whole train fits behind it, so nothing ever waits on a junction.
+    """
     gap = 16 * (length + 1)
     size = [16 * (p["span"] + 2) if p["kind"] == "bridge" else 16 if p["d"] == p["e"] else 8 for p in pieces]
     left = sum(size)
-    since, out = 16, []
-    for p, n in zip(pieces, size):
+    since, out, total = 16, [], left
+    first, clear = {a - 1 for a, _ in slots}, {i for a, b in slots for i in range(a, b + 1)}
+    for i, (p, n) in enumerate(zip(pieces, size)):
         since += n
         left -= n
-        if p["kind"] == "track" and since >= gap and left >= gap - 32:
+        if i in clear:
+            since = 0
+            continue
+        if p["kind"] == "track" and (since >= gap or i in first and total - left >= gap) and left >= gap - 32:
             out.append(_signal(p["tile"], p["d"], p["e"], line))
             since = 0
     return out
 
 
-def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), names=("A", "B"), radius=30, tries=6):
-    """Plan a route. Pass tiles that failed a dry run in `blocked` and call again to plan around them."""
+def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), names=("A", "B"), radius=30, tries=6,
+               sites=None, bridges=None, speed=0):
+    """Plan a route. Pass tiles that failed a dry run in `blocked` and call again to plan around them.
+
+    sites: two lists of Site to use instead of searching for houses. bridges, speed: see bridge_type.
+    """
     t0 = time.time()
     kind, free, over = masks(grid, blocked)
-    sa = find_sites(grid, free, kind, town_a, platform_len, town_b, radius)
-    sb = find_sites(grid, free, kind, town_b, platform_len, town_a, radius)
+    if sites is None:
+        sites = [find_sites(grid, free, kind, town_a, platform_len, town_b, radius),
+                 find_sites(grid, free, kind, town_b, platform_len, town_a, radius)]
+    sa, sb = sites
     for sites, name in ((sa, names[0]), (sb, names[1])):
         if not sites:
             raise PlanError(f"no flat free station site within {radius} tiles of {name}")
@@ -414,7 +526,7 @@ def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), nam
             s.town = name
     pairs = sorted(((i, j) for i in range(len(sa)) for j in range(len(sb))),
                    key=lambda p: (-(sa[p[0]].houses + sb[p[1]].houses), p))
-    a = b = out = back = None
+    best = None
     for attempt, (i, j) in enumerate(pairs[:tries], 1):
         a, b = sa[i], sb[j]
         if set(a.footprint()) & set(b.footprint()):
@@ -431,26 +543,35 @@ def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), nam
         f1 = f.copy()
         for x, y in a.runout(0) + b.runout(1):  # keep the approach of the second line open
             f1[y, x] = False
-        out = find_line(grid, kind, f1, o, a.at(n + 7, 1), a.d, b.at(n + 6, 0), (b.d + 2) % 4)
+        out = find_line(grid, kind, f1, o, a.at(n + 7, 1), a.d, b.at(n + 6, 0), (b.d + 2) % 4, pair=allowed(grid, f))
         if out is None:
             continue
         for p in out:
-            if p["kind"] == "track":
-                f[p["tile"][1], p["tile"][0]] = False  # flat rail may still be bridged over
-            else:
-                x, y = p["tile"]
-                d = p["d"]
-                close((int(x + DX[d] * k), int(y + DY[d] * k)) for k in range(p["span"] + 2))
-        back = find_line(grid, kind, f, o, b.at(n + 7, 1), b.d, a.at(n + 6, 0), (a.d + 2) % 4)
-        if back is not None:
+            if p["kind"] == "bridge":
+                close(piece_tiles(p))  # flat rail may still be bridged over
+        far = np.full(f.shape, APART, np.int64)
+        for x, y in beside(out):
+            if 0 <= y < far.shape[0] and 0 <= x < far.shape[1]:
+                far[y, x] = 0
+        back = find_line(grid, kind, allow_beside(grid, f, out), o, b.at(n + 7, 1), b.d, a.at(n + 6, 0), (a.d + 2) % 4, extra=far)
+        if back is None:
+            continue
+        apart = len(apart_tiles(out, back))
+        if best is None or apart < best[0]:
+            best = apart, a, b, out, back
+        if apart * 20 <= len(back):  # lanes together almost everywhere: no need to look at lesser sites
             break
-    if out is None or back is None:
+    if best is None:
         raise PlanError(f"no route found between {names[0]} and {names[1]} in {min(tries, len(pairs))} site pairs")
 
+    _, a, b, out, back = best
     st_a, th_a, dep_a, sig_a, info_a = _station_steps(a, railtype, "station_a")
     st_b, th_b, dep_b, sig_b, info_b = _station_steps(b, railtype, "station_b")
-    steps = st_a + st_b + th_a + th_b + _line_steps(out, railtype, "out") + _line_steps(back, railtype, "back") + dep_a + dep_b
-    steps += sig_a + sig_b + _line_signals(out, "out", platform_len) + _line_signals(back, "back", platform_len)
+    slots = junction_slots(grid, out, back, platform_len)
+    steps = st_a + st_b + th_a + th_b + _line_steps(out, railtype, "out", bridges, speed) + _line_steps(back, railtype, "back", bridges, speed) + dep_a + dep_b
+    steps += sig_a + sig_b + _line_signals(out, "out", platform_len, [s["out"] for s in slots])
+    steps += _line_signals(back, "back", platform_len, [s["back"] for s in slots])
+    lane = lambda pieces: [[*map(int, p["tile"]), int(p["d"]), int(p["e"]), p["span"] if p["kind"] == "bridge" else 0] for p in pieces]
 
     def stats(pieces):
         br = [p["span"] for p in pieces if p["kind"] == "bridge"]
@@ -461,9 +582,11 @@ def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), nam
 
     (ax, ay), (bx, by) = a.at(0, 0), b.at(0, 0)
     return {"railtype": railtype, "steps": steps, "stations": [info_a, info_b],
+            "mainline": {"version": 1, "drive": "right", "railtype": railtype, "train_length": platform_len,
+                         "lanes": {"out": lane(out), "back": lane(back)}, "slots": slots},
             "stats": {"out": stats(out), "back": stats(back), "distance": abs(ax - bx) + abs(ay - by), "steps": len(steps),
                       "signals": sum(s["name"] == "signal" for s in steps), "site_pairs_tried": attempt,
-                      "seconds": round(time.time() - t0, 1)}}
+                      "not_adjacent": len(apart_tiles(out, back)), "slots": len(slots), "seconds": round(time.time() - t0, 1)}}
 
 
 if __name__ == "__main__":
