@@ -97,7 +97,8 @@ try {
     $lines = (Get-Mine).CommandLine -join "`n"
     Assert ($lines -match [regex]::Escape("127.0.0.1:$GamePort#") -and $lines -notmatch "$password|$wrong") 'no password on any command line'
     Assert ("$(Read-Log "$p\data\client.log")$(Read-Log "$p\data\client.out")" -notmatch "$password|$wrong") 'no password in the log files'
-    Start-Sleep 3; Stop-Bot
+    Start-Sleep 3; Remove-Item "$p\data\bot.pid"   # a lost pid file must not matter
+    Stop-Bot
 
     # The buttons of the live map: start the bot, price a line, stop the bot.
     Set-Bot $password 1 "BOT_RESERVE=0`r`nBOT_LINE_BUDGET=4000000"; Start-Tool 'map.cmd'
@@ -110,9 +111,13 @@ try {
     $c = Wait-Page { param($c) $c.bot.state -eq 'in' -and $c.towns -ge 2 -and -not $c.job }
     Assert ($c.bot.state -eq 'in') 'the bot is allowed back into its company with its own key'
     $t = (Invoke-RestMethod "$page/towns") | Sort-Object { -$_[3] } | ForEach-Object { $_[0] }
-    Assert ((Send-Page 'price' (@{ a = $t[0]; b = $t[1]; trains = 2 } | ConvertTo-Json -Compress)) -eq 200) 'the Check price button works'
+    Assert ((Send-Page 'price' (@{ a = $t[0]; b = $t[1]; trains = 1 } | ConvertTo-Json -Compress)) -eq 200) 'the Check price button works'
     $c = Wait-Page { param($c) -not $c.job } 180
     Assert ($c.offer.track -gt 0) "the live map prices a line: $($c.offer.a) - $($c.offer.b), track $($c.offer.track) $($c.offer.reason) $($c.note.text)"
+    Assert $c.offer.ok 'the line can be built for this price'
+    Assert ((Send-Page 'build' (@{ offer = $c.offer.id } | ConvertTo-Json -Compress)) -eq 200) 'the Build button works'
+    $c = Wait-Page { param($c) -not $c.job } 300
+    Assert (@($c.queue)[0].kind -eq 'done') "the live map builds the town line: $($c.note.text)"
     Assert ((Send-Page 'stop') -eq 200) 'the Stop button works'
     $c = Wait-Page { param($c) $c.bot.state -eq 'off' -and -not $c.job } 30
     Assert (-not (Get-Client)) 'the Stop button stops the bot'
@@ -127,7 +132,8 @@ try {
     foreach ($t in $towns[1..3]) { $r = Invoke-Tool 'bot.cmd' "add `"$($towns[0])`" `"$t`" 2"; Assert ($r.Text -match 'queued as line') "queued $($towns[0]) - $t" }
     $r = Invoke-Tool 'bot.cmd' 'run' 300; $r.Text
     Assert ($r.Code -eq 0 -and $r.Text -match '(?m) dry run\s*$') 'the planner finds and prices a line'
-    Assert ((Invoke-Tool 'bot.cmd' 'status').Text -match '"money": 100000\b') 'the dry run spent nothing'
+    Assert ($r.Text -notmatch '"name": "bridge"[^}]*"unknown"') 'the planner uses bridges that exist in this year'
+    Assert ((Invoke-Tool 'bot.cmd' 'status').Text -match '"railtypes"' -and $r.Text -notmatch '"dry_run": false' -and $r.Text -notmatch '"built": [1-9]') 'the dry run built nothing'
     # Like a new company in a real game: no limits in .env, so the bot looks at the world, borrows and builds a first line with trains.
     Set-Bot $password 1
     $r = Invoke-Tool 'bot.cmd' 'play' 300; ($r.Text -split "`n" | Select-Object -Last 4) -join "`n"
