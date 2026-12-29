@@ -126,12 +126,17 @@ without steady income first takes the maximum loan and builds the lines (up to t
 reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line.
 `BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that it keeps going without a fixed number of lines: whenever there is spare cash it adds trains where cargo waits, or builds the next line.
 
+**Renewal** (`trainbot/renewal.py`) is the part of the growth loop that keeps the trains modern. Trains near their maximum age are replaced one at a
+time, in the depot they pass anyway, with their orders and cargo; a train is never sold without its successor. Better engines, longer trains and other
+rails (electric, monorail, maglev) are offered to the loop when they pay back. For monorail and maglev all trains of the line first gather in the
+depot; if the money for track and trains together is not there by then, they simply drive on. `data/renewal.json` remembers open work.
+
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
 `tests/private_world.py` starts a private test world on your own PC.
 
 ## Tests
 
-`python tests\test_builder.py`, `python tests\test_watch.py` and `python tests\test_live_control.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
+`python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py` and `test_renewal.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
 `tests\smoke.ps1` unpacks the zip and tests it from start to finish against a throwaway server on this PC. GitHub runs it for every change.
 
 ## Licence
