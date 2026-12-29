@@ -749,8 +749,8 @@ def fast_only(world, least):
 
 
 def renews(state):
-    """May old trains be replaced? That sells them, so in a company that the bot took over only when the player says so (OTTD_RENEW=1)."""
-    return config.RENEW == '1' if config.RENEW else bool(state.get('own'))
+    """May old trains be replaced? That sells them. Yes in every company with lines of the bot, unless the player says no (OTTD_RENEW=0)."""
+    return config.RENEW == '1' if config.RENEW else bool(state.get('own') or state.get('lines'))
 
 
 def same_pace(c, world, state):

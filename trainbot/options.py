@@ -106,7 +106,7 @@ def offered(c, world, state, memory, years=4):
         if name == 'renewal' and not strategy.renews(state): continue
         if m := module(name, 'options', 'do'):
             for o in ask(name, 'options', c, state, *([years] if len(inspect.signature(m.options).parameters) > 2 else []), default=()):
-                if o.data.get('kind') == 'rail': continue  # other rails cost half a year of income and are not done by the bot yet
+                if o.data.get('kind') == 'rail' and o.data['railtype'] != 1: continue  # under the wire the old trains run on; monorail and maglev cost half a year of income
                 o.maker = name; out.append(o)
     return out
 
