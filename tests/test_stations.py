@@ -129,16 +129,18 @@ class Shape(unittest.TestCase):
         for exit in range(4):
             for lo, hi in ((0, 1), (-2, 1), (0, 3), (-1, 2), (-6, 1), (0, 7)):
                 with self.subTest(exit=exit, rows=(lo, hi)):
-                    game, place, _ = self.built(exit, lo, hi, 7)
+                    game, place, job = self.built(exit, lo, hi, 7)
                     self.assertEqual(rows_reached(game, place, range(lo, hi + 1)), set(range(lo, hi + 1)))
                     plats = {place.at(u, v) for u in range(-7, 0) for v in range(lo, hi + 1)}
                     for v in range(lo, hi + 1):
                         out = follow(game, place.at(-7, v), (exit + 2) % 4)
                         self.assertIn((place.at(6, 1), exit, exit), out)
+                        self.assertIn((place.at(4, 1), exit, (exit + 1) % 4), out, "trains must reach the depot in their orders")
                         self.assertNotIn((place.at(6, 0), exit, exit), follow(game, place.at(-1, v), exit), "no train may leave over the way in")
-                    way_in = {t for t, _, _ in follow_until(game, place.at(6, 0), (exit + 2) % 4, plats)}
-                    way_out = {t for v in range(lo, hi + 1) for t, _, _ in follow(game, place.at(-8, v), (exit + 2) % 4)}
-                    self.assertFalse(way_in & way_out, "arriving and departing trains share a tile")
+                    self.assertEqual(st.cut_off(game, job["after"]), [])
+                    way_in = {(t, int(TRACK[a, b])) for t, a, b in follow_until(game, place.at(6, 0), (exit + 2) % 4, plats)}
+                    way_out = {(t, int(TRACK[a, b])) for v in range(lo, hi + 1) for t, a, b in follow(game, place.at(-8, v), (exit + 2) % 4)}
+                    self.assertFalse(way_in & way_out, "arriving and departing trains share a track")
 
     def test_dead_end_platforms_can_all_be_used(self):
         for exit in range(4):
@@ -253,6 +255,27 @@ class Rebuild(unittest.TestCase):
             st.do(game, option)
         self.assertEqual((h.exception.status, game.posts, st.unfinished()), ("budget", [], []))
 
+    def test_a_station_of_the_first_version_gets_its_way_to_the_depot(self):
+        for exit in range(4):
+            Rebuild.setUp(self)
+            game, new = Yard(exit), st.return_track
+            st.return_track = lambda end: [((3, 1), 3, 0, 0)] + [((3, v), 3, 3, 0) for v in range(2, end + 1)] + [((3, end + 1), 0, 3, 0), ((2, end + 1), 0, 0, 0)]
+            good, st.cut_off = st.cut_off, lambda *a: []
+            try:
+                job = st.plan_stage(game, game.plan, 1, shape(-2, 3, 7), 0)
+                st.build_stage(crew(game), game.plan, job)
+            finally:
+                st.return_track, st.cut_off = new, good
+            game.apply("remove_track", {"track": int(TRACK[exit, exit])}, game.place.at(3, 1))
+            job["after"].pop("ring")
+            self.assertEqual({k for _, k in st.cut_off(game, job["after"])}, {"depot"})
+            game.plan["stations"][1] = job["after"]
+            (config.DATA / "play.json").write_text(json.dumps(self.lines(game)))
+            self.assertEqual(st.unfinished(), ["7"])
+            st.finish(game, "7")
+            self.assertEqual((st.unfinished(), st.proving()), ([], ["7"]))
+            self.assertEqual(st.cut_off(game, json.loads((config.DATA / "line_1.json").read_text())["stations"][1]), [])
+
     def test_the_price_known_beforehand_covers_what_is_spent(self):
         game = Yard()
         x, y = game.place.at(-9, 0)
@@ -301,6 +324,18 @@ class Load(unittest.TestCase):
             st.look(game, state, [self.train(1, 7 if k % 2 else 6), self.train(2, 6, before, 0), self.train(3, 6, game.place.at(12, 9), 0)], 1000 + k * 74 * 5)
         m = st.notes()["7"]["meter"]
         self.assertEqual((m["arrived"], m["waited"] / 74), (4, 40))
+
+    def test_no_station_is_enlarged_before_a_train_got_through_the_last_one(self):
+        game = Yard()
+        state = Rebuild.lines(self, game)
+        st.keep({"6": {"proof": {}}})
+        st.look(game, state, [self.train(1, 6) | {"load": 90}], 1000)
+        self.assertEqual((st.proving(), st.options(game, state)), (["6"], []))
+        self.assertNotIn("lost", st.notes()["6"]["proof"])
+        st.look(game, state, [self.train(1, 6) | {"load": 90, "lost": True}], 2000)
+        self.assertTrue(st.notes()["6"]["proof"]["lost"])
+        st.look(game, state, [self.train(1, 7) | {"load": 90}], 9000)
+        self.assertEqual(st.proving(), [])
 
     def test_trains_that_queue_for_cargo_do_not_need_platforms(self):
         line = {"cargo": 1, "train": {"wagon": 9, "wagons": 5}}
