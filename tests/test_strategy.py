@@ -266,6 +266,10 @@ class FirstLine(unittest.TestCase):
         mine[0]["engine"] = engine[speeds[0]]; self.assertEqual(strategy.pace(w_, state, q), (speeds[-1], [mine[0]["id"]]))
         self.assertEqual(len({e["speed"] for e in w_.locomotives(0)}), len(speeds))  # elsewhere everything can still be bought
 
+    def test_long_lines_are_judged_on_profit_and_not_on_length(self):
+        w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
+        self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))
+
     def test_no_more_trains_where_trains_stand_still(self):
         g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]
         for v in w_.trains: v.update(speed=0, tile=[70, 70], stopped=False)

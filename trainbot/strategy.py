@@ -100,11 +100,17 @@ def beyond(world, cargo, i, j, amount):
     more, goals = 0, load().get('goals', {}); places = world.places()
     for got, made, share in j.get('turns', ()):
         if got != cargo: continue
-        ends = [p for p in places.values() if made in p['accepts'] and p is not j and 25 <= apart(j, p) <= 250 and (not goals.get(str(made)) or p['id'] in goals[str(made)])]
+        ends = [p for p in places.values() if made in p['accepts'] and p is not j and sensible(world, apart(j, p)) and (not goals.get(str(made)) or p['id'] in goals[str(made)])]
         more += .5 * max((quick(world, made, amount * share / 256, apart(j, p)) for p in ends), default=0)
     if not goals.get(str(cargo)) and not is_town(i):
-        more += .15 * sum(quick(world, g, a, apart(k, j)) for g, k, p, a in world.routes() if p['id'] == j['id'] and (g, k['id']) != (cargo, i['id']) and 25 <= apart(k, j) <= 250)
+        more += .15 * sum(quick(world, g, a, apart(k, j)) for g, k, p, a in world.routes() if p['id'] == j['id'] and (g, k['id']) != (cargo, i['id']) and sensible(world, apart(k, j)))
     known[key] = more; return more
+
+
+def sensible(world, far):
+    """Whether a line of this length is worth calculating: longer than its two stations, and no more than a year for the fastest train. The profit decides the rest."""
+    fast = max((e['speed'] for e in world.engines if not e['wagon']), default=60)
+    return 2 * (full_length(world) + 5) <= far <= 365 * .75 * economy.TILES_A_DAY * fast
 
 
 def rough(world, price, railtype, platforms, served=()):
@@ -112,7 +118,7 @@ def rough(world, price, railtype, platforms, served=()):
     out = []
     for cargo, i, j, amount in [*world.routes(), *world.town_routes(served)]:
         far = apart(i, j)
-        if not 25 <= far <= 250: continue
+        if not sensible(world, far): continue
         if i['other_stations']: amount *= .5  # shared with somebody else's station
         tiles = far * 1.1; cost = lambda double: price * (tiles * (2.6 if double else 1.35) + 90)
         o = economy.best(o for n in platforms for o in economy.offers(world, railtype, cargo, amount, far, tiles, cost, n, both=is_town(i), bonus=beyond(world, cargo, i, j, amount)))
