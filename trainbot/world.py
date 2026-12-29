@@ -46,7 +46,8 @@ class World:
         areas = [a for k in range(0, len(middle), 256) for a in c.call('catchment', list=middle[k:k + 256])['areas']]  # the bridge takes 256 at a time
         self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
         f = config.DATA / 'renewal.json'; jobs = json.loads(f.read_text(encoding='utf-8')).get('jobs', []) if f.exists() else []
-        self.renewing = {i for j in jobs for i in j['lines']}; self.held = sum(max(0, j['price'] - j['spent']) for j in jobs)  # money that open renewals still need
+        self.renewing = {i for j in jobs for i in j['lines']}; self.wishes = {int(i): t for j in jobs for i, t in j.get('todo', {}).items()}  # what their trains become
+        self.held = sum(max(0, j['price'] - j['spent']) for j in jobs)  # money that open renewals still need
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 
     @property

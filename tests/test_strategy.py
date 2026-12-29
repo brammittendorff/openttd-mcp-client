@@ -272,7 +272,7 @@ class FirstLine(unittest.TestCase):
             done.append(o.text)
             if o.text == "A": raise Halt("failed", "in the way")
         strategy.add_trains = buy; memory = {}
-        try: strategy.grow(g, strategy.load(), memory); self.assertEqual(done, ["A", "B", "C"]); strategy.grow(g, strategy.load(), memory); self.assertEqual(done[3:], ["B", "C"])
+        try: strategy.grow(g, strategy.load(), memory); self.assertEqual(done[:3], ["A", "B", "C"]); strategy.grow(g, strategy.load(), memory); self.assertEqual(done[-2:], ["B", "C"]); self.assertNotIn("A", done[1:])
         finally: strategy.train_options, strategy.add_trains = real, add
 
     def test_trains_that_cannot_find_their_depot_go_on(self):
@@ -413,6 +413,21 @@ class FirstLine(unittest.TestCase):
         self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 3000)); trees = [a["tile"] for n, a in g.posts if n == "trees"]; self.assertEqual(len({tuple(t) for t in trees}), 36)
         g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001))
         takes[:] = [[5, 0, 0, True]]; self.assertFalse(accept.missing(world.World(g), line))
+
+    def test_extra_trains_do_not_wait_for_the_planning_of_routes(self):
+        g = self.two_mines(); g.money = 90_000; state, memory = strategy.load(), {"trains": strategy.day_of(g.status())}; q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; strategy.save(state)
+        real, plan = g.stations, strategy.detail; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; had = len(g.veh); seen = []
+        def slow(*a, **k): memory["trains"] = -99; strategy.MEANWHILE(); seen.append(len(g.veh)); return "no way"
+        strategy.detail = slow; strategy.PLANS.clear()
+        try: strategy.grow(g, state, memory)
+        finally: strategy.detail, g.stations = plan, real; strategy.MEANWHILE = lambda: None
+        self.assertGreater(len(g.veh), had); self.assertLess(memory["trains"], strategy.day_of(g.status()) + 1)
+
+    def test_a_line_whose_trains_are_replaced_gets_new_ones_of_the_new_kind(self):
+        g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
+        w_ = world.World(g); o, = strategy.train_options(w_, state); o = o.data["offer"]; w_.renewing = {q["id"]}; self.assertEqual(strategy.train_options(w_, state), [])  # other rails are on their way
+        w_.wishes = {q["id"]: {"engine": o.engine["id"], "wagon": o.wagon["id"], "wagons": 1}}; self.assertEqual(len(strategy.train_options(w_, state)), 1)
+        w_.wishes[q["id"]]["engine"] = -1; self.assertEqual(strategy.train_options(w_, state), [])
 
     def test_a_line_without_trains_gets_new_ones(self):
         g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; g.money = 200_000; g.veh.clear()
