@@ -139,6 +139,8 @@ def assemble(net, ends, M, to_b, rt):
         'want': 1, 'cargo': None, 'trains': [], 'steps': first + second + track + late + sig, 'gates': gates, 'zones': zones,
         # the last tiles at the ends are left out: end stations may be rebuilt larger
         'host': merge.as_steps(X['pieces'][max(j, X['lo'] + 15):min(k, X['hi'] - 15)], 'main') + merge.as_steps(Y['pieces'][max(m, Y['lo'] + 15):min(i, Y['hi'] - 15)], 'main')}
+    S['lanes'] = [[list(p['tile']) for p in w] for w in M.ways.values()]
+    S['known'] = merge.as_steps([lane['pieces'][g[0]['end'][1]] for (_, g), lane in zip(ends, (X, Y))], 'main')  # the track that is already there where a branch joins
     S['summary'] = {'links': [round(float(g['pos'][-1])) for _, l in ends for g in l], 'round_trip': round(sum(trip)), 'there': round(trip[0]), 'length': a.length,
                     'room': PLATFORMS + waiting(net, a)}
     S['longest'] = max(*trip, *(tracks.total(w) for w in M.ways.values()))
@@ -386,7 +388,7 @@ def main(a):
     need = {'options': 2, 'plan': 3, 'towns': 2, 'town': 4}
     if not a or len(a) < need.get(a[0], 99): sys.exit(__doc__)
     with link.Lock(config.DATA / 'link.lock', wait=30):
-        c, _ = merge.connect()
+        c, _ = merge.connect(a[0] == 'town')
         if a[0] == 'towns':
             M, rows = towns(c, a[1]); print(f'{M.name}: towns within 70 tiles without a station of ours nearby')
             for p, name, d in rows[:15]: print(f'{p:>7} people  {name:<28} {d:>3} tiles from the track')
