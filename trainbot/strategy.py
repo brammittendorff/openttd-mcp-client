@@ -9,7 +9,7 @@
 
 data/play.json keeps what was decided, so an interrupted build is finished instead of started again. data/STOP halts everything.
 """
-import copy, dataclasses, json, math, time
+import collections, copy, dataclasses, json, math, time
 import numpy as np
 import builder, config, economy, lines, link, options, planner
 import lines_base as w
@@ -268,9 +268,11 @@ def survey(c, world, count, say):
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit = time.time(), 6 if flush(world) else 20
-    for r, t in sorted(rows, key=lambda q: -q[0][0]):
+    rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen = 0
+    for n, (r, t) in enumerate(rows):
         took = time.time() - began
-        if len(found) >= count or took > 3 * limit or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found): break  # act first: planned routes are kept, the next look goes on from here
+        if len(found) >= count or took > 3 * limit or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found):
+            world.unseen = len(rows) - n if len(found) < count else 0; break  # act first: planned routes are kept, the next look goes on from here
         _, cargo, i, j, amount, guess = r; d = priced(c, world, grid, t, cargo, i, j, amount, guess, closed)
         name = f"  {world.cargos[cargo]['name']}: {i['name']} ({amount:.0f} a month) - {j['name']}"
         if isinstance(d, str): say(f"{name}: {d}"); continue
@@ -480,7 +482,7 @@ def watch(c, state, last):
     for q in state['lines']:
         if q['state'] != 'running': continue
         i, j = here.get(q['src']), here.get(q['dst']); made = next((p[1] for p in i['produces'] if p[0] == q['cargo']), 0) if i else 0
-        trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if not j or j['name'] != q['b'] else f"{q['a']} makes nothing any more" if not made else ''
+        trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if not j or j['name'] != q['b'] else f"{q['a']} makes nothing any more" if not made and not world.usual(i, q['cargo']) else ''
         if not trouble and q.get('stations') and takes.get(q['stations'][-1], {}).get(q['cargo'], True) in (0, False): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
         if trouble != q.get('trouble', ''):
             q['trouble'] = trouble
@@ -505,7 +507,8 @@ def watch(c, state, last):
 # -- growing ----------------------------------------------------------------
 def patience(world):
     """Years in which something must earn its price back: few while money is short, more when cash lies idle."""
-    return 4 if world.spendable < 3 * world.most_loan else 8
+    have = world.spendable / world.most_loan
+    return 4 if have < 3 else 8 if have < 6 else 12  # a train runs for 15 years, track lasts
 
 
 def day_of(s): return s['year'] * 365 + s['month'] * 30 + s['day']
@@ -714,6 +717,15 @@ def rooms(c, world, state, memory):
     memory['sizes'] = now; save(state)
 
 
+def idle(world, quiet, found):
+    """Say why money lies idle: the best that was turned down, and why."""
+    w.log(f'{world.spendable:,.0f} lies idle. What does not earn its price back within {patience(world)} years is not built.')
+    for text in [q.strip() for q in quiet if q.startswith('  ') and 'costs about' in q][:3]: w.log('  Turned down:', text)
+    for o in sorted(found, key=lambda o: o.payback)[:3]: w.log(f'  Turned down: {o.text}: about {o.price:,.0f}, pays back in {o.payback:.1f} years.')
+    why = collections.Counter(q.rsplit(': ', 1)[-1] for q in quiet if q.startswith('  ') and 'costs about' not in q and ': ' in q)
+    for text, n in why.most_common(3): w.log(f'  Not possible, {n} times: {text}')
+
+
 def key_of(o):
     """What an option is about, whatever its numbers say today."""
     if 'option' in o.data: return o.kind, o.data['option'].src['id']
@@ -790,8 +802,10 @@ def grow(c, state, memory):
     if spread_out(c, world, state, memory): return
     quiet = []
     if not later and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, most, memory): w.log(quiet[-1]); looked_after(memory); return
+    if memory.pop('unseen', 0) and 'short' not in memory: looked_after(memory); return  # not all routes were looked at yet: go on at the next look
     world = rest_until(c, memory)
     if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
+    if rich and day_of(world.status) - memory.get('told', -999) > 180: memory['told'] = day_of(world.status); idle(world, quiet, found)
     # With this much cash any line could be built, so nothing is worth it: the bank gets its money back.
     if world.loan and world.steady and world.spendable > .5 * world.most_loan: bank(crew(c, 0, world.reserve), world.reserve - world.money)
 
@@ -831,6 +845,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
         grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
+        if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:

@@ -92,6 +92,11 @@ class World:
                                  'produces': t.get('supply', []), 'accepts': sorted(self.town_takes.get(t['id'], ()))} for t in self.towns if 'id' in t}
         return {i['id']: i for i in self.industries} | towns
 
+    def usual(self, industry, cargo):
+        """What a factory made a month over the last year. It stands still in months in which nothing is brought, which is no reason for alarm."""
+        f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() and industry.get('turns') else {}
+        rows = known.get(f"{industry['id']} {cargo}", []); return sum(rows) / len(rows) if rows else 0
+
     def town_routes(self, served, most=12):
         """(cargo, town, town, amount a month at each end that nobody carries yet), between the largest towns with room for one more line.
 
@@ -100,7 +105,7 @@ class World:
         towns = [p for p in self.places().values() if is_town(p)]
         for cargo in sorted({q[0] for t in towns for q in t['produces']}):
             left = {t['id']: sum(max(0, made - carried) for g, made, carried in t['produces'] if g == cargo) for t in towns}
-            big = sorted((t for t in towns if left[t['id']] and t['population'] > 2500 * served.count((t['id'], cargo))), key=lambda t: -left[t['id']])[:most]
+            big = sorted((t for t in towns if left[t['id']] and t['population'] > (1000 if self.spendable > self.most_loan else 2500) * served.count((t['id'], cargo))), key=lambda t: -left[t['id']])[:most]
             for n, a in enumerate(big):
                 for b in big[n + 1:]: yield cargo, a, b, min(left[a['id']], left[b['id']]) * .5
 

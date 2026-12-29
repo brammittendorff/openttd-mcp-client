@@ -270,6 +270,15 @@ class FirstLine(unittest.TestCase):
         w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
         self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))
 
+    def test_goes_on_looking_before_it_rests_and_says_why_money_is_idle(self):
+        g = self.two_mines(); g.works[1]["produces"] = []; g.money = 3_000_000; memory, told = {}, []; real, log = strategy.expand, strategy.w.log
+        def nothing(c, act, state, say, most, mem, *a): say("  Coal: X - Y: no flat free land"); say("No line pays back soon enough."); say("Nothing is built."); mem["unseen"] = left[0]; return False
+        left = [5]; strategy.expand = nothing; strategy.w.log = lambda *a: told.append(" ".join(map(str, a)))
+        try:
+            state = strategy.load(); strategy.grow(g, state, memory); self.assertNotIn("looked", memory); left[0] = 0; strategy.grow(g, state, memory); self.assertIn("looked", memory)
+        finally: strategy.expand = real; strategy.w.log = log
+        self.assertTrue(any("lies idle" in t for t in told)); self.assertTrue(any("no flat free land" in t for t in told))
+
     def test_no_more_trains_where_trains_stand_still(self):
         g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]
         for v in w_.trains: v.update(speed=0, tile=[70, 70], stopped=False)
