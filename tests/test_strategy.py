@@ -233,6 +233,28 @@ class FirstLine(unittest.TestCase):
         try: strategy.grow(g, strategy.load(), memory); self.assertEqual(done, ["A", "B", "C"]); strategy.grow(g, strategy.load(), memory); self.assertEqual(done[3:], ["B", "C"])
         finally: strategy.train_options, strategy.add_trains = real, add
 
+    def test_trains_that_cannot_find_their_depot_go_on(self):
+        g = self.two_mines(); real, sent = g.vehicles, []; state, memory = strategy.load(), {}; orders, lost = {v["id"]: 3 for v in real()}, [True]
+        g.vehicles = lambda: [v | {"lost": lost[0], "to_depot": orders[v["id"]] == 3, "orders": orders[v["id"]], "order": 1, "stopped": False} for v in real()]
+        def post(self_, q): sent.append(q["name"]); orders[q["args"]["vehicle"]] = 2
+        old, strategy.Crew._post = strategy.Crew._post, post
+        try:
+            self.assertFalse(strategy.astray(g, world.World(g), state, memory)); self.assertEqual(sent, [])  # a moment is no reason
+            w_ = world.World(g); w_.status = w_.status | {"month": 4}; self.assertTrue(strategy.astray(g, w_, state, memory)); self.assertEqual(sent, ["order_delete_depot"] * len(orders))
+            self.assertFalse(strategy.astray(g, w_, state, memory)); self.assertTrue(state["lines"][0]["astray"])
+            # A loading station with a separate way out: at once, before any train is lost, and new trains do not get the stop at all.
+            sent.clear(); lost[0] = False; orders.update(dict.fromkeys(orders, 3)); f = config.DATA / "line_1.json"; plan = json.loads(f.read_text()); self.assertEqual(len(strategy.orders(state["lines"][0], plan)), 3)
+            plan["stations"][0]["kind"] = "through"; f.write_text(json.dumps(plan)); self.assertTrue(strategy.astray(g, world.World(g), state, {})); self.assertEqual(len(sent), len(orders))
+            self.assertEqual([q["name"] for q in strategy.orders(state["lines"][0], plan)], ["order_station", "order_station"])
+        finally: strategy.Crew._post = old
+
+    def test_a_loading_station_is_not_enlarged_for_trains_that_wait_for_cargo(self):
+        import options
+        g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; real = g.stations; pile = lambda n: setattr(g, "stations", lambda: [s | {"cargo": [[1, n, 50, 0]]} for s in real()])
+        job = lambda which, platforms: {"which": which, "station": q["stations"][which], "after": {"platforms": platforms, "kind": "through"}}
+        pile(6); self.assertFalse(options.sensible(world.World(g), state, job(0, 2))); self.assertTrue(options.sensible(world.World(g), state, job(1, 2)))
+        pile(900); self.assertTrue(options.sensible(world.World(g), state, job(0, 2))); self.assertFalse(options.sensible(world.World(g), state, job(1, 4)))
+
     def test_no_more_trains_where_trains_stand_still(self):
         g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]
         for v in w_.trains: v.update(speed=0, tile=[70, 70], stopped=False)

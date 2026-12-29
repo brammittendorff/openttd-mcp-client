@@ -411,8 +411,9 @@ def open_line(world, choice, state):
 def orders(line, plan):
     """Wait for a full load at the first station (not in a town, where people wait at both ends), pass the depot for service, unload at the other end."""
     a, z = line['stations']; full = {} if isinstance(line['src'], str) else {'full_load': True}
-    return [{'name': 'order_station', 'args': {'station': a} | full}, {'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}},
-            {'name': 'order_station', 'args': {'station': z}}]
+    # The separate way out of a rebuilt station does not pass the depot; without an order the game picks one on the way.
+    service = [] if plan['stations'][0].get('kind') == 'through' else [{'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}}]
+    return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z}}]
 
 
 def keep_single(line, reason, state):
@@ -631,6 +632,40 @@ def looked_after(memory):
     for k in ('looked', 'money', 'short'): memory.pop(k, None)
 
 
+def astray(c, world, state, memory):
+    """Trains that cannot find the depot in their orders never go on to the next station: that order goes, and the game services them at any depot on their way.
+
+    Seen after a loading station got its separate way out, which does not pass the depot: its whole line drove around full for more than a year.
+    So there the depot goes out of the orders at once, and anywhere else when a train is lost for five days.
+    """
+    seen, now, did = memory.setdefault('lost', {}), day_of(world.status), False
+    for q in state['lines']:
+        if q['state'] != 'running': continue
+        mine = trains_of(world, q); lost = [v for v in mine if v.get('lost') and not v['stopped']]; f = config.DATA / f"line_{q['id']}.json"
+        if any(v.get('orders') == 3 for v in mine) and f.exists() and json.loads(f.read_text(encoding='utf-8'))['stations'][0].get('kind') == 'through' and no_service(c, [v['id'] for v in mine]):
+            did = True; w.log(f"{q['a']} - {q['b']}: the new way out does not pass the depot, so that stop is taken out of the orders.")
+        for v in mine:
+            if v not in lost: seen.pop(v['id'], None)
+        for v in lost:
+            if now - seen.setdefault(v['id'], now) < 5 or not v.get('to_depot'): continue
+            if no_service(c, [v['id']]):  # trains that share orders with it are helped at the same time
+                did = True; w.log(f"{q['a']} - {q['b']}: {len(lost)} of {len(mine)} trains could not find their depot. That stop is taken out of their orders, so they go on.")
+        old = [v for v in lost if now - seen[v['id']] > 30]
+        if len(old) * 2 >= len(mine) > 0 and not q.get('astray'): q['astray'] = True; save(state); w.log(f"WARNING {q['a']} - {q['b']}: {len(old)} of {len(mine)} trains are lost for a month and deliver nothing. Look at the track of this line.")
+        elif q.get('astray') and not lost: q.pop('astray'); save(state); w.log(f"{q['a']} - {q['b']}: its trains find their way again.")
+    return did
+
+
+def no_service(c, ids):
+    """Take the depot out of the orders of these trains: the second of three in every line of the bot. True when something changed."""
+    did = False
+    for i in ids:
+        v = next((v for v in c.vehicles() if v['id'] == i), None)
+        if not v or v.get('orders') != 3 or len(v.get('stops', [])) != 2: continue
+        crew(c, 0, 0)._post({'name': 'order_delete_depot', 'args': {'vehicle': i, 'position': 1}}); did = True
+    return did
+
+
 def rooms(c, world, state, memory):
     """The most trains for every line that shares a main line, worked out again when trains were added or a station has grown."""
     now = len(world.trains), sorted((s['id'], s.get('w'), s.get('h')) for s in world.stations)
@@ -679,6 +714,7 @@ def grow(c, state, memory):
     s = c.status()
     if s.get('paused'): return
     options.ask('stations', 'look', c, state)
+    if any(q['state'] == 'running' for q in state['lines']): options.ask(None, astray, c, World(c), state, memory)
     for sid in options.ask('stations', 'unfinished', default=()): options.ask('stations', 'finish', c, sid)
     for q in state['lines']:
         if q['state'] == 'building' and day_of(s) >= q.get('again', 0):
