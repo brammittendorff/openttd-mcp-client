@@ -194,6 +194,16 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	/* The bank, with the buttons of the finance window. */
 	if (name == "borrow") return Run<Commands::IncreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
 	if (name == "repay") return Run<Commands::DecreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
+	/* Replace one engine type by another at the next depot visit, as in the autoreplace window. */
+	if (name == "replace_engine") {
+		return Run<Commands::SetAutoreplace>(test, ALL_GROUP, EngineID{a.at("old").get<uint16_t>()}, a.contains("new") ? EngineID{a.at("new").get<uint16_t>()} : EngineID::Invalid(), false);
+	}
+	/* Only the three settings of "renew vehicles when they get old". */
+	if (name == "renew") {
+		const std::string what = a.at("what").get<std::string>();
+		if (what != "engine_renew" && what != "engine_renew_months" && what != "engine_renew_money") throw std::runtime_error("setting not allowed");
+		return Run<Commands::ChangeCompanySetting>(test, "company." + what, a.at("value").get<int32_t>());
+	}
 	if (name == "convert") return Run<Commands::ConvertRail>(test, ArgTile(a, "end"), ArgTile(a), rt(), false);
 	if (name == "to_depot") {
 		return Run<Commands::SendVehicleToDepot>(test, veh(), DepotCommandFlags{DepotCommandFlag::DontCancel}, VehicleListIdentifier{});
@@ -271,6 +281,7 @@ static json BridgeStatus()
 		out["loan"] = static_cast<int64_t>(c->current_loan);
 		out["max_loan"] = static_cast<int64_t>(c->GetMaxLoan());
 		out["loan_interval"] = LOAN_INTERVAL;
+		out["renew"] = {{"engine_renew", c->settings.engine_renew}, {"engine_renew_months", c->settings.engine_renew_months}, {"engine_renew_money", c->settings.engine_renew_money}};
 	}
 	auto ymd = TimerGameCalendar::ConvertDateToYMD(TimerGameCalendar::date);
 	out["month"] = ymd.month + 1;
@@ -478,7 +489,9 @@ static json BridgeVehicles()
 			load += u->cargo.StoredCount();
 			room += u->cargo_cap;
 		}
-		rows.push_back({{"id", v->index.base()}, {"tile", {TileX(v->tile), TileY(v->tile)}}, {"engine", v->engine_type.base()},
+		json stops = json::array();
+		for (const Order &o : v->Orders()) if (o.IsType(OT_GOTO_STATION)) stops.push_back(o.GetDestination().base());
+		rows.push_back({{"id", v->index.base()}, {"tile", {TileX(v->tile), TileY(v->tile)}}, {"stops", std::move(stops)}, {"engine", v->engine_type.base()},
 				{"primary", v->IsPrimaryVehicle()}, {"parts", length}, {"in_depot", v->IsStoppedInDepot()}, {"to_depot", v->current_order.IsType(OT_GOTO_DEPOT)}, {"stopped", v->vehstatus.Test(VehState::Stopped)},
 				{"crashed", v->vehstatus.Test(VehState::Crashed)}, {"speed", v->cur_speed}, {"orders", v->GetNumOrders()},
 				{"last_station", v->last_station_visited.base()}, {"loading", v->current_order.IsType(OT_LOADING)}, {"late", v->lateness_counter}, {"timetabled", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)}, {"order", v->cur_real_order_index}, {"shared", v->FirstShared()->index.base()}, {"profit", static_cast<int64_t>(v->GetDisplayProfitThisYear())},
