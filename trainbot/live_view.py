@@ -92,8 +92,8 @@ def current_lines():
         except OSError:
             continue
         for r in reversed(rows):
-            if m := re.match(r"(\S+) == (.+?) (done|failed|trains failed|no route|PlanError)", r):
-                out.append({"line": m[2], "status": "Finished" if m[3] == "done" else "Failed", "t": m[1]}); break
+            if m := re.match(r"(\S+) == (.+? - .+?) (done|failed|trains|no |town refuses|gave up|station blocked|stopped|refused|uncertain|budget|hold|\w+Error)", r):
+                out.append({"line": m[2], "status": "Finished" if m[3] == "done" else "Stopped" if m[3] == "stopped" else "Failed", "t": m[1]}); break
             if m := re.match(r"(\S+) (.+ - .+) try \d+ (\d+) tiles", r):
                 out.append({"line": m[2], "status": f"Building, {m[3]} tiles", "t": m[1]}); break
             if m := re.match(r"(\S+) (CONVERT|grow|STATUES|GROW added) (.{0,90})", r):
