@@ -57,7 +57,18 @@ python trainbot\bot.py run --build        # builds, spending company money
 - The bot never spends below `BOT_RESERVE` and refuses to work on another server or in another company than `.env` says.
 - It never joins other lines or makes level crossings. To make a station reach more people it may remove up to two houses.
 
-**Live map:** `python trainbot\live_view.py`, then open <http://127.0.0.1:8765>.
+**Live map:** `python trainbot\live_view.py`, then open <http://127.0.0.1:8765>. You can do everything above on this page:
+
+1. **Start bot.** The page shows whether the bot is in your company. If the company does not allow it yet, the page shows the
+   exact command for the server host. Then press **Restart bot**.
+2. **Plan a line.** Type two towns or pick them on the map, choose the number of trains and press **Check price**. This builds
+   nothing. It shows the cost, the distance and the people near the stations.
+3. **Build for £...** builds that one line. Your lines are listed with their state, and the reason when one fails.
+4. **Emergency stop** halts all building and spending at once (it creates `data\STOP`). Trains keep running.
+   **Allow building again** removes the file. A line that was stopped halfway stays in the game: check it there.
+
+A build goes on when you close the page or `live_view.py`. The page only works on this PC, and only the page itself can press its
+buttons. Without `OTTD_SERVER` in `.env` it is a plain map without buttons.
 
 **MCP server:** add this to your MCP client:
 
@@ -69,7 +80,7 @@ The MCP server and live map read the memory of the official **16.0 win64** game.
 
 ## Tests
 
-`python tests\test_builder.py` needs no game. `tests\check_planner.py` checks planned routes against a running game.
+`python tests\test_builder.py` and `python tests\test_live_control.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
 
 ## Licence
 
