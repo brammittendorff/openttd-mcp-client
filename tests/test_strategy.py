@@ -228,6 +228,34 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(strategy.load()["lines"][0]["trains"], now); self.assertFalse(any(v["stopped"] for v in g.veh.values()))
         strategy.grow(g, strategy.load(), {}); self.assertEqual(len(g.veh), now)  # the new ones make their first round first
 
+    def single_line(self):
+        """A company whose only line is single track."""
+        real = economy.offers
+        economy.offers = lambda *a, **k: (o for o in real(*a, **k) if not o.double)
+        try: g = self.two_mines()
+        finally: economy.offers = real
+        self.assertFalse(strategy.load()["lines"][0]["double"]); return g
+
+    def test_a_single_line_gets_its_second_lane_when_cargo_waits(self):
+        g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
+        had = len(g.veh); strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
+        self.assertEqual((q["state"], q["double"], "doubling" in q), ("running", True, False)); self.assertGreater(len(g.veh), had); self.assertEqual(len(g.veh), q["trains"])
+        self.assertEqual(json.loads((config.DATA / "mainline_1.json").read_text())["built"], ["out", "back"]); g.stations = real
+        plan = json.loads((config.DATA / "line_1.json").read_text()); b = strategy.crew(g, 0, 0); b.use(plan)
+        self.assertEqual([s for s in plan["steps"] if s["name"] == "track" and not b.exists(s)], [])
+
+    def test_no_room_for_the_second_lane_keeps_the_single_line(self):
+        g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
+        x, y = json.loads((config.DATA / "mainline_1.json").read_text())["lanes"]["back"][20][:2]; g.row(x, y)[0] = 0x30  # a house
+        old = g.cmd; g.cmd = lambda n, a, test=True: {"ok": False, "cost": 0, "error": "house in the way"} if [x, y] in (list(a.get("tile", ())), list(a.get("end", ()))) else old(n, a, test)
+        strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
+        self.assertEqual((q["state"], q["double"], q["trains"], q["no_double"]), ("running", False, 1, True))
+
+    def test_waits_a_little_for_a_much_better_double_line(self):
+        g = Island(); w_ = world.World(g); w_.years = [{"train_income": 100_000}]; w_.status = w_.status | {"month": 7}
+        o = lambda **k: type("O", (), k); d = type("D", (), {"offer": o(double=False, net=20_000, capital=40_000), "doubles": [o(net=90_000, capital=100_000, need=w_.spendable + 15_000)]})
+        self.assertEqual(round(strategy.worth_waiting(w_, d)[1]), 27); d.doubles[0].need = w_.spendable + 200_000; self.assertIsNone(strategy.worth_waiting(w_, d))
+
     def test_a_closed_mine_is_reported_once_and_gets_no_trains(self):
         g = self.two_mines(); g.works = g.works[1:]; strategy.watch(g, strategy.load(), None)
         q = strategy.load(); self.assertIn("has closed", q["lines"][0]["trouble"]); self.assertEqual(strategy.busy_lines(world.World(g), q), [])
