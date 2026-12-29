@@ -156,7 +156,7 @@ class FirstLine(unittest.TestCase):
     def test_dry_run_changes_nothing(self):
         g = Island(); self.assertFalse(self.start(g, act=False))
         self.assertEqual((g.posts, strategy.STATE.exists()), ([], False))
-        text = "\n".join(self.said); self.assertIn("It is 1-1-1950", text); self.assertIn("Main line: Mine - Plant", text)
+        text = "\n".join(self.said); self.assertIn("It is 1-1-1950", text); self.assertIn("Choice: Mine - Plant", text)
 
     def test_coal_line_is_built_and_loads_fully_at_the_mine_only(self):
         g = Island(); self.assertTrue(self.start(g))
@@ -181,17 +181,14 @@ class FirstLine(unittest.TestCase):
         g = Island(money=900_000); self.start(g); self.assertNotIn("borrow", [n for n, _ in g.posts]); self.assertEqual(g.loan, 100_000)
         g = Island(); g.years = [{}, {"train_income": 90_000, "property": -5000}]; self.assertEqual(world.World(g).borrowable, 0)
 
-    def test_starts_with_one_double_main_line_where_most_can_join(self):
-        # Mine B alone earns as much as Mine A, but another mine lies beside its way to the plant.
-        g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 135), [(1, 160, 0)]), industry(3, "Mine C", (40, 118), [(1, 160, 0)]),
-                               industry(2, "Plant", (125, 78), takes=[1])])
-        self.start(g); state = strategy.load(); q = state["lines"]
-        self.assertEqual([(x["a"], x["state"], x["double"]) for x in q], [("Mine B", "running", True)]); self.assertEqual((state["main"], state["goals"]), (1, {"1": [2]}))
-        self.assertIn("Mine C (", "\n".join(self.said)); self.assertGreaterEqual(g.money, 8000)
+    def test_starts_with_long_double_lines_for_the_whole_loan(self):
+        g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 135), [(1, 160, 0)]), industry(2, "Plant", (125, 78), takes=[1])])
+        self.start(g); state = strategy.load(); q = state["lines"]; self.assertTrue(all(x["state"] == "running" and x["double"] for x in q), q)
+        self.assertEqual((state["main"], state["goals"]), (1, {"1": [2]})); self.assertIn("track_price", state); self.assertEqual(g.loan, 300_000); self.assertGreaterEqual(g.money, 8000)
         self.assertEqual(json.loads((config.DATA / "line_1.json").read_text())["stations"][0]["length"], 7)
 
-    def test_separate_lines_when_no_main_line_can_be_paid(self):
-        g = Island(money=-160_000); self.start(g); self.assertIn("No double main line can be paid", "\n".join(self.said))
+    def test_a_single_line_when_no_double_one_can_be_paid(self):
+        g = Island(money=-160_000); self.start(g); self.assertFalse(any(x["double"] for x in strategy.load()["lines"])); self.assertNotIn("main", strategy.load())
 
     def test_one_shared_destination_for_a_cargo_unless_it_earns_clearly_less(self):
         strategy.save({"lines": [], "goals": {"1": [2]}}); o = lambda net: type("O", (), {"net": net}); at = lambda i, n: {"id": i, "name": n}
@@ -288,7 +285,7 @@ class FirstLine(unittest.TestCase):
 
     def test_other_freight_when_there_is_no_coal(self):
         g = Island(industries=[industry(0, "Forest", (20, 20), [(7, 160, 0)]), industry(1, "Sawmill", (120, 100), takes=[7])]); self.start(g, act=False)
-        text = "\n".join(self.said); self.assertIn("Main line: Forest - Sawmill", text)
+        text = "\n".join(self.said); self.assertIn("Choice: Forest - Sawmill", text)
 
     def test_repays_only_when_the_income_is_steady(self):
         g = Island(money=190_000, industries=[industry(0, "Mine", (20, 20), [(1, 0, 0)])]); g.most = 100_000; g.years = [{"train_income": 40_000}]

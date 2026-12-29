@@ -183,6 +183,7 @@ def again(c, world, d):
     amount = next((a for g, i, j, a in [*world.routes(), *world.town_routes(())] if g == d.cargo and i['id'] == d.src['id'] and j['id'] == d.dst['id']), 0)
     new = value(world, d.cargo, d.src, d.dst, amount, d.offer, (plan, price, tiles, share)); PLANS[key] = day_of(world.status), new.row
     fits = [o for o in new.offers if o.need <= world.spendable and o.net * patience(world) > o.capital]
+    fits = [o for o in fits if o.double == d.offer.double and o.capital <= 1.1 * d.offer.capital]  # not a bigger version: the rest of the money may be meant for another line
     if not fits: return None
     new.offer = max(fits, key=lambda o: o.worth); return new
 
@@ -280,22 +281,6 @@ def reserved():
 NEAR = 30         # tiles: a source this close to the main line can be hooked on
 
 
-def along(world, price, railtype, cargo, first, goal, off):
-    """What the other sources would add to a main line: [(profit less a fifth of the price, source, tiles away)]. off(source) = tiles from the line.
-
-    Any cargo the destination takes counts, not only that of the first source.
-    """
-    out = []
-    for g, i, j, amount in world.routes():
-        if j['id'] != goal['id'] or (i['id'], g) == (first['id'], cargo): continue
-        away, far = off(i), apart(i, j)
-        if away > NEAR or far < 20: continue
-        cost = price * (away * 2.9 + 90)
-        o = max((o for o in economy.offers(world, railtype, g, amount, far, far * 1.15, lambda double: cost, full_length(world)) if o.double), key=lambda o: o.worth, default=None)
-        if o and o.worth > 0: out.append((o.worth, i, away))
-    return sorted(out, key=lambda q: -q[0])
-
-
 def joining(world, state, main):
     """Ids of the sources without a line that could join a main line for the money there is, the most promising first."""
     lane = np.array([p[:2] for p in main['lanes']['out']]); ends = [s['tile'] for s in main['stations'][:2]]; rt = main['railtype']; best = {}
@@ -307,32 +292,6 @@ def joining(world, state, main):
         o = economy.best(o for o in economy.offers(world, rt, g, amount, apart(i, j), apart(i, j) * 1.15, lambda double: price * (away * 2.9 + 60), main['train_length']) if o.double)
         if o and o.net > 0: best[i['id']] = max(best.get(i['id'], 0), o.net)
     return sorted(best, key=lambda i: -best[i])
-
-
-def main_line(c, world, say):
-    """The double line to start with: where all sources together bring most profit, hook-up costs included. A Choice or None."""
-    grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid); n = full_length(world); rows, found = [], []
-    box = lambda i, j: lambda q: sum(max(0, min(i['tile'][k], j['tile'][k]) - q['tile'][k], q['tile'][k] - max(i['tile'][k], j['tile'][k])) for k in (0, 1))
-    for t in world.railtypes():
-        price = track_price(c, grid, free, t)
-        for _, cargo, i, j, amount, guess in rough(world, price, t, [n])[:60]:
-            far = apart(i, j); o = economy.best(q for q in economy.offers(world, t, cargo, amount, far, far * 1.1, lambda double: price * (far * 2.9 + 90), n, both=is_town(i),
-                                                                          bonus=beyond(world, cargo, i, j, amount)) if q.double)
-            if o and o.net > GOOD * o.capital: rows.append((o.worth + .6 * sum(q[0] for q in along(world, price, t, cargo, i, j, box(i, j))), price, t, cargo, i, j, amount, o))
-    by_all, by_itself = sorted(rows, key=lambda r: -r[0]), sorted(rows, key=lambda r: r[-1].payback)
-    for _, price, t, cargo, i, j, amount, guess in by_all[:6] + [r for r in by_itself[:4] if r not in by_all[:6]]:
-        d = priced(c, world, grid, t, cargo, i, j, amount, guess)
-        if isinstance(d, str) or not d.doubles: continue
-        lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']])
-        d.price = price; d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
-        d.offer = max(d.doubles, key=lambda o: o.worth_at(.8) - o.bonus)
-        # What it earns now counts in full; other sources need more money first, and what a factory makes of the cargo comes a year later.
-        d.total = d.offer.worth_at(.8) - .7 * d.offer.bonus + .5 * sum(q[0] for q in d.along); found.append(d)
-        say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}, {d.plan['stats']['distance']} tiles: earns about {d.offer.net:,.0f} a year itself, {len(d.along)} more sources can join"
-            + (': ' + ', '.join(f"{q[1]['name']} ({q[2]} tiles off)" for q in d.along) if d.along else '') + '.')
-    # The first line pays for all that follows, so it must earn its price back nearly as fast as the best one.
-    quickest = min((d.offer.payback for d in found), default=0)
-    return max((d for d in found if d.offer.payback <= 1.35 * quickest), key=lambda d: d.total, default=None)
 
 
 def set_goal(state, cargo, place):
@@ -349,9 +308,15 @@ def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     today = day_of(world.status); goal = (memory or {}).get('goal')
     if goal and today - goal['day'] >= SAVE: del memory['goal']; memory['waited'] = True; goal = None  # long enough: now the best that can be paid
     if memory is not None and not memory.get('waited'): world.ahead = max(0, daily(world)) * (SAVE - (today - goal['day'] if goal else 0))
-    say('Lines:'); found = survey(c, world, 12, say)
+    say('Lines:'); found = survey(c, world, 12 if 'main' in load() else 24, say)  # the first choice matters most
     if not found: return [], 'No line can be built with this money.'
-    # A single line is fine when that is what pays back fastest: the lane beside it stays free, and it is laid as soon as cargo waits.
+    if 'main' not in load():
+        # The first lines: long double ones that can be filled with trains and take other sources later, judged on what they earn themselves.
+        good = [d for d in found if any(o.double and o.net > GOOD * o.capital for o in d.offers)]
+        for d in good: d.offers = [o for o in d.offers if o.double]
+        for d in found: d.offers = [dataclasses.replace(o, bonus=0) for o in d.offers]
+        found = good or found
+    # Later a single line is fine when that is what pays back fastest: the lane beside it stays free, and it is laid as soon as cargo waits.
     groups = {}
     for d in found: groups.setdefault((d.src['id'], d.cargo), []).append(d)
     rows = [[o for d in g for o in d.offers] for g in groups.values()]; owner = {id(o): d for g in groups.values() for d in g for o in d.offers}
@@ -816,18 +781,8 @@ def start(c, act):
     if world.borrowable: say(f"This company has no steady income yet, so it {'takes' if act else 'would take'} the maximum loan first: {world.most_loan:,} in all.")
     if act and world.borrowable: bank(crew(c, 0, 0), world.borrowable)
     world = World(c)
-    say('Main lines, with what could join them:'); d = main_line(c, world, say)
-    if d is None: say('No double main line can be paid; the best separate lines instead.'); return expand(c, act, state, say)
-    o = d.offer; say(f"Main line: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year. It is where most can join.")
-    if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
-    line = open_line(world, d, state); state['main'] = line['id']; state['track_price'] = round(d.price)
-    if not is_town(d.src): set_goal(state, d.cargo, line['dst'])
-    save(state)
-    try: build(c, line, state)
-    except Halt as h:
-        if line['state'] != 'given up': raise
-        w.log('halted:', h.status, h.reason); state.pop('main'); state.pop('goals', None); save(state); return expand(c, act, state, say)
-    return True
+    # The whole loan goes to the lines that together earn most in the first years. The best double line among them becomes the main line.
+    return expand(c, act, state, say)
 
 
 def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
@@ -836,6 +791,8 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     versus: years in which something else pays back; a line must do better. True as well when it is worth saving for one that does.
     """
     built, tries = 0, 0
+    if act and 'track_price' not in load():
+        grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
@@ -852,6 +809,8 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             if not (d := again(c, world, d)): continue  # the plan may be older than what we built since; the next one may still fit
             line = open_line(world, d, state)
             if d.offer.double and 'main' in state: state.setdefault('mains', []).append(line['id'])  # others can join this one too
+            elif d.offer.double:
+                state['main'] = line['id']; w.log(f"Main line: {d.src['name']} - {d.dst['name']}. Others will be hooked on to it.")
             if not is_town(d.src) and not set(state.get('goals', {}).get(str(d.cargo), [])) - {i for i in state.get('goals', {}).get(str(d.cargo), []) if str(i) in state.get('full', {})}: set_goal(state, d.cargo, line['dst'])
             save(state)
             try:
