@@ -555,6 +555,17 @@ def finish(c, line, state):
     m.resume(c, line, state, move.waits(line['id']) and bool(merge.State.load(line['hook']).get('own')))
 
 
+def unpaid(world, q):
+    """Days since a train of this line was last paid, when that is longer than two round trips; else 0. Whatever the cause: such a line gets nothing more."""
+    today, mine = day_of(world.status), {str(v['id']): [v['profit'], v['profit_last']] for v in trains_of(world, q)}; old = q.get('earned') or {}
+    paid = any(now > old[i][0] if last == old[i][1] else now > 0 or last > old[i][0] for i, (now, last) in mine.items() if i in old)  # on 1 January this year becomes last year
+    if paid or not mine or not set(mine) & set(old): q['paid'] = today
+    q['earned'] = mine; f = config.DATA / f"line_{q['id']}.json"
+    far = json.loads(f.read_text(encoding='utf-8'))['stats']['distance'] if f.exists() else 100
+    slow = min((e['speed'] for e in world.engines if e['id'] in {v['engine'] for v in trains_of(world, q)}), default=64); days = today - q['paid']
+    return days if days > max(120, 2 * (2.4 * far / (economy.TILES_A_DAY * slow * .85) + 30)) else 0
+
+
 def watch(c, state, last):
     """Report once a game month, and notice industries that closed or make nothing any more."""
     s = c.status(); now = (s['year'], s['month'])
@@ -566,14 +577,17 @@ def watch(c, state, last):
         i, j = here.get(q['src']), here.get(q['dst']); made = next((p[1] for p in i['produces'] if p[0] == q['cargo']), 0) if i else 0
         trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if not j or j['name'] != q['b'] else f"{q['a']} makes nothing any more" if not made and not world.usual(i, q['cargo']) else ''
         if not trouble and accept.missing(world, q): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
+        idle = unpaid(world, q)
+        if not trouble and idle: trouble = q['trouble'] if 'no income' in q.get('trouble', '') else f"no income for {idle} days"
         if trouble != q.get('trouble', ''):
             q['trouble'] = trouble
             goal = state.get('goals', {}).get(str(q['cargo']), [])
             if trouble and q['dst'] in goal and (not j or j['name'] != q['b']): goal.remove(q['dst'])  # the next lines choose another one
             save(state)
-            w.log(f"{q['a']} - {q['b']}: {trouble}. Its trains have no work; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
+            w.log(f"{q['a']} - {q['b']}: {trouble}. It gets no more trains; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
         if 'does not accept' in trouble and isinstance(q['dst'], str) and not config.STOP.exists():
             options.ask(None, accept.widen, c, world, q, crew, day_of(s)); save(state)
+    save(state)
     for q in state['lines']:
         if q['state'] == 'running' and s['month'] == 1 and (not q.get('per_train') or q['per_train'][-1][0] < s['year']):
             full = [v['profit_last'] for v in trains_of(world, q) if v.get('age', 999) > 400]

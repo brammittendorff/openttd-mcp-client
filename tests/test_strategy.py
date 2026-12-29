@@ -436,6 +436,17 @@ class FirstLine(unittest.TestCase):
     def test_the_loan_goes_back_as_soon_as_it_is_not_needed(self):
         g = self.two_mines(); self.assertGreater(g.loan, 0); g.money = 650_000 + g.loan; strategy.grow(g, strategy.load(), {}); self.assertEqual(g.loan, 0)
 
+    def test_a_line_that_is_never_paid_gets_no_more_trains(self):
+        g = self.two_mines(); old = strategy.accept.missing; strategy.accept.missing = lambda *_: False; self.addCleanup(setattr, strategy.accept, "missing", old); real = g.vehicles; g.now = [-100, 0]; g.vehicles = lambda: [v | {"profit": g.now[0], "profit_last": g.now[1]} for v in real()]
+        y = {"n": 0}; status = g.status
+        def later(): s = status(); m = s["month"] - 1 + y["n"]; return s | {"month": m % 12 + 1, "year": s["year"] + m // 12}
+        g.status = later; line = lambda: strategy.load()["lines"][0]
+        def month(profit, last): y["n"] += 1; g.now = [profit, last]; strategy.watch(g, strategy.load(), None); return line().get("trouble", "")
+        self.assertEqual([month(-200 - 50 * i, 0) for i in range(3)], ["", "", ""]); self.assertEqual(month(900, 0), "")
+        said = [month(800 - 50 * i, 0) for i in range(12)]; self.assertEqual(said[1], ""); self.assertIn("no income", said[-1]); self.assertEqual(len({t for t in said if t}), 1)
+        self.assertEqual(strategy.train_options(world.World(g), strategy.load()), [])
+        self.assertIn("no income", month(-40, 200)); self.assertEqual(month(700, 200), "")
+
     def test_a_line_whose_trains_are_replaced_gets_new_ones_of_the_new_kind(self):
         g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         w_ = world.World(g); o, = strategy.train_options(w_, state); o = o.data["offer"]; w_.renewing = {q["id"]}; self.assertEqual(strategy.train_options(w_, state), [])  # other rails are on their way
