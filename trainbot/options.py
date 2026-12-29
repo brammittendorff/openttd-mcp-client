@@ -68,20 +68,22 @@ def hooks(c, world, state, memory):
     import strategy
     m, out, began = module('hook', 'hook_options', 'hook'), [], time.time()
     if not m: return out
+    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}
     for q in state['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] != 'running' or not q['double'] or q.get('hook') or q.get('trouble') or q['id'] in world.renewing or not (q['id'] == state.get('main') or q['id'] in state.get('mains', [])) or not f.exists(): continue
         main = json.loads(f.read_text(encoding='utf-8')); day, asked = strategy.day_of(world.status), memory.setdefault('asked', {})
         kept = memory.setdefault('hooks', {}); open_ = strategy.joining(world, state, main)
-        for k in [k for k, (since, _) in kept.items() if k[0] == q['id'] and (k[1] not in open_ or day - since > 90)]: del kept[k]
+        for k in [k for k, (since, _) in kept.items() if k[0] == q['id'] and (k[1] not in open_ or k[1:] in taken or day - since > 90)]: del kept[k]
         out += [o for k, (_, o) in kept.items() if k[0] == q['id']]  # planned at an earlier look
-        ids = [i for i in open_ if day - asked.get((q['id'], i), -AGAIN) >= AGAIN and (q['id'], i) not in kept][:1 if strategy.flush(world) else ASK]
+        ids = [i for i in open_ if day - asked.get((q['id'], i), -AGAIN) >= AGAIN and not any(k[:2] == (q['id'], i) for k in kept)][:1 if strategy.flush(world) else ASK]
         if not ids or time.time() - began > 6: continue  # the other main lines get their turn at the next look
         try: found = m.hook_options(c, strategy.fast_only(world, strategy.pace(world, state, q)[0]), main, ids)
         except Halt as h: w.log(f"{q['a']} - {q['b']} takes no other lines now: {h.reason}"); continue
+        found = [o for o in found if (o.src['id'], o.cargo) not in taken]  # a farm has more than one cargo, and one of them may have its line
         for i in set(ids) - {o.src['id'] for o in found}: asked[q['id'], i] = day
         new = [Option('hook', f"{o.src['name']} onto the main line {q['a']} - {q['b']}: {o.reason}", o.capital, o.profit, o.offer.first, 'hook', {'option': o}) for o in found]
-        kept.update({(q['id'], o.data['option'].src['id']): (day, o) for o in new}); out += new
+        kept.update({(q['id'], o.data['option'].src['id'], o.data['option'].cargo): (day, o) for o in new}); out += new
     said = memory.setdefault('alone', set())
     def say(text):
         if (name := text.split(' is not')[0]) not in said: said.add(name); w.log(text)
@@ -91,6 +93,8 @@ def hooks(c, world, state, memory):
 
 def do(c, option, state):
     m = module(option.maker)
+    if option.maker == 'hook' and any((q['src'], q['cargo']) == (option.data['option'].src['id'], option.data['option'].cargo) and q['state'] != 'given up' for q in state['lines']):
+        raise Halt('failed', 'this source has a line for this cargo already')
     return m.hook(c, option.data['option'], state) if option.maker == 'hook' else m.do(c, option, state)
 
 

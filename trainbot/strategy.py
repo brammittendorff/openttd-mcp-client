@@ -825,7 +825,7 @@ def idle(world, quiet, found):
 
 def key_of(o):
     """What an option is about, whatever its numbers say today."""
-    if 'option' in o.data: return o.kind, o.data['option'].src['id']
+    if 'option' in o.data: return o.kind, o.data['option'].src['id'], o.data['option'].cargo
     return o.kind, o.data.get('job', {}).get('station', o.data.get('line'))
 
 

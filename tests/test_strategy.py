@@ -200,12 +200,18 @@ class FirstLine(unittest.TestCase):
         import options
         O = options.Option; a, b, big = O("trains", "a", 10_000, 20_000), O("hook", "b", 30_000, 90_000, 90), O("station", "c", 100_000, 900_000)
         self.assertEqual(options.rank([a, b], 50_000, 100)[:2], (a, None)); self.assertEqual(options.rank([a, big], 90_000, 1000), (a, big, 10)); self.assertEqual(options.rank([b, big], 90_000, 1)[0], b)
-        done = []; m = type(sys)("hook"); found = type("H", (), {"src": {"id": 1, "name": "Mine B"}, "reason": "near", "capital": 20_000, "profit": 80_000, "offer": type("F", (), {"first": 50})})
+        done = []; m = type(sys)("hook"); found = type("H", (), {"cargo": 1, "src": {"id": 1, "name": "Mine B"}, "reason": "near", "capital": 20_000, "profit": 80_000, "offer": type("F", (), {"first": 50})})
         m.hook_options = lambda c, w_, main, ids: [found]; m.hook = lambda c, o, state: done.append(o.src["name"])
         g = self.two_mines(); g.money = 200_000; g.works[1]["produces"] = [[1, 160, 0]]; strategy.joining, near = lambda *a: [1], strategy.joining; sys.modules["hook"] = m
         try: strategy.grow(g, strategy.load(), {})
         finally: del sys.modules["hook"]; strategy.joining = near
         self.assertEqual(done, ["Mine B"])
+        # A farm has more than one cargo: the one with a line is not offered again because the other one is still free.
+        g = self.two_mines(); state = strategy.load(); state["lines"].append({"id": 9, "state": "running", "src": 1, "cargo": 1, "a": "Mine B", "b": "X", "double": True}); sys.modules["hook"] = m; strategy.joining = lambda *a: [1]
+        try:
+            memory = {}; self.assertEqual(options.hooks(g, world.World(g), state, memory), []); self.assertEqual(memory["hooks"], {}); self.assertTrue(memory["asked"])
+            with self.assertRaises(Halt): options.do(g, O("hook", "again", 1, 1, 0, "hook", {"option": found}), state)
+        finally: del sys.modules["hook"]; strategy.joining = near
 
     def test_the_best_source_is_not_hooked_on_for_a_fraction_of_what_it_can_earn(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; w_ = world.World(g); src = next(i for i in w_.industries if i["id"] == 1)
