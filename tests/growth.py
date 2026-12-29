@@ -118,7 +118,7 @@ class Recorder:
         m['month'] = now; books = ask('companies'); y = books['years']; t = m['sum']; spent = lambda q: -q.get('construction', 0) - q.get('new_vehicles', 0)
         if m.get('books') != s['year']: m['before'] = m.get('before', 0) + (spent(y[1]) if m.get('books') and len(y) > 1 else 0); m['books'] = s['year']
         row = {'date': [*now, s['day']], 'spent': m['before'] + spent(y[0]), 'earned_this_year': y[0].get('train_income', 0) + y[0].get('train_running', 0), 'cash': s['money'], 'loan': s['loan'], 'trains': trains,
-               'lines': sum(q.get('state') == 'running' for q in known), 'value': next(q['value'] for q in books['companies'] if q['ours']),
+               'lines': len(set(per_line) - {'None'}), 'value': next(q['value'] for q in books['companies'] if q['ours']),
                'lost': m['worst'][0], 'full_for_long': m['worst'][1], 'per_line': {k: [m['earned'].get(k, 0), *v] for k, v in per_line.items()},  # earned since the start, trains, lost, full
                'this_year': {'pauses': t.get('pauses', 0), 'pause_s': round(t.get('pause_s', 0)), 'longest': round(t.get('longest', 0), 1), 'busy_s': round(t.get('s_all', 0) - t.get('idle_s', 0))}}
         with open(self.d / 'months.jsonl', 'a') as f: f.write(json.dumps(row, separators=(',', ':')) + '\n')
@@ -153,7 +153,7 @@ class Recorder:
                        'heap': round(r.get('heap', 0) / rated), 'waiting': round(r.get('waiting', 0) / d, 3), 'loading': round(r.get('loading', 0) / d, 3)}
         row = {'year': m['year'], 'value': us['value'], 'cash': s['money'], 'loan': s['loan'], 'income': old.get('train_income', 0),
                'result': sum(old.get(k, 0) for k in ('train_income', 'train_running', 'property', 'interest', 'other')), 'track_cost': -old.get('construction', 0), 'train_cost': -old.get('new_vehicles', 0),
-               'trains': us['vehicles'], 'rail': us['rail'], 'lines': sum(q.get('state') == 'running' for q in known), 'given_up': sum(q.get('state') == 'given up' for q in known),
+               'trains': us['vehicles'], 'rail': us['rail'], 'lines': len(set(per) - {'None'}), 'given_up': sum(q.get('state') == 'given up' for q in known),
                'delivered': g('delivered'), 'idle_cash': round(g('cash') / days), 'unused_loan': round(g('unused_loan') / days)}
         row |= {k: round(g(k) / td, 3) for k in ('waiting', 'loading', 'moving', 'lost', 'crashed', 'stopped')}
         row |= {'speed': round(g('days') * DAY * TICK / max(g('s_all'), 1), 2), 'work_speed': round(g('work_ticks_s') / g('work_s'), 2) if g('work_s') else None, 'stalls': g('stalls'), 'seen_days': round(days), 'busy_s': round(g('s_all') - g('idle_s')), 'pauses': g('pauses'), 'pause_s': round(g('pause_s')), 'longest': round(g('longest'), 1), 's_think': round(g('s_all') - g('s_link') - g('s_wait')), 's_link': round(g('s_link')), 's_wait': round(g('s_wait')), 'per_line': rows}
