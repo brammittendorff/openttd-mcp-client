@@ -248,6 +248,41 @@ class Merge(unittest.TestCase):
         with self.assertRaises(Halt): self.work().reserve()
         self.g.after = None; self.stop.unlink(); self.work().drop(); self.assertTrue((self.g.m[..., 0] == start[..., 0]).all())
 
+    def other_line(self, n=12):
+        """Another line of ours is laid over the first pieces of one link: the same track on the same tiles."""
+        T = [q for q in self.S['steps'] if q['name'] == 'track' and self.g.m[q['args']['tile'][1], q['args']['tile'][0]][0] == 0][:n]
+        for q in T: self.g.rail(*q['args']['tile'], q['args']['track'])
+        return T
+
+    def test_giving_up_a_link_that_was_never_laid_leaves_the_line_that_took_its_land(self):
+        self.g.money = 900  # nothing can be paid
+        with self.assertRaises(Halt): self.work().reserve()
+        self.assertEqual((merge.State.load(self.S['id'])['built'], self.g.posts), ([], [])); self.g.money = 10_000_000
+        self.other_line(); there = self.g.m.copy(); self.work().drop(); self.assertEqual((self.g.posts, self.state()), ([], 'dropped')); self.assertTrue((self.g.m == there).all())
+
+    def test_half_laid_only_the_laid_pieces_are_ours(self):
+        self.g.after = lambda g: len(g.posts) == 9 and self.stop.touch()
+        with self.assertRaises(Halt): self.work().reserve()
+        self.g.after = None; self.stop.unlink(); n = len(merge.State.load(self.S['id'])['built']); self.assertTrue(0 < n < len(self.S['steps']) / 2)
+        T = self.other_line(); self.work().drop(); self.assertTrue(all(self.g.m[q['args']['tile'][1], q['args']['tile'][0]][6] >> q['args']['track'] & 1 for q in T))
+
+    def test_file_of_an_older_version_and_a_line_that_uses_the_pieces(self):
+        """There every planned piece was noted as ours. What another line of ours needs stays; the rest of an old file is taken as ours."""
+        T = self.other_line(); S = merge.State.load(self.S['id']); S.pop('checked'); S.pop('trying'); S.save(state='reserving', built=[merge.key(q) for q in S['steps']])
+        f = Path(TMP.name) / 'line_8.json'; f.write_text(json.dumps({'steps': T})); there = self.g.m.copy()
+        try: self.assertEqual(self.work(False).drop()['removes'], 0); self.work().drop(); self.assertTrue((self.g.m == there).all())
+        finally: f.unlink()
+
+    def test_a_tile_shared_with_other_track_is_left_alone_and_the_rest_goes(self):
+        self.work().reserve(); q = [q for q in self.S['steps'] if q['name'] == 'track' and self.S['host'] and q['args']['track'] < 2][4]; x, y = q['args']['tile']; self.g.rail(x, y, 1 - q['args']['track'])
+        r = self.work().drop(); self.assertEqual((r['left_alone'], self.state()), ([[x, y]], 'dropped')); self.assertEqual(self.g.m[y, x][6] & 3, 3)
+
+    def test_a_piece_that_became_part_of_another_line_is_never_removed(self):
+        self.work().reserve(); T = [q for q in self.S['steps'] if q['name'] == 'track'][2:9]; f = Path(TMP.name) / 'line_8.json'; f.write_text(json.dumps({'steps': T}))
+        try: r = self.work().drop()
+        finally: f.unlink()
+        self.assertEqual(len(r['left_alone']), len(T)); self.assertTrue(all(self.g.m[q['args']['tile'][1], q['args']['tile'][0]][6] >> q['args']['track'] & 1 for q in T))
+
     def refuse(self, change, step='switch'):
         change(self.g); n = len(self.g.posts)
         with self.assertRaises(Halt) as e: getattr(self.work(), step)()
@@ -345,7 +380,7 @@ class Watching(unittest.TestCase):
 
     def test_good_train(self): W = self.run_days(400); self.assertEqual(W.wrong, []); self.assertAlmostEqual(W.facts()['calls_per_train_year']['guest'], 365 / 40, delta=1)
     def test_crash(self): self.assertIn('crashed', self.run_days(3, lambda d, v: v.update(crashed=True)).wrong[0])
-    def test_stands(self): self.assertIn('stands still', self.run_days(20, lambda d, v: v.update(tile=[5, 5])).wrong[0])
+    def test_stands(self): self.assertIn('stands still', self.run_days(40, lambda d, v: v.update(tile=[5, 5])).wrong[0]); self.assertEqual(self.run_days(25, lambda d, v: v.update(tile=[5, 5])).wrong, [])
     def test_loading_is_no_standstill(self): self.assertEqual(self.run_days(200, lambda d, v: v.update(tile=[5, 5], loading=True)).wrong, [])
     def test_astray(self): self.assertIn('lost', self.run_days(9, lambda d, v: v.update(tile=[90 + d, 5])).wrong[0])
     def test_no_call(self): self.assertIn('no station call', self.run_days(160, lambda d, v: v.update(last_station=1)).wrong[0])
