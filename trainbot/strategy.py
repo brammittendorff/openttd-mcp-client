@@ -404,10 +404,10 @@ def _survey(c, world, count, say):
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     rows, found, closed = one_goal(world, rows, say), [], reserved()
-    began, limit = time.time(), 6 if flush(world) else 20
+    began, limit, asked = time.time(), 6 if flush(world) else 20, 0
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
     for n, (r, t) in enumerate(rows):
-        MEANWHILE()  # not once a line is chosen: then the money is meant for that
+        if time.time() - asked > 2: MEANWHILE(); asked = time.time()  # not once a line is chosen: then the money is meant for that
         took = time.time() - began
         if len(found) >= count or took > 3 * limit or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found):
             world.unseen += len(rows) - n if len(found) < count else 0; break  # act first: planned routes are kept, the next look goes on from here
