@@ -2,7 +2,7 @@
 
 A plug-in of the growth loop, see options.py:
 
-  options(c, state)        better trains and better rails: [Option] with price, extra profit a year and what it is
+  options(c, state, years) better trains and better rails: [Option] with price, extra profit a year and what it is
   do(c, option, state)     start one. Raises Halt when nothing was started; from then on step() goes on with it
   step(c, state)           call it every round: goes on with open work, and once a game month looks for trains near their maximum age and
                            replaces them. True when something changed
@@ -29,7 +29,7 @@ from options import Option
 from world import World
 
 STATE = config.DATA / 'renewal.json'
-PAYBACK = 4       # years: slower than this is never worth it
+PAYBACK = 4       # years
 DUE = 300         # days before the maximum age: from here on a train is replaced. The game allows it from 12 months before.
 DAY = 74          # ticks
 DEFAULT_GROUP = 0xFFFE
@@ -106,7 +106,7 @@ class Line:
     @property
     def days(self): return self.distance * 2 / (economy.TILES_A_DAY * self.usual[0]['speed'])  # a round trip: until every train had its turn
 
-    def fresh(self, railtype, real, rebuild=False):
+    def fresh(self, railtype, real, years=PAYBACK, rebuild=False):
         """The best other train for this line: (extra profit, price, engine, wagon, wagons), or None. rebuild: nothing of the old train can stay."""
         e0, g0, n0 = self.usual
         if g0 is None or not self.trains: return None
@@ -121,7 +121,7 @@ class Line:
                     if e['id'] == e0['id'] and g is g0 and n == n0: continue
                     same = [e['id'] == e0['id'] and not rebuild, g is g0 and not rebuild]
                     price = k * ((0 if same[0] else e['cost']) + (n - n0 if same[1] else n) * g['cost'])
-                    gain = self.net(e, g, n, real) - now - price / max(5, e['life'] / 365); value = gain - price / PAYBACK
+                    gain = self.net(e, g, n, real) - now - price / max(5, e['life'] / 365); value = gain - price / years
                     if value > 0 and (best is None or value > best[0]): best = value, gain, price, e, g, n
         return best and best[1:]
 
@@ -138,19 +138,20 @@ def look(c, world, state):
 
 
 # -- choosing -----------------------------------------------------------------
-def options(c, state):
-    """Better trains and other rails that pay back in time. Also what is too expensive now, so that the caller can save for it."""
+def options(c, state, years=PAYBACK):
+    """Better trains and other rails that pay back within so many years. Also what is too expensive now, so that the caller can save for it.
+    A company with idle cash and nothing else to build can ask again with more years: trains last fifteen to twenty."""
     world, memory = World(c), load(); busy = {i for j in memory['jobs'] for i in j['lines']}; out, wanted = [], []
     lines = look(c, world, state); types = [t for t in range(64) if world.status['railtypes'] >> t & 1]
     for a in lines:
         i = str(a.q['id']); real = memory['real'][i] = a.real(memory['real'].get(i))
         if a.q['id'] in busy or a.q.get('trouble'): continue
-        if best := a.fresh(a.railtype, real):
+        if best := a.fresh(a.railtype, real, years):
             (gain, price, e, g, n), (e0, _, n0) = best, a.usual
             out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {e0['name']} with {n0}", price, gain, a.days,
                               data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}}))
         wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL)]
-    save(memory); return out + rails(c, world, lines, wanted, busy, memory['real'])
+    save(memory); return out + rails(c, world, lines, wanted, busy, memory['real'], years)
 
 
 def worn(c, world, state, memory):
@@ -236,11 +237,11 @@ def piece_price(c, net, target, busy=()):
     return max(cost.values(), default=0)
 
 
-def rails(c, world, lines, wanted, busy, known):
+def rails(c, world, lines, wanted, busy, known, years):
     """Whole networks that would earn more on other rails."""
     good = {}
     for a, t, real in wanted:  # cheap test first: would better trains alone pay, without the track?
-        best = a.fresh(t, real, rebuild=t != ELECTRIC)
+        best = a.fresh(t, real, years, rebuild=t != ELECTRIC)
         if best: good.setdefault(a.q['id'], {})[t] = a, best, real
     if not good: return []
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); out, done = [], set()
@@ -254,12 +255,12 @@ def rails(c, world, lines, wanted, busy, known):
             if each is None: continue
             track = each * net.pieces(t) * 1.05; gain, price, todo, idle, names = 0, track, {}, 0, []
             for b in mine:
-                real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, rebuild=t != ELECTRIC)
+                real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, years, rebuild=t != ELECTRIC)
                 if not best and t != ELECTRIC: break  # this line would have to come along at a loss
                 if best: gain += best[0]; price += best[1]; todo[str(b.q['id'])] = {'engine': best[2]['id'], 'wagon': best[3]['id'], 'wagons': best[4]}; names.append(best[2]['name'])
                 if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * b.days / 365
             else:
-                if gain > (price + idle) / PAYBACK:
+                if gain > (price + idle) / years:
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
                                       f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}))
     return out
