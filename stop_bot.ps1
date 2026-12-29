@@ -1,5 +1,7 @@
-# Stops only the bot client that start_bot.ps1 started.
+# Stops only the bot client that start_bot.ps1 started, and the keeper (bot.py watch). -Restart: used by the keeper itself.
+param([switch]$Restart)
 $pidFile = Join-Path $PSScriptRoot 'data\bot.pid'; $exe = Join-Path $PSScriptRoot 'build\out\openttd.exe'
+if (-not $Restart -and (Test-Path "$PSScriptRoot\data")) { New-Item -ItemType File -Force "$PSScriptRoot\data\watch_stop" | Out-Null }
 if (-not (Test-Path $pidFile)) { 'The bot is not running.'; return }
 $p = Get-Process -Id (Get-Content $pidFile) -ErrorAction SilentlyContinue
 if ($p -and $p.Path -eq $exe) { Stop-Process -Id $p.Id -Force; "Stopped the bot (pid $($p.Id))." } else { 'The bot is not running.' }

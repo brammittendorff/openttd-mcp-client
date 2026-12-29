@@ -28,6 +28,9 @@ RAILTYPE = _opt("BOT_RAILTYPE")                      # 0 rail, 1 electric, 2 mon
 BUDGET = _opt("BOT_LINE_BUDGET")                     # most the bot may spend on one line
 RESERVE = _opt("BOT_RESERVE")                        # cash that always stays in the company
 MAX_TRAINS = int(get("BOT_MAX_TRAINS", "985"))
+UPKEEP = get("BOT_UPKEEP", "0") == "1"                # let `bot.py watch` also look after the trains
+STOPPED_DAYS = max(1, int(get("BOT_STOPPED_DAYS", "90")))   # game days a train must stand stopped before it is started
+LOW_PROFIT = int(get("BOT_LOW_PROFIT", "1000"))      # report trains that earned less than this in a year
 DATA = Path(get("BOT_DATA", str(ROOT / "data")))     # queue, plans, logs and token; never committed
 TOKEN_FILE = DATA / "bridge_token.txt"
 STOP = DATA / "STOP"                                 # create this file to halt the bot at once
