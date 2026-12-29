@@ -26,7 +26,7 @@ The caller holds data/link.lock, like for every use of the link.
 import json, time
 from dataclasses import dataclass
 
-import builder, config, economy, merge, planner
+import builder, config, economy, merge, planner, stations
 import lines_base as w
 from builder import DIRS, Halt
 from options import Option
@@ -111,6 +111,11 @@ class Line:
     def net(self, e, g, n, real):
         a, b = yearly(self.world, self.cargo, e, g, n, len(self.trains), self.distance, self.made); return a * real - b
 
+    def change(self, v, e, g, n, rebuild):
+        """What it costs to make this train out of that one."""
+        _, g1, n1 = self.make(v); swap = 0 if v['engine'] == e['id'] and not rebuild else e['cost']
+        return swap + (max(0, n - n1) if g1 is g and not rebuild else max(n, 0 if rebuild else n1)) * g['cost']
+
     def cars(self, railtype):
         """The best wagon for sale: as World.wagon, but plain rail wagons also run under the wire."""
         c = self.q['cargo']; rows = [e for e in self.world.engines if e['wagon'] and e['capacity'] and usable(e, railtype) and (e['cargo'] == c or e['refit'] >> c & 1)]
@@ -132,11 +137,10 @@ class Line:
                 own = e['length'] * (2 if e['dual'] else 1)
                 for n in range(n0, int((self.room - own) // g['length']) + 1):
                     if e['id'] == e0['id'] and g is g0 and n == n0: continue
-                    same = [e['id'] == e0['id'] and not rebuild, g is g0 and not rebuild]
-                    price = k * ((0 if same[0] else e['cost']) + (n - n0 if same[1] else n) * g['cost'])
+                    price = sum(self.change(v, e, g, n, rebuild) for v in self.trains)  # not every train of a line is the same
                     # What counts is the wear of new against old, and an engine that is due would have to be bought anyway.
                     wear = 0 if e['id'] == e0['id'] else k * (e['cost'] / life(e) - (e0['cost'] / life(e0) if e0['for_sale'] else 0))
-                    gain = self.net(e, g, n, real) - now - wear - (price - (0 if same[0] else k * e['cost'])) / 15
+                    gain = self.net(e, g, n, real) - now - wear - (price - sum(v['engine'] != e['id'] or rebuild for v in self.trains) * e['cost']) / 15
                     value = gain - (price - (len(self.due()) * min(e0['cost'], e['cost']) if e['id'] != e0['id'] and e0['for_sale'] else 0)) / years
                     if value > 0 and (best is None or value > best[0]): best = value, gain, price, e, g, n
         return best and best[1:]
@@ -282,8 +286,10 @@ def hindrance(world, net, mine, target, state):
         if q['id'] not in ids and (set(q.get('stations') or ()) & set(net.stations) or any(tuple(p['tile']) in net.tiles for p in _tracks(q))): return f"{q['a']} - {q['b']} is on them too and is not running"
     if any(b.q.get('trouble') for b in mine): return 'one of the lines on them has trouble'
     if any(S['state'] not in ('planned', 'dropped', 'on_trunk') and _touches(S, net) for S in _merges()): return 'a branch on them is not finished'
+    if any('job' in n for i, n in stations.notes().items() if int(i) in net.stations): return 'a station on them is being rebuilt'
     if target == ELECTRIC: return None
     if net.crossing: return 'there is a level crossing'
+    if any(v.get('orders', 3) != 3 for b in mine for v in b.trains): return 'not every train passes a depot by its orders'
     parks = {b.q['id']: tuple(b.plan['stations'][0]['depot']) for b in mine}
     if not set(parks.values()) <= set(net.depots): return 'a depot is missing'
     if not turns([b.q for b in mine], parks, net.depots, world.stations): return 'not every line has a depot at its destination for the new trains'
