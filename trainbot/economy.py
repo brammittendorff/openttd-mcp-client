@@ -55,6 +55,7 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
     cargo, wagon = world.cargos[cargo_id], world.wagon(railtype, cargo_id)
     if wagon is None: return
     room, slope, load = platform * 16, world.limits['slope'], wagon['capacity']
+    max_trains = min(max_trains, world.slots)
     full = wagon['weight'] + load * cargo['weight'] / 16
     money = max(world.spendable, 1)
     for e in world.locomotives(railtype):
