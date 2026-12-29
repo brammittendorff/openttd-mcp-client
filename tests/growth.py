@@ -12,7 +12,7 @@ Time: with a test server that reads OTTD_TEST_SPEED_FILE (fast_server.patch) the
 while the bot only waits for its next look. The bot then has as much real time per game day as on a real server. Give --official with an
 unmodified server to run everything at normal speed.
 """
-import argparse, io, json, os, runpy, shutil, socket, subprocess, sys, tarfile, threading, time
+import argparse, io, json, msvcrt, os, runpy, shutil, socket, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve(); ROOT = HERE.parent.parent
@@ -180,6 +180,9 @@ def git(*what): return subprocess.run(['git', '-C', str(ROOT), *what], capture_o
 def run(a):
     d = a.dir.resolve(); f = d / 'finished'
     if f.exists(): print('already finished', d); return
+    d.parent.mkdir(parents=True, exist_ok=True); lock = open(d.with_name(d.name + '.lock'), 'ab')  # Windows drops the lock when this process ends
+    try: lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+    except OSError: raise SystemExit(f'{d} is being measured by another command')
     if not a.official and Path(a.server_exe or 'openttd.exe').name.lower() != 'openttd.exe': raise SystemExit('the server must be called openttd.exe, or private_world.py cannot stop it')
     if d.exists(): world('stop', d); time.sleep(1)
     if used := [n for n in (a.port, a.bridge) if in_use(n)]: raise SystemExit(f'port {used} is in use, nothing was started')
