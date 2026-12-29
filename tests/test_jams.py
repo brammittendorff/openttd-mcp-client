@@ -248,6 +248,14 @@ class Jams(unittest.TestCase):
             for v in self.g.trains.values(): v['speed'] = 0 if v['stopped'] else 50
         self.days(200, drive); self.assertLess(len(jams.parked()), parked - 2)
 
+    def test_a_train_that_was_just_sent_to_rest_is_not_sent_twice(self):
+        self.crowd(12); real = self.g.cmd
+        def cmd(name, a, test=True):
+            if name == 'to_depot' and not test: self.assertNotIn(a['vehicle'], sent); sent.append(a['vehicle'])
+            return real(name, a, test)
+        sent = []; self.g.cmd = cmd; self.days(200); gone = [i for i, v in self.g.trains.items() if v['stopped'] or v.get('to_depot')]
+        self.assertTrue(gone); self.assertLessEqual(set(gone), jams.parked())
+
     def test_a_factory_is_judged_by_its_year(self):
         (config.DATA / 'made.json').write_text(json.dumps({'5 1': [300] * 12})); self.g.made = 0; old = self.g.call
         self.g.call = lambda op, **a: {'industries': [{'id': 5, 'produces': [[1, 0]], 'turns': [[2, 1, 256]]}]} if op == 'industries' else old(op, **a)

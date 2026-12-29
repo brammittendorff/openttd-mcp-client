@@ -289,6 +289,7 @@ def act(c, m, j, d, V, rows, state, tick):
     else: todo = [o for o in options(d, V, rows, state) if o[0] not in j['tried']]
     b = crew(c)
     for key, cmd, words in todo:
+        if str(cmd['args'].get('vehicle')) in m['parked']: j['tried'].append(key); j['acted'] = tick; return  # trim() has just sent it: a second order would undo that and forget the train
         test = c.cmd(cmd['name'], cmd['args'], test=True)
         if not test.get('ok') or test.get('cost', 0) > 0: j['tried'].append(key); continue
         # Written down first: turning twice would undo it, so a step is never repeated after a lost reply.
