@@ -261,7 +261,9 @@ def main_line(c, world, say):
         if isinstance(d, str) or not d.offer.double: continue
         lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']])
         d.price = price; d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
-        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth_at(.8) - o.bonus); d.total = d.offer.worth + .6 * sum(q[0] for q in d.along); found.append(d)
+        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth_at(.8) - o.bonus)
+        # What it earns now counts in full; other sources need more money first, and what a factory makes of the cargo comes a year later.
+        d.total = d.offer.worth_at(.8) - .7 * d.offer.bonus + .5 * sum(q[0] for q in d.along); found.append(d)
         say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}, {d.plan['stats']['distance']} tiles: earns about {d.offer.net:,.0f} a year itself, {len(d.along)} more sources can join"
             + (': ' + ', '.join(f"{q[1]['name']} ({q[2]} tiles off)" for q in d.along) if d.along else '') + '.')
     # The first line pays for all that follows, so it must earn its price back nearly as fast as the best one.
