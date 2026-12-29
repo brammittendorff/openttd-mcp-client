@@ -317,6 +317,17 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(len(strategy.load()["lines"]), 1); self.assertGreater(memory["short"], 0)
         g.money = 300_000; strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertEqual(strategy.load()["lines"][-1]["a"], "Good mine")
 
+    def test_a_saving_goal_stays_what_it_was(self):
+        g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
+        g.years = [{"train_income": 200_000}, {"train_income": 300_000}]; g.money = 30_000; memory = {}
+        look = lambda: strategy.choose(g, world.World(g), self.said.append, 1, memory)
+        picks, why = look(); self.assertEqual(picks, []); goal = dict(memory["goal"]); self.assertIn("Saving about", why)
+        strategy.looked_after(memory); g.month = 2; g.money += 3_000; look(); self.assertEqual(memory["goal"], goal)  # more money does not make the goal dearer
+        g.money = round(goal["need"]) + 8_100 + 3_000; picks, why = look(); self.assertEqual([d.src["name"] for d in picks], ["Good mine"]); self.assertIn("is there", why)
+        g.money = 30_000; day = strategy.day_of; strategy.day_of = lambda s: day(s) + 200
+        try: self.assertNotIn("Saving", look()[1]); self.assertNotIn("goal", memory); self.assertNotIn("Saving", look()[1])  # the wait is over and does not start again
+        finally: strategy.day_of = day
+
     def towns(self, g, *spots):
         g.places = [{"id": n, "name": f"Town {n}", "population": 4000, "tile": list(xy), "supply": [[0, 900, 0]]} for n, xy in enumerate(spots)]
         for x, y in spots:

@@ -327,7 +327,9 @@ SAVE = 120        # days: how long the bot saves at most for a better line
 
 def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     """The lines that together earn most for the money there is, and why. No line when saving a little for a better one pays more."""
-    if memory is not None and day_of(world.status) - memory.setdefault('since', day_of(world.status)) < 2 * SAVE: world.ahead = max(0, daily(world)) * SAVE
+    today = day_of(world.status); goal = (memory or {}).get('goal')
+    if goal and today - goal['day'] >= SAVE: del memory['goal']; memory['waited'] = True; goal = None  # long enough: now the best that can be paid
+    if memory is not None and not memory.get('waited'): world.ahead = max(0, daily(world)) * (SAVE - (today - goal['day'] if goal else 0))
     say('Lines:'); found = survey(c, world, 12, say)
     if not found: return [], 'No line can be built with this money.'
     # A single line is fine when that is what pays back fastest: the lane beside it stays free, and it is laid as soon as cargo waits.
@@ -337,13 +339,22 @@ def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     picks = []
     for _, o in economy.combine(rows, world.spendable, most): d = owner[id(o)]; d.offer = o; picks.append(d)
     picks.sort(key=lambda d: -d.rate); income = daily(world)
-    if world.ahead:  # everything on one scale: years until the price is back, the time to save for it included
+    if goal:  # once chosen it stays the goal at the price it had, or its price would grow along with the money
+        d = next((d for d in found if (d.src['id'], d.dst['id'], d.cargo) == goal['key']), None)
+        fits = [o for o in d.offers if o.need <= world.spendable and o.payback < patience(world)] if d else []
+        if not d: memory.pop('goal')
+        elif fits and (world.spendable >= goal['need'] or max(o.capital for o in fits) >= .97 * goal['price']):
+            if min(o.payback for o in fits) < versus: d.offer = max(fits, key=lambda o: o.worth); return [d], f"The money saved for {d.src['name']} - {d.dst['name']} is there."
+        elif goal['payback'] < versus and income > 0 and world.spendable < goal['need']:
+            memory['short'] = max(1_000, goal['need'] - world.spendable)
+            return [], f"Saving about {(goal['need'] - world.spendable) / income * 365:.0f} more days for {d.src['name']} - {d.dst['name']}: {goal['price']:,.0f}, the goal since {today - goal['day']:.0f} days."
+    if world.ahead and not (memory or {}).get('goal'):  # everything on one scale: years until the price is back, the time to save for it included
         wait = lambda o: (o.need - world.spendable) / income / 365
         # Never for a line that can be started now with fewer trains: the rest follows, and otherwise its price keeps growing along with the money.
         ready = {(d.src['id'], d.cargo) for d in found for o in d.offers if o.need <= world.spendable and o.payback < patience(world)}
         dear = [(o.payback + wait(o), wait(o) * 365, o, d) for d in found for o in d.offers if (d.src['id'], d.cargo) not in ready and o.payback < patience(world) and world.spendable < o.need <= world.spendable + world.ahead]
         if dear and min(dear, key=lambda q: q[0])[0] < min(.9 * picks[0].offer.payback if picks else math.inf, versus):
-            pay, days, o, d = min(dear, key=lambda q: q[0]); memory['short'] = max(1_000, o.need - world.spendable)
+            pay, days, o, d = min(dear, key=lambda q: q[0]); memory['goal'] = {'key': (d.src['id'], d.dst['id'], d.cargo), 'price': o.capital, 'need': o.need, 'payback': o.payback, 'day': today}; memory['short'] = max(1_000, o.need - world.spendable)
             return [], (f"Saving about {days:.0f} days for {d.src['name']} - {d.dst['name']}: {o.capital:,.0f}, earns about {o.net:,.0f} a year and is back in {pay:.1f} years"
                         + (f"; {picks[0].src['name']} - {picks[0].dst['name']} for {picks[0].offer.capital:,.0f} would take {picks[0].offer.payback:.1f}." if picks else '.'))
     if picks and picks[0].offer.payback > versus: return [], 'No line pays back faster than what can be done on the lines there are.'
@@ -617,7 +628,7 @@ def spread_out(c, world, state, memory):
 
 def looked_after(memory):
     """Something was built, so look again at once; only what was refused stays known."""
-    for k in ('looked', 'money', 'since', 'short'): memory.pop(k, None)
+    for k in ('looked', 'money', 'short'): memory.pop(k, None)
 
 
 def rooms(c, world, state, memory):
@@ -784,7 +795,9 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             if d.offer.double and 'main' in state: state.setdefault('mains', []).append(line['id'])  # others can join this one too
             if not is_town(d.src) and not set(state.get('goals', {}).get(str(d.cargo), [])) - {i for i in state.get('goals', {}).get(str(d.cargo), []) if str(i) in state.get('full', {})}: set_goal(state, d.cargo, line['dst'])
             save(state)
-            try: build(c, line, state); built += 1
+            try:
+                build(c, line, state); built += 1
+                if memory is not None: memory.pop('waited', None); memory.pop('goal', None) if (memory.get('goal') or {}).get('key') == (d.src['id'], d.dst['id'], d.cargo) else None
             except Halt as h:
                 w.log('halted:', h.status, h.reason)
                 if line['state'] != 'given up': raise  # part of it stands: the next start finishes it
