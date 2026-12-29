@@ -191,6 +191,14 @@ def options(j, V, rows, state):
     return out
 
 
+def rebuilt(plan):
+    """Tiles of stations that are no longer as first built, or are being rebuilt now. Around them the first plan says nothing."""
+    first = {tuple(s['args']['tile']): (s['args'].get('platforms'), s['args'].get('length')) for s in plan['steps'] if s['name'] == 'station'}; f = config.DATA / 'stations.json'
+    jobs = [n['job'] for n in json.loads(f.read_text(encoding='utf-8')).values() if 'job' in n] if f.exists() else []
+    out = {tuple(s['tile']) for s in plan['stations'] if first.get(tuple(s['tile'])) != (s['platforms'], s['length'])} | {tuple(j[k]['tile']) for j in jobs for k in ('before', 'after') if 'tile' in j.get(k, {})}
+    return out | (set(first) - {tuple(s['tile']) for s in plan['stations']})
+
+
 def missing(c, line, state):
     """The builder, the plan and the pieces of track of a line that are gone."""
     import lines, strategy
@@ -203,6 +211,7 @@ def missing(c, line, state):
         if merge.State.load(line['hook'])['state'] != 'on_trunk': return None, None, []
     plan = json.loads(f.read_text(encoding='utf-8')); steps = plan['steps'] if line['double'] else strategy.single(plan)
     steps = [s for s in steps if s['name'] in ('track', 'bridge', 'signal', 'depot')]
+    near = rebuilt(plan); steps = [s for s in steps if all(abs(s['args']['tile'][0] - x) + abs(s['args']['tile'][1] - y) > 30 for x, y in near)]
     # Where another line joins, hook.py has moved the signals on purpose.
     if any(q.get('main') == line['id'] for q in state['lines']): steps = [s for s in steps if s['name'] != 'signal']
     b = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=World(c).reserve, stop_file=config.STOP,

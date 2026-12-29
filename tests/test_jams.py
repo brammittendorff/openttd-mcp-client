@@ -200,6 +200,12 @@ class Jams(unittest.TestCase):
         s = {'lines': [self.line, self.line | {'id': 2, 'a': 'Pit', 'stations': [3, 2]}]}
         self.assertEqual(jams.place(s, self.g.stations(), [1, 2], [50, 10]), 'the junction of Mine - Plant and Pit - Plant')
 
+    def test_repair_keeps_away_from_a_rebuilt_station(self):
+        step = lambda x: {'name': 'station', 'args': {'tile': [x, 10], 'platforms': 2, 'length': 4}}; site = {'platforms': 2, 'length': 4}
+        plan = {'steps': [step(10), step(90)], 'stations': [site | {'tile': [10, 10]}, site | {'tile': [90, 10]}]}; self.assertEqual(jams.rebuilt(plan), set())
+        plan['stations'][1]['platforms'] = 4; self.assertEqual(jams.rebuilt(plan), {(90, 10)})
+        (self.dir / 'stations.json').write_text(json.dumps({'1': {'job': {'before': site | {'tile': [10, 10]}, 'after': site}}})); self.assertEqual(jams.rebuilt(plan), {(10, 10), (90, 10)})
+
     # -- the frame
     def test_stop_file_and_wrong_game(self):
         self.g.train(1, [30, 10]).train(2, [34, 10]).wait(1, {'by': [2], 'held': True}).wait(2, {'by': [1], 'held': True}, {'open': True})
