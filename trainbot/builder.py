@@ -218,6 +218,10 @@ class Builder:
             return head(e) and t[6] & 3 == d and e[6] & 3 == (d + 2) % 4
         raise ValueError(f"unknown step {n}")
 
+    def _joined(self, step):
+        """True when a station was built, but the game made it part of one that was there: waiting or trying again does not help."""
+        return step["name"] == "station" and self._tile(step["args"]["tile"])[0] >> 4 == TILE_STATION and not self.exists(step)
+
     def _forbidden(self, step):
         """Plain track on a road tile would make a level crossing, which is never wanted."""
         if step["name"] in ("track", "track_line"):
@@ -265,7 +269,9 @@ class Builder:
             error = r.get("error", "")
             if r.get("ok"):
                 sent += 1
-                if self._wait(lambda: self.exists(step)):
+                if self._wait(lambda: self.exists(step) or self._joined(step)):
+                    if self._joined(step):
+                        raise Halt("failed", "the station became part of another one", i, tile)
                     return "built"
                 error = "posted but did not appear"
                 if sent >= 3:
