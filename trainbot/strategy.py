@@ -36,8 +36,9 @@ def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, trie
     rect = lambda s: [*np.min([s.at(u, v) for u in range(length) for v in (0, 1)], axis=0).tolist(), *((length, 2) if s.d % 2 == 0 else (2, length))]
     areas = c.call('catchment', list=[rect(s) for s in found])['areas']
     good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
-    for s in good:  # planner tries the highest first: short way out, in the right direction
-        px, py = s.at(length + 7, 0); s.houses = 10_000 - abs(px - toward[0]) - abs(py - toward[1])
+    price = planner.ground(grid)
+    for s in good:  # planner tries the highest first: short way out, in the right direction, and not on dear farm land
+        px, py = s.at(length + 7, 0); s.houses = 10_000 - abs(px - toward[0]) - abs(py - toward[1]) - sum(int(price[y, x]) for x, y in s.footprint()) // 20
     return sorted(good, key=lambda s: -s.houses)[:keep]
 
 
@@ -309,6 +310,8 @@ def reserved():
     out = set(map(tuple, options.ask('stations', 'kept_land', default=())))
     for q in load()['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
+        if q['state'] != 'given up' and q.get('hook') and q['state'] != 'running':  # a hook-up that is not finished: its land is still needed, and giving it up clears that land
+            h = config.DATA / 'merge' / f"{q['hook']}.json"; out |= {tuple(s['args']['tile']) for s in json.loads(h.read_text(encoding='utf-8')).get('steps', []) if 'tile' in s['args']} if h.exists() else set()
         if q['state'] == 'given up' or not f.exists(): continue
         main = json.loads(f.read_text(encoding='utf-8'))
         if not q['double'] and (p := config.DATA / f"line_{q['id']}.json").exists():  # the second lane also needs the track in front of both stations
@@ -695,10 +698,21 @@ def astray(c, world, state, memory):
             if now - seen.setdefault(v['id'], now) < 5 or not v.get('to_depot'): continue
             if no_service(c, [v['id']]):  # trains that share orders with it are helped at the same time
                 did = True; w.log(f"{q['a']} - {q['b']}: {len(lost)} of {len(mine)} trains could not find their depot. That stop is taken out of their orders, so they go on.")
+        if f.exists() and not q.get('hook') and any(now - seen[v['id']] >= 5 for v in lost) and memory.setdefault('mended', {}).get(q['id'], -99) + 30 < now:
+            memory['mended'][q['id']] = now
+            if n := mend(c, world, q): did = True; w.log(f"{q['a']} - {q['b']}: {n} pieces of its track were gone and are laid again.")
         old = [v for v in lost if now - seen[v['id']] > 30]
         if len(old) * 2 >= len(mine) > 0 and not q.get('astray'): q['astray'] = True; save(state); w.log(f"WARNING {q['a']} - {q['b']}: {len(old)} of {len(mine)} trains are lost for a month and deliver nothing. Look at the track of this line.")
         elif q.get('astray') and not lost: q.pop('astray'); save(state); w.log(f"{q['a']} - {q['b']}: its trains find their way again.")
     return did
+
+
+def mend(c, world, line):
+    """Lay the pieces of a line that are gone and whose land is still open. Returns how many. Anything else on such a tile is left alone."""
+    plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); b = crew(c, 10_000, world.reserve); b.use(plan)
+    gone = [s for s in (plan['steps'] if line['double'] else single(plan)) if s['name'] == 'track' and not b.exists(s)]
+    if not gone or len(gone) > 40 or any(c.tiles(*s['args']['tile'])[0][0] >> 4 not in (0, 4) for s in gone): return 0
+    r = b.build({'steps': gone}); return len(gone) if r['status'] == 'done' else 0
 
 
 def cut_off(plan):

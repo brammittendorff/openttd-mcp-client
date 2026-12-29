@@ -220,6 +220,19 @@ class FirstLine(unittest.TestCase):
         w_ = world.World(self.two_mines()); best = lambda **k: max((o for o in economy.offers(w_, 0, 1, 40, 150, 170, lambda double: 0, 5, 1, **k) if o.double and o.net > 0), key=lambda o: o.net, default=None)
         self.assertGreater(best(rated=.75).carried, 1.5 * best().carried); self.assertAlmostEqual(best(rated=.75).carried, 40 * 12 * .75, delta=80)
 
+    def test_land_of_an_unfinished_hook_up_is_kept_and_farm_fields_are_dear(self):
+        import shutil; (config.DATA / "merge").mkdir(parents=True, exist_ok=True); self.addCleanup(shutil.rmtree, config.DATA / "merge"); (config.DATA / "merge" / "hook_9_9.json").write_text(json.dumps({"steps": [{"name": "track", "args": {"tile": [9, 9], "track": 1}}]}))
+        line = {"id": 77, "state": "building", "hook": "hook_9_9", "double": True}; strategy.save({"lines": [line]}); self.assertIn((9, 9), strategy.reserved())
+        strategy.save({"lines": [line | {"state": "given up"}]}); self.assertNotIn((9, 9), strategy.reserved())
+        import numpy as np
+        g = {"type": np.array([[0, 0, 0x40, 0]]), "m5": np.array([[3, 3 << 2 | 3, 0, 2 << 2]])}; self.assertEqual(planner.ground(g).tolist(), [[0, 20, 3, 7]])
+
+    def test_lost_track_is_laid_again_only_on_open_land(self):
+        g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]; plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(strategy.mend(g, w_, q), 0); x, y = next(s["args"]["tile"] for s in plan["steps"][60:] if s["name"] == "track"); row = g.row(x, y); old = list(row)
+        n = sum(s["name"] == "track" and s["args"]["tile"] == [x, y] for s in plan["steps"]); row[0] = 0x30; self.assertEqual(strategy.mend(g, w_, q), 0); self.assertEqual(row[0], 0x30)
+        row[:] = [0] * len(row); self.assertEqual(strategy.mend(g, w_, q), n); self.assertEqual(g.row(x, y)[0] >> 4, 1); self.assertEqual(g.row(x, y)[0], old[0])
+
     def test_a_route_is_planned_once(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; real, n = planner.plan_route, []
         planner.plan_route = lambda *a, **k: n.append(1) or real(*a, **k)
