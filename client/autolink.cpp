@@ -58,6 +58,7 @@
 #include "autoreplace_cmd.h"
 #include "settings_cmd.h"
 #include "group.h"
+#include "group_cmd.h"
 #include "station_func.h"
 #include "engine_type.h"
 #include "3rdparty/nlohmann/json.hpp"
@@ -196,8 +197,16 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	if (name == "repay") return Run<Commands::DecreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
 	/* Replace one engine type by another at the next depot visit, as in the autoreplace window. */
 	if (name == "replace_engine") {
-		return Run<Commands::SetAutoreplace>(test, ALL_GROUP, EngineID{a.at("old").get<uint16_t>()}, a.contains("new") ? EngineID{a.at("new").get<uint16_t>()} : EngineID::Invalid(), false);
+		const GroupID group = a.contains("group") ? GroupID{a.at("group").get<uint16_t>()} : ALL_GROUP;
+		return Run<Commands::SetAutoreplace>(test, group, EngineID{a.at("old").get<uint16_t>()}, a.contains("new") ? EngineID{a.at("new").get<uint16_t>()} : EngineID::Invalid(), false);
 	}
+	/* Replace the vehicles of one train that stands in a depot, by the rules above. The old and the new train change places in one command. */
+	if (name == "autoreplace") return Run<Commands::AutoreplaceVehicle>(test, veh());
+	/* Put one train in a group; without "group" in a new one. */
+	if (name == "group") {
+		return Run<Commands::AddVehicleToGroup>(test, a.contains("group") ? GroupID{a.at("group").get<uint16_t>()} : NEW_GROUP, veh(), false, VehicleListIdentifier{});
+	}
+	if (name == "share_orders") return Run<Commands::CloneOrder>(test, CO_SHARE, veh(), veh("from"));
 	/* Only the three settings of "renew vehicles when they get old". */
 	if (name == "renew") {
 		const std::string what = a.at("what").get<std::string>();
@@ -369,11 +378,20 @@ static json BridgeIndustries()
 		for (const auto &a : i->accepted) {
 			if (IsValidCargoType(a.cargo)) takes.push_back(a.cargo);
 		}
+		/* What it makes from what it gets: 256 = as much as was delivered. */
+		const IndustrySpec *spec = GetIndustrySpec(i->type);
+		json turns = json::array();
+		for (size_t in = 0; in < i->accepted.size(); in++) {
+			for (size_t out = 0; out < i->produced.size(); out++) {
+				if (!IsValidCargoType(i->accepted[in].cargo) || !IsValidCargoType(i->produced[out].cargo) || spec->input_cargo_multiplier[in][out] == 0) continue;
+				turns.push_back({i->accepted[in].cargo, i->produced[out].cargo, spec->input_cargo_multiplier[in][out]});
+			}
+		}
 		uint ours = 0, others = 0;
 		for (const Station *st : i->stations_near) (st->owner == _local_company ? ours : others)++;
 		rows.push_back({{"id", i->index.base()}, {"name", GetString(STR_INDUSTRY_NAME, i->index)}, {"type", i->type},
 				{"tile", {TileX(i->location.tile), TileY(i->location.tile)}}, {"w", i->location.w}, {"h", i->location.h},
-				{"produces", std::move(made)}, {"accepts", std::move(takes)}, {"own_stations", ours}, {"other_stations", others},
+				{"produces", std::move(made)}, {"turns", std::move(turns)}, {"accepts", std::move(takes)}, {"own_stations", ours}, {"other_stations", others},
 				{"processing", GetIndustrySpec(i->type)->life_type.Test(IndustryLifeType::Processing)}, {"platform", i->neutral_station != nullptr}});
 	}
 	return {{"ok", true}, {"industries", std::move(rows)}};
@@ -489,10 +507,14 @@ static json BridgeVehicles()
 			load += u->cargo.StoredCount();
 			room += u->cargo_cap;
 		}
+		json units = json::array(); // [engine type, cargo, capacity] of every vehicle that is bought by itself
+		for (const Train *u = Train::From(v); u != nullptr; u = u->GetNextUnit()) {
+			units.push_back({u->engine_type.base(), to_underlying(u->cargo_type), u->cargo_cap});
+		}
 		json stops = json::array();
 		for (const Order &o : v->Orders()) if (o.IsType(OT_GOTO_STATION)) stops.push_back(o.GetDestination().base());
 		rows.push_back({{"id", v->index.base()}, {"tile", {TileX(v->tile), TileY(v->tile)}}, {"stops", std::move(stops)}, {"engine", v->engine_type.base()},
-				{"primary", v->IsPrimaryVehicle()}, {"parts", length}, {"in_depot", v->IsStoppedInDepot()}, {"to_depot", v->current_order.IsType(OT_GOTO_DEPOT)}, {"stopped", v->vehstatus.Test(VehState::Stopped)},
+				{"primary", v->IsPrimaryVehicle()}, {"parts", length}, {"units", std::move(units)}, {"group", v->group_id.base()}, {"in_depot", v->IsStoppedInDepot()}, {"to_depot", v->current_order.IsType(OT_GOTO_DEPOT)}, {"stopped", v->vehstatus.Test(VehState::Stopped)},
 				{"crashed", v->vehstatus.Test(VehState::Crashed)}, {"speed", v->cur_speed}, {"orders", v->GetNumOrders()},
 				{"last_station", v->last_station_visited.base()}, {"loading", v->current_order.IsType(OT_LOADING)}, {"late", v->lateness_counter}, {"timetabled", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)}, {"order", v->cur_real_order_index}, {"shared", v->FirstShared()->index.base()}, {"profit", static_cast<int64_t>(v->GetDisplayProfitThisYear())},
 				{"profit_last", static_cast<int64_t>(v->GetDisplayProfitLastYear())}, {"load", load}, {"room", room}, {"value", static_cast<int64_t>(v->value)},
@@ -502,14 +524,15 @@ static json BridgeVehicles()
 	return {{"ok", true}, {"vehicles", std::move(rows)}};
 }
 
-static json BridgeEngines()
+/** Engines and wagons for sale; with "all" also those that are no longer, or not yet, sold to us. */
+static json BridgeEngines(const json &a)
 {
 	json rows = json::array();
 	for (const Engine *e : Engine::IterateType(VehicleType::Train)) {
-		if (!e->company_avail.Test(_local_company)) continue;
+		if (!e->company_avail.Test(_local_company) && !(a.value("all", false) && e->IsEnabled())) continue;
 		const RailVehicleInfo &rvi = e->VehInfo<RailVehicleInfo>();
 		rows.push_back({{"id", e->index.base()}, {"name", GetString(STR_ENGINE_NAME, PackEngineNameDParam(e->index, EngineNameContext::PurchaseList))},
-				{"wagon", rvi.railveh_type == RailVehicleType::Wagon}, {"railtypes", rvi.railtypes.base()}, {"cargo", to_underlying(e->GetDefaultCargoType())},
+				{"wagon", rvi.railveh_type == RailVehicleType::Wagon}, {"for_sale", e->company_avail.Test(_local_company)}, {"railtypes", rvi.railtypes.base()}, {"cargo", to_underlying(e->GetDefaultCargoType())},
 				{"speed", e->GetDisplayMaxSpeed()}, {"capacity", e->GetDisplayDefaultCapacity()}, {"cost", static_cast<int64_t>(e->GetCost())},
 				{"power", rvi.railveh_type == RailVehicleType::Wagon ? 0 : e->GetPower()}, {"running", static_cast<int64_t>(e->GetRunningCost())}, {"weight", e->GetDisplayWeight()},
 				{"tractive", rvi.railveh_type == RailVehicleType::Wagon ? 0 : e->GetDisplayMaxTractiveEffort()}, {"reliability", e->reliability * 100 / 65536},
@@ -555,7 +578,7 @@ static json BridgeHandle(const json &req)
 	if (op == "vehicles") return BridgeVehicles();
 	if (op == "stations") return BridgeStations();
 	if (!Company::IsValidID(_local_company)) return {{"ok", false}, {"error", "not in a company"}};
-	if (op == "engines") return BridgeEngines();
+	if (op == "engines") return BridgeEngines(req);
 	if (op == "cmd") return DoCommandRequest(req.at("name").get<std::string>(), req.at("args"), req.value("test", true));
 	/* Many dry runs in one round trip. */
 	if (op == "test_many") {
