@@ -197,11 +197,12 @@ class FirstLine(unittest.TestCase):
         import options
         O = options.Option; a, b, big = O("trains", "a", 10_000, 20_000), O("hook", "b", 30_000, 90_000, 90), O("station", "c", 100_000, 900_000)
         self.assertEqual(options.rank([a, b], 50_000, 100)[:2], (a, None)); self.assertEqual(options.rank([a, big], 90_000, 1000), (a, big, 10)); self.assertEqual(options.rank([b, big], 90_000, 1)[0], b)
-        done = []; m = type(sys)("hook"); m.options = lambda c, state: [O("hook", "Mine B on the main line", 20_000, 80_000)]; m.do = lambda c, o, state: done.append(o.text)
-        g = self.two_mines(); g.money = 200_000; sys.modules["hook"] = m
+        done = []; m = type(sys)("hook"); found = type("H", (), {"src": {"id": 1, "name": "Mine B"}, "reason": "near", "capital": 20_000, "profit": 80_000, "offer": type("F", (), {"first": 50})})
+        m.hook_options = lambda c, w_, main, ids: [found]; m.hook = lambda c, o, state: done.append(o.src["name"])
+        g = self.two_mines(); g.money = 200_000; g.works[1]["produces"] = [[1, 160, 0]]; strategy.joining, near = lambda *a: [1], strategy.joining; sys.modules["hook"] = m
         try: strategy.grow(g, strategy.load(), {})
-        finally: del sys.modules["hook"]
-        self.assertEqual(done, ["Mine B on the main line"])
+        finally: del sys.modules["hook"]; strategy.joining = near
+        self.assertEqual(done, ["Mine B"])
 
     def test_no_more_trains_where_trains_stand_still(self):
         g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]

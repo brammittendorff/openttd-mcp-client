@@ -185,6 +185,19 @@ def along(world, price, railtype, cargo, first, goal, off):
     return sorted(out, key=lambda q: -q[0])
 
 
+def joining(world, state, main):
+    """Ids of the sources without a line that could join a main line for the money there is, the most promising first."""
+    lane = np.array([p[:2] for p in main['lanes']['out']]); ends = [s['tile'] for s in main['stations'][:2]]; rt = main['railtype']; best = {}
+    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}; price = state.get('track_price', 300)
+    for g, i, j, amount in world.routes():
+        if (i['id'], g) in taken or min(apart(j, {'tile': t}) for t in ends) > 25: continue
+        away = int(np.abs(lane - np.array(i['tile'])).sum(1).min())
+        if away > NEAR + 10 or apart(i, j) < 20: continue
+        o = economy.best(o for o in economy.offers(world, rt, g, amount, apart(i, j), apart(i, j) * 1.15, lambda double: price * (away * 2.9 + 60), main['train_length']) if o.double)
+        if o and o.net > 0: best[i['id']] = max(best.get(i['id'], 0), o.net)
+    return sorted(best, key=lambda i: -best[i])
+
+
 def main_line(c, world, say):
     """The double line to start with: where all sources together bring most profit, hook-up costs included. A Choice or None."""
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid); n = full_length(world); rows, found = [], []
@@ -198,7 +211,7 @@ def main_line(c, world, say):
         d = priced(c, world, grid, t, cargo, i, j, amount, guess)
         if isinstance(d, str) or not d.offer.double: continue
         lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']])
-        d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
+        d.price = price; d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
         d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth); d.total = d.offer.worth + .6 * sum(q[0] for q in d.along); found.append(d)
         say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}, {d.plan['stats']['distance']} tiles: earns about {d.offer.net:,.0f} a year itself, {len(d.along)} more sources can join"
             + (': ' + ', '.join(f"{q[1]['name']} ({q[2]} tiles off)" for q in d.along) if d.along else '') + '.')
@@ -317,6 +330,14 @@ def build(c, line, state):
     line.pop('doubling', None); line.update(state='running', spent=line.get('spent', 0) + b.spent); save(state)
 
 
+def finish(c, line, state):
+    """Go on with a line that is not running yet, by whoever started it."""
+    if not line.get('hook'): return build(c, line, state)
+    m = options.module('hook', 'resume')
+    if not m: raise Halt('refused', 'hook.py is missing, so the open hook-up cannot be finished')
+    m.resume(c, line, state)
+
+
 def watch(c, state, last):
     """Report once a game month, and notice industries that closed or make nothing any more."""
     s = c.status(); now = (s['year'], s['month'])
@@ -380,7 +401,7 @@ def train_options(world, state, closed=()):
         if day_of(world.status) - q.get('added', 0) < trip: continue  # let the last ones make their first round
         waiting = next((g[1] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), 0)
         made = next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
-        room = min(int(min(12, trip / 5)) - len(mine), world.slots, 3)  # two platforms at each end
+        room = min(int(min(12, trip / 5, q.get('room', 12))) - len(mine), world.slots, 3)  # two platforms at each end
         if waiting < 1.5 * cap or room < 1: continue
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
@@ -436,12 +457,17 @@ def add_trains(c, option, state):
 def template(world, line, cap): return next((v['id'] for v in trains_of(world, line) if v['engine'] == line['train']['engine'] and v.get('room', cap) == cap), None)
 
 
+def looked_after(memory):
+    """Something was built, so look again at once; only what was refused stays known."""
+    for k in ('looked', 'money', 'since', 'short'): memory.pop(k, None)
+
+
 def grow(c, state, memory):
     """Put spare cash to work: finish what is open, then extra trains where cargo waits, then the next line; repay only when nothing is worth building."""
     s = c.status()
     if s.get('paused'): return
     for q in state['lines']:
-        if q['state'] == 'building': build(c, q, state); return
+        if q['state'] == 'building': finish(c, q, state); return
         if q.get('adding'):  # interrupted while buying: start what still stands in the depot
             plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); b = crew(c, 0, 0)
             for v in trains_of(World(c), q):
@@ -457,15 +483,15 @@ def grow(c, state, memory):
             if q['double'] and 'main' not in state: state['main'] = q['id']; w.log(f"Main line: {q['a']} - {q['b']}. Everything that can be hooked on goes there.")
             if str(q['cargo']) not in state.get('goals', {}): set_goal(state, q['cargo'], q['dst'])
         save(state)
-    jams = options.module('jams', 'step'); closed = (jams.step(c, state) if jams else None) or ()
-    pick, later, wait = options.rank(train_options(world, state, closed) + options.offered(c, state), world.spendable, daily(world))
+    jams = options.module('jams', 'step'); closed = {i for j in (jams.step(c, state) if jams else None) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])}
+    pick, later, wait = options.rank(train_options(world, state, closed) + options.offered(c, world, state, memory), world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
     if pick and pick.payback < PAYBACK and not later:
         w.log(f'{pick.text}: about {pick.price:,.0f}, earns about {pick.gain:,.0f} a year and pays back in {pick.payback:.1f} years.')
-        options.module(pick.maker).do(c, pick, state) if pick.maker else add_trains(c, pick, state)
-        memory.clear(); return
+        options.do(c, pick, state) if pick.maker else add_trains(c, pick, state)
+        looked_after(memory); return
     quiet = []
-    if not later and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory): w.log(quiet[-1]); memory.clear(); return
+    if not later and world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1, memory): w.log(quiet[-1]); looked_after(memory); return
     world = World(c); memory.update(looked=day_of(world.status), money=(world.money - world.loan) + memory.pop('short', max(5_000, .15 * world.spendable)))
     if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
     # With this much cash any line could be built, so nothing is worth it: the bank gets its money back.
@@ -487,7 +513,7 @@ def start(c, act):
     todo = [q for q in state['lines'] if q['state'] == 'building']
     if todo:
         say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'play --build finishes it.'))
-        if act: build(c, todo[0], state)
+        if act: finish(c, todo[0], state)
         return act
     if any(q['state'] == 'running' for q in state['lines']): return act
     if world.borrowable: say(f"This company has no steady income yet, so it {'takes' if act else 'would take'} the maximum loan first: {world.most_loan:,} in all.")
@@ -497,7 +523,7 @@ def start(c, act):
     if d is None: say('No double main line can be paid; the best separate lines instead.'); return expand(c, act, state, say)
     o = d.offer; say(f"Main line: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year. It is where most can join.")
     if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
-    line = open_line(world, d, state); state['main'] = line['id']; set_goal(state, d.cargo, line['dst']); save(state)
+    line = open_line(world, d, state); state['main'] = line['id']; state['track_price'] = round(d.price); set_goal(state, d.cargo, line['dst']); save(state)
     try: build(c, line, state)
     except Halt as h:
         if line['state'] != 'given up': raise
