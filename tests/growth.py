@@ -6,7 +6,8 @@
   python tests/growth.py lines DIR                        what each line was expected to earn and what it did earn
   python tests/growth.py stop DIR                         close a world that was left open
 
-run writes DIR/years.jsonl, one line per finished game year. The bot under test comes from the given git commit.
+run writes DIR/years.jsonl, one line per finished game year, and DIR/months.jsonl. busy_s: seconds the bot was at work (2 seconds are a day);
+pause_s: how much of that it was silent for over a second, which is planning. The bot under test comes from the given git commit.
 
 Time: with a test server that reads OTTD_TEST_SPEED_FILE (fast_server.patch) the game runs at its normal speed while the bot works and fast
 while the bot only waits for its next look. The bot then has as much real time per game day as on a real server. Give --official with an
@@ -36,7 +37,9 @@ class Recorder:
     def patch(self, bridge_client):
         real, nap, mono, wall, me = bridge_client.BridgeClient._exchange, time.sleep, time.monotonic, time.time, self
         def exchange(c, req):
-            a = mono(); me.gap = max(me.gap, a - me.mark); r = real(c, req); me.mark = mono(); me.link += me.mark - a
+            a = mono(); pause = a - me.mark; me.gap = max(me.gap, pause)
+            if pause > 1: me.add('pauses', 1); me.add('pause_s', pause); me.m['sum']['longest'] = max(me.m['sum'].get('longest', 0), pause)
+            r = real(c, req); me.mark = mono(); me.link += me.mark - a
             if not me.busy and 'token' not in req and me.now() >= me.next:
                 me.busy = True
                 try: me.look(lambda op: real(c, {'op': op}))
@@ -45,7 +48,7 @@ class Recorder:
         def sleep(s):
             a = mono()
             if me.warp and s >= 1 and threading.active_count() == 1:
-                me.warp.write_text(str(FAST)); nap(s * 100 / FAST * me.stretch); me.warp.write_text('100'); me.shift += s - (mono() - a); me.mark = mono(); me.napped += s
+                me.warp.write_text(str(FAST)); nap(s * 100 / FAST * me.stretch); me.warp.write_text('100'); me.shift += s - (mono() - a); me.mark = mono(); me.napped += s; me.add('idle_s', s)
             else: nap(s)
             me.nap += s
         bridge_client.BridgeClient._exchange, time.sleep = exchange, sleep
@@ -64,7 +67,7 @@ class Recorder:
         except (OSError, ValueError): known = []
         if m['year'] is not None and s['year'] != m['year']: self.close_year(ask('companies'), s, V, known)
         m['year'] = s['year']; days = max(0, min(400, (tick - m['last']) / DAY)) if m['last'] else 0; m['last'] = tick
-        self.pace(tick); T = [v for v in V if v['primary']]; self.add('days', days); self.add('cash', days * s['money']); self.add('unused_loan', days * (s['max_loan'] - s['loan']))
+        self.pace(tick); T = [v for v in V if v['primary']]; self.month(ask, s, len(T), known); self.add('days', days); self.add('cash', days * s['money']); self.add('unused_loan', days * (s['max_loan'] - s['loan']))
         self.add('train_days', days * len(T)); seen = {}
         for v in T:
             i = str(v['id']); old = m['seen'].get(i); since = tick
@@ -91,6 +94,17 @@ class Recorder:
             f.write(json.dumps([s['year'], s['month'], s['day'], tick, s['money'], s['loan'], len(T), sum(q.get('state') == 'running' for q in known), round(self.gap, 1)]) + '\n')
         self.gap = 0.0; self.flush(); (self.d / 'recorder.json').write_text(json.dumps(m))
         if s['year'] >= self.until: (self.d / 'finished').write_text('years'); os._exit(0)
+
+    def month(self, ask, s, trains, known):
+        """One line in months.jsonl at the first look of every month: what was spent since the start, and how long the bot has worked for it."""
+        m, now = self.m, [s['year'], s['month']]
+        if m.get('month') == now: return
+        m['month'] = now; books = ask('companies'); y = books['years']; t = m['sum']; spent = lambda q: -q.get('construction', 0) - q.get('new_vehicles', 0)
+        if m.get('books') != s['year']: m['before'] = m.get('before', 0) + (spent(y[1]) if m.get('books') and len(y) > 1 else 0); m['books'] = s['year']
+        row = {'date': [*now, s['day']], 'spent': m['before'] + spent(y[0]), 'earned_this_year': y[0].get('train_income', 0) + y[0].get('train_running', 0), 'cash': s['money'], 'loan': s['loan'], 'trains': trains,
+               'lines': sum(q.get('state') == 'running' for q in known), 'value': next(q['value'] for q in books['companies'] if q['ours']),
+               'this_year': {'pauses': t.get('pauses', 0), 'pause_s': round(t.get('pause_s', 0)), 'longest': round(t.get('longest', 0), 1), 'busy_s': round(t.get('s_all', 0) - t.get('idle_s', 0))}}
+        with open(self.d / 'months.jsonl', 'a') as f: f.write(json.dumps(row, separators=(',', ':')) + '\n')
 
     def pace(self, tick):
         """The game must pass as many days in a nap as it would at normal speed; and between naps the server must really reach normal speed."""
@@ -124,7 +138,7 @@ class Recorder:
                'trains': us['vehicles'], 'rail': us['rail'], 'lines': sum(q.get('state') == 'running' for q in known), 'given_up': sum(q.get('state') == 'given up' for q in known),
                'delivered': g('delivered'), 'idle_cash': round(g('cash') / days), 'unused_loan': round(g('unused_loan') / days)}
         row |= {k: round(g(k) / td, 3) for k in ('waiting', 'loading', 'moving', 'lost', 'crashed', 'stopped')}
-        row |= {'speed': round(g('days') * DAY * TICK / max(g('s_all'), 1), 2), 'work_speed': round(g('work_ticks_s') / g('work_s'), 2) if g('work_s') else None, 'stalls': g('stalls'), 'seen_days': round(days), 's_think': round(g('s_all') - g('s_link') - g('s_wait')), 's_link': round(g('s_link')), 's_wait': round(g('s_wait')), 'per_line': rows}
+        row |= {'speed': round(g('days') * DAY * TICK / max(g('s_all'), 1), 2), 'work_speed': round(g('work_ticks_s') / g('work_s'), 2) if g('work_s') else None, 'stalls': g('stalls'), 'seen_days': round(days), 'busy_s': round(g('s_all') - g('idle_s')), 'pauses': g('pauses'), 'pause_s': round(g('pause_s')), 'longest': round(g('longest'), 1), 's_think': round(g('s_all') - g('s_link') - g('s_wait')), 's_link': round(g('s_link')), 's_wait': round(g('s_wait')), 'per_line': rows}
         with open(self.d / OUT, 'a') as f: f.write(json.dumps(row, separators=(',', ':')) + '\n')
         m['sum'], m['lines'] = {}, {}
 
@@ -249,7 +263,7 @@ def queue(a):
 def rows(d): return [json.loads(x) for x in (d / OUT).read_text().splitlines()] if (d / OUT).exists() else []
 
 
-COLUMNS = ('value', 'cash', 'loan', 'result', 'trains', 'rail', 'lines', 'delivered', 'idle_cash', 'waiting', 'lost', 'crashed', 'stalls', 'work_speed')
+COLUMNS = ('value', 'cash', 'loan', 'result', 'trains', 'rail', 'lines', 'delivered', 'idle_cash', 'waiting', 'lost', 'crashed', 'stalls', 'work_speed', 'busy_s', 'pause_s')
 
 
 def short(v): return '-' if v is None else f'{v:.0%}' if isinstance(v, float) else f'{v / 1000:,.0f}k' if abs(v) >= 100_000 else f'{v:,}'
