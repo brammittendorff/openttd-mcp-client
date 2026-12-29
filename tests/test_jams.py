@@ -15,7 +15,7 @@ class Game:
 
     def __init__(self):
         self.tick, self.trains, self.rows, self.sent, self.asked, self.refuse, self.extra = 1000 * DAY, {}, {}, [], [], set(), {}
-        self.made = 100
+        self.made, self.waiting = 100, 0
 
     def train(self, i, tile, **k):
         self.trains[i] = {'id': i, 'primary': True, 'tile': tile, 'speed': 0, 'loading': False, 'stopped': False, 'in_depot': False, 'to_depot': False, 'crashed': False, 'lost': False,
@@ -30,9 +30,10 @@ class Game:
     def status(self): return {'tick': self.tick, 'in_game': True, 'company': config.COMPANY, 'networking': True, 'server_address': config.SERVER, 'map': [256, 256], 'paused': False, **self.extra}
     def vehicles(self): return [dict(v) for v in self.trains.values()]
     def engines(self): return [{'id': 7, 'speed': 64}]
-    def stations(self): return [{'id': 1, 'name': 'Mine', 'tile': [10, 10]}, {'id': 2, 'name': 'Plant', 'tile': [90, 10]}]
+    def stations(self): return [{'id': 1, 'name': 'Mine', 'tile': [10, 10], 'cargo': [[1, self.waiting, 50, 0]]}, {'id': 2, 'name': 'Plant', 'tile': [90, 10], 'cargo': []}]
 
     def call(self, op, **a):
+        if op == 'engines': return {'engines': [{'id': 7, 'speed': 128}, {'id': 8, 'speed': 64}]}
         self.asked.append(op)
         if op == 'traffic': return {'traffic': [self.rows.get(i, {'id': i, 'depot': True, 'broken': False, 'speed': 0}) for i in a['list']]}
         return {'industries': [{'id': 5, 'produces': [[1, self.made]]}]}
@@ -208,6 +209,35 @@ class Jams(unittest.TestCase):
         plan = {'steps': [step(10), step(90)], 'stations': [site | {'tile': [10, 10]}, site | {'tile': [90, 10]}]}; self.assertEqual(jams.rebuilt(plan), set())
         plan['stations'][1]['platforms'] = 4; self.assertEqual(jams.rebuilt(plan), {(90, 10)})
         (self.dir / 'stations.json').write_text(json.dumps({'1': {'job': {'before': site | {'tile': [10, 10]}, 'after': site}}})); self.assertEqual(jams.rebuilt(plan), {(10, 10), (90, 10)})
+
+    # -- spacing
+    def test_bunch_is_seen_although_nobody_stands_still(self):
+        for i in range(1, 13): self.g.train(i, [70 - 2 * i, 10], speed=20 + i)
+        self.days(12); self.g.waiting = 395; found = self.days(27); self.assertEqual(found[0]['lines'], [1]); self.assertFalse(jams.advice(1)['add_trains']); self.assertTrue(any('one bunch' in s for s in self.said))
+        # They load and leave: the first goes, the next ones wait in the depot, each starts a while after the one before.
+        starts = []
+        for i in range(1, 5): self.g.trains[i].update(tile=[12, 12], order=1, load=60, last_station=1)
+        for _ in range(60):
+            jams.step(self.g, self.state); self.g.tick += DAY
+            for i in range(1, 5):
+                v = self.g.trains[i]
+                if v['to_depot']: v.update(to_depot=False, in_depot=True, stopped=True, speed=0)
+                if v['stopped'] is False and v['in_depot']: v.update(in_depot=False, order=2, tile=[60, 10], speed=90); starts.append(self.g.tick // DAY)
+        self.assertEqual(self.names().count('to_depot'), 3); self.assertEqual(len(starts), 3); self.assertGreaterEqual(min(b - a for a, b in zip(starts, starts[1:])), 4); self.assertEqual(jams.load()['held'], {})
+
+    def test_spread_trains_or_no_cargo_are_no_bunch(self):
+        for i in range(1, 13): self.g.train(i, [10 + 12 * (i % 6), 10], order=2 * (i > 6), speed=60)
+        self.g.waiting = 395; self.assertEqual(self.days(60), [])
+        for i in range(1, 13): self.g.train(i, [70 - 2 * i, 10], speed=60)
+        self.g.waiting = 20; self.assertEqual(self.days(60), []); self.assertEqual(self.g.sent, [])
+
+    def test_slow_engine_rests_when_it_is_empty(self):
+        self.g.train(1, [30, 10], speed=64, engine=8, order=2, load=60)
+        for i in range(2, 6): self.g.train(i, [30 - 2 * i, 10], speed=60, order=2, load=60)
+        self.days(40); self.assertEqual(self.g.sent, [])
+        for i in range(1, 6): self.g.trains[i].update(order=0, load=0, tile=[40 + 2 * i, 10])
+        self.days(9); self.assertEqual(self.g.sent, [('to_depot', {'vehicle': 1})]); self.g.trains[1].update(stopped=True, in_depot=True, to_depot=False); self.days(400)
+        self.assertEqual(self.g.sent, [('to_depot', {'vehicle': 1})]); self.assertTrue(jams.advice(1)['add_trains']); self.assertEqual(jams.parked(), {1})
 
     # -- the frame
     def test_stop_file_and_wrong_game(self):
