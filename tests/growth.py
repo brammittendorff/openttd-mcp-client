@@ -5,6 +5,7 @@
   python tests/growth.py compare DIR DIR                  two runs next to each other, per year
   python tests/growth.py lines DIR                        what each line was expected to earn and what it did earn
   python tests/growth.py rebuilt DIR                      lines whose station was rebuilt: a year before and after, lost trains
+  python tests/growth.py unpaid DIR                       lines whose trains brought in nothing for 8 months or more
   python tests/growth.py stop DIR                         close a world that was left open
 
 run writes DIR/years.jsonl, one line per finished game year, and DIR/months.jsonl. busy_s: seconds the bot was at work (2 seconds are a day);
@@ -333,6 +334,17 @@ def rebuilt(a):
                   + ' '.join(short(year(k, k + 1)) for k in range(now - 6, now + 13)) + f"; trains {T.get(now, '--')[1]} to {T.get(now + 13, '--')[1]}")
 
 
+def unpaid(a, months=8, least=1500):
+    """Lines with trains but without income for a long time: cargo that is no longer accepted, or a station that reaches nothing."""
+    M = [json.loads(x) for x in (a.dir / 'months.jsonl').read_text().splitlines()]
+    for q in json.loads((a.dir / 'play.json').read_text(encoding='utf-8'))['lines']:
+        T = [(m['date'], *m['per_line'][str(q['id'])][:2]) for m in M if str(q['id']) in m['per_line']]; since = 0
+        for k in range(1, len(T) + 1):
+            if k < len(T) and T[k][1] - T[k - 1][1] <= least and T[k][2]: continue
+            if k - 1 - since >= months: print(f"line {q['id']} {q['a']} - {q['b']}: {k - 1 - since} months without income from {T[since][0][1]}-{T[since][0][0]}{' to the end' if k == len(T) else ''}, trains {T[since][2]} to {T[k - 1][2]}")
+            since = k
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); q = p.add_subparsers(required=True)
     x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[]); x.add_argument('--add', action='append', default=[]); x.add_argument('--define', action='append', default=[])
@@ -342,6 +354,7 @@ if __name__ == '__main__':
     x = q.add_parser('compare'); x.set_defaults(fn=compare); x.add_argument('first', type=Path); x.add_argument('second', type=Path)
     x = q.add_parser('lines'); x.set_defaults(fn=lines); x.add_argument('dir', type=Path)
     x = q.add_parser('rebuilt'); x.set_defaults(fn=rebuilt); x.add_argument('dir', type=Path)
+    x = q.add_parser('unpaid'); x.set_defaults(fn=unpaid); x.add_argument('dir', type=Path)
     x = q.add_parser('stop'); x.set_defaults(fn=lambda a: world('stop', a.dir.resolve())); x.add_argument('dir', type=Path)
     x = q.add_parser('_bot'); x.set_defaults(fn=bot); x.add_argument('dir', type=Path); x.add_argument('--until', type=int, required=True); x.add_argument('--warp', action='store_true')
     a = p.parse_args(); a.fn(a)
