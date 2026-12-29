@@ -6,7 +6,7 @@
   bot.py run                          plan and price the queue, build nothing
   bot.py run --build                  build for real, spending company money
   bot.py play                         look where the world is at and say what the bot would do; changes nothing
-  bot.py play --build [--once]        borrow, build the best line for the money, then watch it and repay (see strategy.py)
+  bot.py play --build [--once]        new company: take the maximum loan, build the best lines, then watch and repay (see strategy.py)
   bot.py upkeep                       report trains that stand still, are lost, crashed or earn very little
   bot.py upkeep --fix                 also start trains that were left standing
   bot.py watch                        keep the bot in the game: restart it when needed

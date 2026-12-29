@@ -5,10 +5,13 @@ Read-only. Nothing here assumes an era or a climate: every number comes from the
 import config
 
 
+def cheapest(engines): return min((e['cost'] for e in engines if not e['wagon'] and e['cost']), default=10_000)
+
+
 def reserve_for(status, engines, running, own_trains):
     """Cash that must stay in the company: half a year of fixed costs, at least one cheap engine, growing with wealth."""
     if config.RESERVE is not None: return config.RESERVE
-    price = min((e['cost'] for e in engines if not e['wagon'] and e['cost']), default=10_000)
+    price = cheapest(engines)
     interest = status.get('loan', 0) * status['limits']['interest'] / 100
     return int(max(price, (running + interest) / 2, status['money'] * .03))
 
@@ -27,7 +30,17 @@ class World:
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 
     @property
-    def borrowable(self): return max(0, self.status['max_loan'] - self.loan)
+    def most_loan(self):
+        """The largest loan the bot takes: what the server allows, but never the endless loan some servers have."""
+        return min(self.status['max_loan'], 500 * cheapest(self.engines))
+
+    @property
+    def steady(self):
+        """Has the company built up income of its own? Then it lives from that and borrows no more."""
+        return self.year(1)['result'] >= .2 * self.most_loan > 0 or self.money - self.loan >= self.most_loan
+
+    @property
+    def borrowable(self): return 0 if self.steady else max(0, self.most_loan - self.loan)
 
     @property
     def spendable(self):

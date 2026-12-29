@@ -32,6 +32,16 @@ class Offer:
     capital: float = 0; net: float = 0; carried: float = 0; days: float = 0; train_cost: float = 0; first: float = 0
     score: float = field(default=-math.inf)
 
+    @property
+    def need(self):
+        """Money to set aside: the price, and the running costs until well after the first income."""
+        return self.capital + .75 * self.trains * self.engine['running']
+
+    @property
+    def worth(self):
+        """Profit a year, less for a late start and for the money it keeps from other uses."""
+        return self.net * max(.1, 1 - self.first / HORIZON) - .2 * self.capital
+
     def words(self):
         return (f"{self.trains} x {self.engine['name']} with {self.wagons} {self.wagon['name']}, {'double' if self.double else 'single'} track, "
                 f"round trip {self.days:.0f} days, {self.carried:,.0f} a year, first income after about {self.first:.0f} days")
@@ -75,3 +85,26 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
 
 def best(rows):
     return max((o for o in rows if o.score > -math.inf), key=lambda o: o.score, default=None)
+
+
+def ladder(rows):
+    """The offers worth comparing: each costs more than the one before and also earns more."""
+    out = []
+    for o in sorted((o for o in rows if o.score > -math.inf and o.net > 0), key=lambda o: (o.need, -o.worth)):
+        if not out or o.worth > out[-1].worth: out.append(o)
+    return out
+
+
+def combine(groups, money, most=3, bins=200):
+    """The set of offers, at most one per group and `most` in all, that is worth most for the money. Returns [(group, offer)]."""
+    unit = max(money, 1) / bins
+    table = {(0, 0): (0, ())}  # (money used in units, number of lines) -> (worth, choices)
+    for g, rows in enumerate(groups):
+        new = dict(table)
+        for (used, n), (worth, picked) in table.items():
+            if n == most: continue
+            for o in rows:
+                key = used + math.ceil(o.need / unit), n + 1
+                if key[0] <= bins and worth + o.worth > new.get(key, (0, ()))[0]: new[key] = worth + o.worth, picked + ((g, o),)
+        table = new
+    return list(max(table.values(), key=lambda v: v[0])[1])

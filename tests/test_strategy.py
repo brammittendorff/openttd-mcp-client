@@ -46,7 +46,8 @@ class Island(FakeGame):
 
     def __init__(self, money=100_000, industries=None, **kw):
         super().__init__(money=money, delay=1, **kw)
-        self.loan, self.cost = 100_000, 200
+        self.loan, self.most, self.cost, self.years = 100_000, 300_000, 200, []
+        self.prices |= {"clone": 20_000, "order_service": 0}
         self.works = industries or [industry(0, "Mine", (20, 20), [(1, 160, 0)]), industry(1, "Plant", (120, 100), takes=[1])]
         for q in self.works:
             for x in range(q["tile"][0], q["tile"][0] + 4):
@@ -56,7 +57,7 @@ class Island(FakeGame):
     def __exit__(self, *_): pass
 
     def status(self):
-        return super().status() | {"map": [self.SIZE] * 2, "year": 1950, "month": 1, "day": 1, "loan": self.loan, "max_loan": 300_000, "loan_interval": 10_000, "railtypes": 1,
+        return super().status() | {"map": [self.SIZE] * 2, "year": 1950, "month": 1, "day": 1, "loan": self.loan, "max_loan": self.most, "loan_interval": 10_000, "railtypes": 1,
                 "limits": {"train_length": 7, "trains": 500, "station_spread": 12, "breakdowns": 1, "slope": 3, "interest": 2}}
 
     def engines(self):
@@ -74,7 +75,7 @@ class Island(FakeGame):
         if op == "industries": return {"industries": self.works}
         if op == "towns": return {"towns": [{"name": "Town", "population": 900, "tile": [60, 60]}]}
         if op == "bridges": return {"bridges": [[0, 32, 0, 64, 80], [2, 64, 0, 5, 144]]}
-        if op == "companies": return {"companies": [{"id": 2, "ours": True, "vehicles": 0, "value": 1}], "years": []}
+        if op == "companies": return {"companies": [{"id": 2, "ours": True, "vehicles": 0, "value": 1}], "years": self.years}
         if op == "post_many": return {"results": [self.cmd(q["name"], q["args"], False) for q in a["cmds"]]}
         if op == "catchment":
             def area(x, y, w, h):
@@ -85,7 +86,7 @@ class Island(FakeGame):
 
     def cmd(self, name, a, test=True):
         if name in ("borrow", "repay"):
-            n = a["amount"] * (1 if name == "borrow" else -1); ok = 0 <= self.loan + n <= 300_000
+            n = a["amount"] * (1 if name == "borrow" else -1); ok = 0 <= self.loan + n <= self.most
             if ok and not test: self.posts.append((name, a)); self.loan += n; self.money += n
             return {"ok": ok, "cost": 0, "posted": not test, "error": "no"}
         return super().cmd(name, a, test)
@@ -159,10 +160,22 @@ class FirstLine(unittest.TestCase):
         log = [json.loads(x) for x in (config.DATA / f"build_log_{config.PORT}.jsonl").read_text().splitlines()]
         self.assertTrue(all(q["server"] == "127.0.0.1:3999" for q in log if q["event"].startswith("post")))
 
-    def test_borrows_only_what_is_needed(self):
-        g = Island(money=30_000); self.start(g)
-        lent = [a["amount"] for n, a in g.posts if n == "borrow"]
-        self.assertEqual(len(lent), 1); self.assertLess(g.money, 8000 + 40_000)
+    def test_a_new_company_first_takes_the_maximum_loan(self):
+        g = Island(); self.start(g, act=False); self.assertIn("would take the maximum loan first: 300,000", "\n".join(self.said)); self.assertEqual(g.posts, [])
+        self.start(g); self.assertEqual(g.posts[0], ("borrow", {"amount": 200_000})); self.assertEqual(g.loan, 300_000); self.assertGreaterEqual(g.money, 8000)
+
+    def test_an_endless_loan_has_a_limit(self):
+        g = Island(); g.most = 10 ** 15; self.assertEqual(world.World(g).most_loan, 4_000_000)
+
+    def test_a_company_with_income_or_wealth_does_not_borrow(self):
+        g = Island(money=900_000); self.start(g); self.assertNotIn("borrow", [n for n, _ in g.posts]); self.assertEqual(g.loan, 100_000)
+        g = Island(); g.years = [{}, {"train_income": 90_000, "property": -5000}]; self.assertEqual(world.World(g).borrowable, 0)
+
+    def test_two_lines_when_they_earn_more_together(self):
+        g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 90, 0)]), industry(1, "Mine B", (20, 120), [(1, 90, 0)]), industry(2, "Plant", (125, 70), takes=[1])])
+        self.start(g); lines_ = strategy.load()["lines"]
+        self.assertEqual({(q["a"], q["state"]) for q in lines_}, {("Mine A", "running"), ("Mine B", "running")}); self.assertTrue(all(q["double"] for q in lines_))
+        self.assertGreaterEqual(g.money, 8000); self.assertEqual(len(g.veh), sum(q["trains"] for q in lines_))
 
     def test_interrupted_build_is_finished(self):
         g = Island(); g.on_post = lambda: len(g.posts) == 9 and config.STOP.touch()
@@ -185,12 +198,11 @@ class FirstLine(unittest.TestCase):
 
     def test_other_freight_when_there_is_no_coal(self):
         g = Island(industries=[industry(0, "Forest", (20, 20), [(7, 160, 0)]), industry(1, "Sawmill", (120, 100), takes=[7])]); self.start(g, act=False)
-        text = "\n".join(self.said); self.assertIn("No coal line", text); self.assertIn("Choice: Forest - Sawmill", text)
+        text = "\n".join(self.said); self.assertIn("There is no coal line", text); self.assertIn("Choice: Forest - Sawmill", text)
 
-    def test_repays_when_the_line_earns(self):
-        g = Island(money=90_000); g.call = lambda op, _c=g.call, **a: _c(op, **a) | ({"years": [{"train_income": 40_000}]} if op == "companies" else {})
-        strategy.watch(g, {"lines": []}, None)
-        self.assertEqual((g.loan, g.money), (30_000, 20_000))
+    def test_repays_only_when_the_income_is_steady(self):
+        g = Island(money=90_000); g.years = [{"train_income": 40_000}]; strategy.watch(g, {"lines": []}, None); self.assertEqual(g.loan, 100_000)
+        g.years.append({"train_income": 90_000}); strategy.watch(g, {"lines": []}, None); self.assertEqual((g.loan, g.money), (30_000, 20_000))
 
 
 class Lanes(unittest.TestCase):

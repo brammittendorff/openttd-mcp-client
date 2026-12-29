@@ -121,9 +121,10 @@ python trainbot\bot.py play --build --once   # stop as soon as the trains run
 ```
 
 The bot reads year, engines, prices, money, loan, towns, industries, other companies and server limits from the game and picks the line that
-gives the best return for that money. It prefers coal; without a good coal line it takes the best other freight line and says why. It borrows only
-what it needs, keeps a reserve and repays the loan when the line earns. Interrupted? Run the same command again: it finishes the line.
-`BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. So far `play` builds **one** line and does not expand.
+gives the best return for that money. It prefers coal; without a good coal line it takes the best other freight line and says why. A company
+without steady income first takes the maximum loan and builds the lines (up to three at once) that together earn most for that money. It keeps a
+reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line.
+`BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that first round `play` does not expand yet.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
 `tests/private_world.py` starts a private test world on your own PC.
