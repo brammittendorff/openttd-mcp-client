@@ -37,15 +37,21 @@ PAYBACK = 4       # years
 EARLY = 6         # months before the maximum age: from here on the game renews a train
 PATIENCE = 5      # days a stopped train may stand in a depot without work
 DAY = 74          # ticks
+DEPOT_ORDER = 1   # every line: load, pass the depot, unload
 RAIL, ELECTRIC = 0, 1
 EDGES = {0: (0, 2), 1: (1, 3), 2: (0, 3), 3: (1, 2), 4: (2, 3), 5: (0, 1)}
 SAID = set()        # reasons that are in the log already
 
 
 # -- memory -----------------------------------------------------------------
-def load(): return {'jobs': [], 'groups': {}, 'rules': {}, 'sent': {}, 'looked': None, 'real': {}} | (json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {})
+def load(): return {'jobs': [], 'groups': {}, 'rules': {}, 'sent': {}, 'refused': {}, 'looked': None, 'real': {}} | (json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {})
 def save(memory):
-    tmp = STATE.with_suffix('.tmp'); tmp.write_text(json.dumps(memory, indent=1, default=w.plain), encoding='utf-8'); tmp.replace(STATE)
+    tmp = STATE.with_suffix('.tmp'); tmp.write_text(json.dumps(memory, indent=1, default=w.plain), encoding='utf-8')
+    for i in range(20):  # on Windows a file that is just being read cannot be replaced
+        try: tmp.replace(STATE); return
+        except PermissionError:
+            if i == 19: raise
+            time.sleep(.05)
 def committed(memory=None): return sum(max(0, j['price'] - j['spent']) for j in (memory or load())['jobs'])
 def _save_play(state):
     f = config.DATA / 'play.json'; tmp = f.with_suffix('.tmp'); tmp.write_text(json.dumps(state, indent=1, default=w.plain), encoding='utf-8'); tmp.replace(f)
@@ -165,7 +171,7 @@ def options(c, state, years=PAYBACK):
             out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {e0['name']} with {n0}", price, gain, a.days,
                               data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}}))
         wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL)]
-    save(memory); return out + rails(c, world, lines, wanted, busy, memory['real'], years, state)
+    save(memory); return out + rails(c, world, lines, wanted, busy, memory['real'], years, state, memory['refused'])
 
 
 def heir(a, real):
@@ -236,7 +242,7 @@ def piece_price(c, net, target, busy=()):
     return max(cost.values(), default=0)
 
 
-def rails(c, world, lines, wanted, busy, known, years, state):
+def rails(c, world, lines, wanted, busy, known, years, state, refused):
     """Whole networks that would earn more on other rails."""
     good = {}
     for a, t, real in wanted:  # cheap test first: would better trains alone pay, without the track?
@@ -247,7 +253,7 @@ def rails(c, world, lines, wanted, busy, known, years, state):
     for a in lines:
         if a.q['id'] not in good or a.q['id'] in done: continue
         net = network(c, grid, a.plan['stations'][0]['tile']); mine = [b for b in lines if set(b.q['stations']) & set(net.stations)]; done |= {b.q['id'] for b in mine}
-        if {b.q['id'] for b in mine} & busy: continue
+        if {b.q['id'] for b in mine} & busy or any(world.status['tick'] - refused.get(str(b.q['id']), -10 ** 9) < 2 * 365 * DAY for b in mine): continue  # called off not long ago
         for t in {t for b in mine for t in good.get(b.q['id'], ())}:
             if why := hindrance(world, net, mine, t, state):
                 text = f"renewal: {a.q['a']} - {a.q['b']} cannot go to rail type {t}: {why}"
@@ -569,6 +575,9 @@ def _rail(c, b, job, memory, state):
     rows = lambda: {q['id']: [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']] for q in qs}
     if not job.get('stage'):  # gathering: nothing is paid yet, and everything can still be called off
         trains = rows(); tick = c.status()['tick']; job['count'] = {str(i): len(v) for i, v in trains.items()}
+        for q in qs:  # the depot visit in their orders becomes a stop: so every train comes to the right depot by itself, also when nobody looks
+            if q['id'] in job.setdefault('halt', []) or not trains[q['id']]: continue
+            _post(b, 'order_depot', vehicle=trains[q['id']][0]['id'], position=DEPOT_ORDER, stop=True); job['halt'].append(q['id']); save(memory)
         for q in qs:
             for v in trains[q['id']]:
                 if v['in_depot'] and v['stopped']:
@@ -576,16 +585,18 @@ def _rail(c, b, job, memory, state):
                     continue
                 r = memory['sent'].get(str(v['id']))
                 if r and not v['to_depot'] and not v['stopped'] and tick - r['since'] > PATIENCE * DAY: r = None  # the order never arrived
-                if v['loading'] and v['last_station'] == q['stations'][0] and not r: _send(b, v, q['id'], memory, tick)
+                if v['last_station'] == q['stations'][0] and (v['loading'] or _passes_depot(v, plans[q['id']])) and not r: _send(b, v, q['id'], memory, tick)
         def release(why):  # those on their way still have to be awaited: that is what the safety net does
-            w.log('renewal: called off,', why)
+            w.log('renewal: called off,', why); memory['refused'][str(job['lines'][0])] = tick
+            _pass_by(b, qs, rows())
             for i, vs in rows().items():
                 for v in vs:
                     if v['in_depot'] and v['stopped']: _go(b, v['id'], memory)
+                    elif v['to_depot']: memory['sent'][str(v['id'])] = {'line': i, 'since': tick, 'stops': v['stops'], 'ids': [u['id'] for u in c.vehicles()]}
             return 'given up'
         if grid is None:
-            far = max(p['stats']['distance'] for p in plans.values()); slow = min(e['speed'] for e in c.engines() if e['power'])
-            if tick - job['from'] > DAY * (4 * 2.4 * far / (economy.TILES_A_DAY * slow) + 300): return release('not all trains came to the depot, so they all drive on')
+            kinds = _kinds(c); trip = max(2.4 * plans[q['id']]['stats']['distance'] / (economy.TILES_A_DAY * kinds[v['engine']]['speed']) for q in qs for v in trains[q['id']])
+            if tick - job['from'] > DAY * (3 * trip + 90): return release('not all trains came to the depot, so they all drive on')
             return 'busy'
         net = network(c, grid, plans[qs[0]['id']]['stations'][0]['tile']); kinds = {e['id']: e for e in c.engines()}
         each = piece_price(c, net, t); fleet = 0
@@ -603,6 +614,7 @@ def _rail(c, b, job, memory, state):
     def full(): return {tuple(parks[i]) for i, vs in rows().items() if any(v['tile'] == parks[i] and v['stopped'] for v in vs)}  # depots that still hold old trains
     order = turns(qs, {i: tuple(p) for i, p in parks.items()}, net.depots, c.stations())
     if not order: raise Halt('uncertain', 'a depot is gone since the conversion began')
+    if job.get('halt'): _pass_by(b, qs, rows()); job['halt'] = []; save(memory)  # the new trains get the same orders
     for q, depot in order:
         if len(rows()[q['id']]) and tuple(parks[q['id']]) in full():
             _convert(c, b, net, set(net.tiles) - full(), t); _successors(c, b, q, todo[str(q['id'])], parks[q['id']], list(depot), job, memory)
@@ -611,6 +623,12 @@ def _rail(c, b, job, memory, state):
     lost = {i: n - len(rows()[int(i)]) for i, n in job['count'].items() if len(rows()[int(i)]) < n}
     if lost: raise Halt('uncertain', f'there are fewer trains than before: {lost}')
     return 'done'
+
+
+def _pass_by(b, qs, trains):
+    """The depot visit in the orders is for service only again."""
+    for q in qs:
+        if trains[q['id']]: _post(b, 'order_depot', vehicle=trains[q['id']][0]['id'], position=DEPOT_ORDER, stop=False)
 
 
 def _all_in(c, qs, plans):

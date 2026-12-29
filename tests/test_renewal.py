@@ -27,7 +27,7 @@ class Yard(Island):
 
     def __init__(self, money=1_000_000, **kw):
         super().__init__(money=money, **kw)
-        self.types, self.groups, self.rules, self.months, self.modern, self.gone, self.sold, self.date = {}, {500}, {}, 6, False, set(), [], 1; self.fast = {}; self.auto, self.limit, self.swaps = 0, 0, 0
+        self.types, self.groups, self.rules, self.months, self.modern, self.gone, self.sold, self.date = {}, {500}, {}, 6, False, set(), [], 1; self.fast = {}; self.auto, self.limit, self.swaps = 0, 0, 0; self.halt = False
 
     def catalogue(self):
         rows = [engine(1, "Slow", 64, 300, 8000, 800), engine(2, "Quick", 112, 1000, 15000, 2000), wagon(5, "Hopper", 1), wagon(6, "Log car", 7)]
@@ -59,7 +59,7 @@ class Yard(Island):
             if a["railtype"] != 1 and any(u["tile"] == list(t) for t in hit for u in self.veh.values()): return no("train in the way")
             if not hit: return no("no rails")
             self.prices["convert"] = 500 * sum(max(1, bin(self.row(*t)[6] & 63).count("1")) if self.row(*t)[0] == 16 and self.row(*t)[6] < 128 else 1 for t in hit)
-        self.prices |= {"group": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0}
+        self.prices |= {"group": 0, "order_depot": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0}
         costs = {e["id"]: e["cost"] for e in self.catalogue()}
         if name == "buy": self.prices["buy"] = costs[a["engine"]]
         if name == "clone": self.prices["clone"] = sum(costs[u[0]] for u in v["units"])
@@ -79,7 +79,9 @@ class Yard(Island):
     def service(self):
         """A day passes: every train that drives comes by its depot, and the game does what it does there."""
         self.date += 1; self._tick()
-        for v in [v for v in self.veh.values() if v["primary"] and not v["stopped"]]: self.replace(v)
+        for v in [v for v in self.veh.values() if v["primary"] and not v["stopped"]]:
+            if self.halt: v.update(tile=list(self.home(v)), stopped=True, in_depot=True, loading=False)
+            self.replace(v)
 
     def replace(self, v):
         costs = {e["id"]: e["cost"] for e in self.catalogue()}; swap = self.plan(v); price = sum(costs[swap[u[0]]] for u in v["units"] if u[0] in swap)
@@ -104,6 +106,7 @@ class Yard(Island):
         elif name == "group": self.groups.add(a.get("group", 501)); v["group"] = a.get("group", 501)
         elif name == "replace_engine": self.rules.pop((a["group"], a["old"]), None); self.rules |= {(a["group"], a["old"]): (a["new"], a.get("when_old", False))} if "new" in a else {}
         elif name == "renew": setattr(self, {"engine_renew": "auto", "engine_renew_months": "months", "engine_renew_money": "limit"}[a["what"]], a["value"])
+        elif name == "order_depot": self.halt = a["stop"]
         elif name == "sell": self.sold.append(v); del self.veh[v["id"]]
         elif name == "share_orders": v["stops"], v["orders"] = list(self.veh[a["from"]]["stops"]), self.veh[a["from"]]["orders"]
         elif name == "convert":
@@ -221,7 +224,7 @@ class Renewal(unittest.TestCase):
             try: renewal.do(self.g, option, strategy.load()) if first else renewal.step(self.g, strategy.load())
             except Dead: pass
             first = False; self.healthy()
-        self.assertEqual(renewal.load()["jobs"], []); self.assertFalse(any(v["stopped"] for v in self.healthy()))
+        self.assertEqual(renewal.load()["jobs"], []); self.assertFalse(self.g.halt or any(v["stopped"] for v in self.healthy()))
         self.assertEqual({v["engine"] for v in self.healthy()}, {option.data["todo"]["1"]["engine"]}); self.assertEqual(len(self.g.veh), self.n)
 
     def test_goes_on_after_an_interruption_anywhere(self):
@@ -246,7 +249,7 @@ class Renewal(unittest.TestCase):
 
     def test_too_little_money_for_all_of_it_changes_nothing(self):
         o = self.rails(MONO); renewal.do(self.g, o, strategy.load()); self.g.money = int(o.price * .7); self.play()
-        self.assertNotIn("convert", self.names()); self.assertFalse(any(v["stopped"] for v in self.g.veh.values()))
+        self.assertNotIn("convert", self.names()); self.assertFalse(self.g.halt); self.assertFalse(any(v["stopped"] for v in self.g.veh.values()))
 
     def test_monorail_goes_on_after_an_interruption_anywhere(self):
         for at in range(1, 80, 2):
