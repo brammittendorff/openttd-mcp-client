@@ -244,9 +244,9 @@ class Jams(unittest.TestCase):
 
     def test_resting_trains_return_when_cargo_piles_up(self):
         self.crowd(12); self.days(60); parked = len(jams.parked()); self.assertGreater(parked, 3); self.g.waiting = 600
-        for v in self.g.trains.values():
-            if not v['stopped']: v['speed'] = 50
-        self.days(200); self.assertLess(len(jams.parked()), parked - 2)
+        def drive():
+            for v in self.g.trains.values(): v['speed'] = 0 if v['stopped'] else 50
+        self.days(200, drive); self.assertLess(len(jams.parked()), parked - 2)
 
     def test_a_factory_is_judged_by_its_year(self):
         (config.DATA / 'made.json').write_text(json.dumps({'5 1': [300] * 12})); self.g.made = 0; old = self.g.call
