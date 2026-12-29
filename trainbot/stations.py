@@ -15,6 +15,8 @@ from builder import Halt
 
 F, R, B, M = 0, 1, 2, 3            # added to the exit direction this gives the direction on the map
 MOST = 8                           # platforms of the largest stage
+CLOSE = 2                          # tiles between signals near a station: a queue moves off faster, see docs/stations.md
+REACH = 45                         # tiles of the line on which trains still gather speed or slow down
 FREE = (planner.CLEAR, planner.TREES)
 OLD_WAY = [((1, 0), F, R), ((2, 1), F, F), ((1, 1), R, F), ((3, 1), F, F)]  # what only a train that leaves backwards needs; the first two cut it
 
@@ -30,7 +32,7 @@ def pieces_through(length, rows, end):
     """The track of a through station as phases, each a list of (tile, in, out, signal). end: the last row the return track goes around."""
     L, lo, hi = length, min(rows), max(rows)
     ring = [((3, 1), M, F, 0)] + [((3, v), M, M, 0) for v in range(2, end + 1)] + [((3, end + 1), F, M, 0)]
-    ring += [((u, end + 1), F, F, u == 1 - L) for u in range(2, -L, -1)]
+    ring += [((u, end + 1), F, F, u < 2 and (u + L) % CLOSE == 1) for u in range(2, -L, -1)]
     # A little detour, because a train cannot turn 90 degrees at once.
     ring += [((-L, end + 1), M, F, 0), ((-L, end + 2), F, M, 0), ((-L - 1, end + 2), F, F, 0), ((-L - 2, end + 2), R, F, 0), ((-L - 2, end + 1), R, R, 0)]
     out = [((-L - 2, v), R, R, 0) for v in range(end, lo, -1)]
@@ -225,9 +227,29 @@ def plan_stage(c, plan, which, shape, stage, land=None):
     phases += [(k, place.steps(v, rt, line)) for k, v in parts.items()]
     if shape['kind'] == 'through':
         phases.append(('old way out', [{'name': 'remove_track', 'args': {'tile': list(place.at(*t)), 'track': place.track(a, b)}, 'line': line} for t, a, b in OLD_WAY]))
+    phases.append(('close signals', close_signals(c, plan, which)))
     phases = json.loads(json.dumps(phases, default=w.plain)); unit = unit_prices(c, land, rt); cost = sum(price(c, s, unit) for _, s in phases)
     after = info | {'tile': place.corner(range(-L, 0), rows), 'platforms': len(rows), 'length': L, 'rows': rows, 'kind': shape['kind'], 'full_length': L, 'low': shape['low'], 'high': end, 'stages': shape['stages'], 'stage': stage}
     return {'which': which, 'stage': stage, 'station': sid, 'price': round(cost), 'phases': phases, 'before': info, 'after': json.loads(json.dumps(after, default=w.plain))}
+
+
+def close_signals(c, plan, which):
+    """Extra one-way signals on the last tiles before and the first tiles after a station. None where a train that waits would stand on a junction."""
+    if 'mainline' not in plan: return []
+    main = plan['mainline']; out, back = ('out', 'back') if which == 0 else ('back', 'out'); steps = []; half = {2: 3, 3: 2, 4: 5, 5: 4}
+    for name, part in ((out, slice(0, REACH)), (back, slice(-REACH, None))):
+        lane = main['lanes'][name]; first, last, _ = part.indices(len(lane)); size = main['train_length'] + 1
+        near = lane[max(0, first - size):last]; rows = c.call('tiles_at', list=[list(q[:2]) for q in near])['tiles']
+        planned = {i for q in main.get('slots', []) for i in range(q[name][0], q[name][1] + size + 1)}; clear, since = 0, 0
+        for i, (q, r) in enumerate(zip(near, rows), max(0, first - size)):
+            track = int(planner.TRACK[q[2], q[3]]); bits = {k for k in range(6) if r[6] >> k & 1} if r[0] >> 4 == planner.RAIL and r[6] >> 6 < 2 else set()
+            clear, since = max(0, clear - 1), since + 1
+            if bits - {track, half.get(track)}: clear = size  # another line joins or leaves here
+            signal = r[6] >> 6 == 1 and bool(r[4] >> 4 & builder.SIGNAL_MASK[track]) if bits else False
+            if signal: since = 0
+            if signal or q[4] or not bits or clear or i in planned or i < first or since < CLOSE: continue
+            since = 0; steps.append({'name': 'signal', 'args': {'tile': list(q[:2]), 'track': track}, 'facing': int(q[3]), 'line': 'station_' + 'ab'[which]})
+    return steps
 
 
 def reserved(info):

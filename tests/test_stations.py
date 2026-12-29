@@ -37,7 +37,7 @@ class Yard(Island):
                 self.row(*s["args"]["tile"])[4] = SIGNAL_BIT[s["args"]["track"], s["facing"]] << 4
         self.row(*place.at(4, 2))[:7] = [0x10, 1, 0, self.company, 0, 0, 0xC0 | (exit + 3) % 4]
         self.plan = {"railtype": 0, "stats": {"distance": 100}, "stations": [self.info | {"town": "Mine"}, self.info], "steps": [],
-                     "mainline": {"lanes": {"out": [[*place.at(u, 0), (exit + 2) % 4, (exit + 2) % 4, 0] for u in range(40, 6, -1)], "back": []}}}
+                     "mainline": {"train_length": 7, "slots": [], "lanes": {"out": [[*place.at(u, 0), (exit + 2) % 4, (exit + 2) % 4, 0] for u in range(40, 6, -1)], "back": []}}}
 
     def status(self):
         self.clock = getattr(self, "clock", 0) + 100
@@ -148,11 +148,20 @@ class Shape(unittest.TestCase):
                     for v in range(lo, hi + 1):
                         self.assertIn((place.at(6, 1), exit, exit), follow(game, place.at(-1, v), exit))
 
-    def test_a_train_that_waits_for_the_line_fits_behind_the_last_signal(self):
-        for end in (1, 3, 7):
-            lane = [q for q in st.pieces_through(7, [0, 1], end)["way out"]]
-            signal = next(i for i, q in enumerate(lane) if q[3])
-            self.assertGreaterEqual(signal + 2, 7)  # the pieces between the two signals, and the throat up to u = 5
+    def test_signals_stand_close_together_but_not_behind_a_junction(self):
+        game = Yard()
+        place, lane = game.place, game.plan["mainline"]["lanes"]["out"]
+        for x, y, d, e, _ in lane:
+            game.apply("track", {"track": 0}, (x, y))
+        steps = st.close_signals(game, game.plan, 1)
+        at = [place.x - s["args"]["tile"][0] for s in steps]
+        self.assertGreater(len(steps), 12)
+        self.assertEqual({a - b for a, b in zip(at, at[1:])}, {2})
+        self.assertTrue(all(s["facing"] == 2 for s in steps), "arriving trains drive away from the exit direction")
+        # A train of 7 tiles that waits at u = 17 still leaves the junction at u = 25 free.
+        game.apply("track", {"track": 3}, place.at(25, 0))
+        behind = {place.at(u, 0) for u in range(18, 26)}
+        self.assertFalse(behind & {tuple(s["args"]["tile"]) for s in st.close_signals(game, game.plan, 1)})
 
 
 def follow_until(game, tile, d, stop):
