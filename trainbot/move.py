@@ -38,6 +38,7 @@ ASK, AGAIN = 2, 360  # lines planned in one look; days before a refused one is l
 _watch = {}        # one Watch per move; a restarted bot begins a new one
 
 
+LOADED = 40  # days
 def path(): return config.DATA / 'moves.json'
 def load(): return json.loads(path().read_text(encoding='utf-8')) if path().exists() else {'moves': [], 'asked': {}}
 def save(m):
@@ -139,13 +140,14 @@ def step(c, state):
     mine = trains(world, new)
     if q['phase'] == 'undoing': return undo(c, state, m, q)
     if q['phase'] == 'changing' and old['state'] == 'running':
-        if any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state)  # nobody buys trains for it any more
+        if any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
         elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'nothing arrived over the main line')
         return
     if q['phase'] in ('changing', 'parking'):
         b = strategy.crew(c, 0, 0); left = [v for v in trains(world, old) if not (v['stopped'] and v['in_depot'])]
         for v in left:
-            if not v['load'] and not v['to_depot'] and not v['loading']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            # Empty if possible. A look comes only now and then and easily misses that moment, so after a while a load is given up.
+            if not v['to_depot'] and (not v['load'] or day - q['day'] > LOADED): b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
         if left:
             if day - q['day'] > PATIENCE: undo(c, state, m, q, 'the old trains did not reach their depot')
             return

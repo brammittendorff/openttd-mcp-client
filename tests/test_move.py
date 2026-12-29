@@ -97,9 +97,12 @@ class Moving(unittest.TestCase):
         self.assertEqual(move.busy(), set()); m = {'moves': [{'old': 2, 'new': 3, 'phase': 'building'}], 'asked': {}}; move.save(m); self.assertTrue(move.waits(3)); self.assertFalse(move.waits(2)); self.assertEqual(move.busy(), {2, 3})
         m['moves'][0]['phase'] = 'done'; move.save(m); self.assertFalse(move.waits(3)); self.assertEqual(move.busy(), set())
 
+    def test_a_train_that_is_never_seen_empty_goes_with_its_load(self):
+        self.begin(); self.g.pass_days(120); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
+
     def test_a_good_move(self):
         self.begin(); self.assertEqual(move.options(self.g, self.g.state), []); self.assertEqual(self.old(), 'running'); self.g.pass_days(9); self.assertEqual(self.g.posts, [])
-        self.g.pass_days(120); self.assertEqual(self.g.posts, []); self.assertEqual(self.old(), 'moving')  # its train is loaded, so it goes on
+        self.g.pass_days(30); self.assertEqual(self.g.posts, []); self.assertEqual(self.old(), 'moving')  # its train is loaded, so it goes on
         self.g.trains[0]['load'] = 0; self.g.pass_days(12); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
         self.g.pass_days(400, 80_000); self.assertEqual((self.phase(), self.old(), self.g.closed), ('done', 'moved', 0)); self.assertAlmostEqual(move.load()['moves'][0]['made'], 80_000, delta=3_000)
         n = len(self.g.posts); self.g.pass_days(60); self.assertEqual(len(self.g.posts), n)
