@@ -399,6 +399,10 @@ class FirstLine(unittest.TestCase):
         lane = json.loads((config.DATA / f"mainline_{id_}.json").read_text())["lanes"]["out"]; mid = list(lane[len(lane) // 2][:2])
         for v in g.veh.values(): v["tile"], v["stopped"] = mid, False
 
+    def test_the_tracks_before_the_platforms_belong_to_the_line(self):
+        plan = {"mainline": {"lanes": {}}, "stations": [], "steps": [{"name": "track", "args": {"tile": [5, 6], "track": 0}}, {"name": "bridge", "args": {"tile": [9, 6], "end": [12, 6]}}]}
+        self.assertEqual(strategy.footprint(plan), {(5, 6), (9, 6), (12, 6)})
+
     def test_a_station_that_does_not_reach_its_mine_gets_a_tile_beside_it(self):
         g = Island(); mine = g.works[0]; x, y = mine["tile"]; g.st = [{"id": 7, "tile": [x + 10, y], "w": 2, "h": 2, "name": "Mine", "cargo": []}]; line = {"id": 1, "cargo": 1, "src": mine["id"], "stations": [7, 8], "a": mine["name"], "b": "Plant"}
         g.stations = lambda: g.st; self.assertTrue(accept.apart_from_source(g, world.World(g), line)); self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 1000, True))

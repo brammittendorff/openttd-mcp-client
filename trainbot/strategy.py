@@ -286,6 +286,7 @@ PLANS = {}  # (rail type, cargo, source, destination) -> (day, the plan with its
 
 def footprint(plan):
     return ({tuple(planner.step(p[:2], p[2], k)) for lane in plan['mainline']['lanes'].values() for p in lane for k in (range(p[4] + 2) if p[4] else (0,))}
+            | {tuple(q['args'][k]) for q in plan['steps'] for k in ('tile', 'end') if k in q['args']}  # also the tracks between the platforms and the lanes
             | {tuple(s['foot']) for s in plan['stations'] if s.get('foot')}
             | {(s['tile'][0] + x, s['tile'][1] + y) for s in plan['stations'] for a, b in ((s['length'], s['platforms']),) for x in range(b if s['axis'] else a) for y in range(a if s['axis'] else b)})
 
