@@ -218,6 +218,7 @@ def run(a):
     try: lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
     except OSError: raise SystemExit(f'{d} is being measured by another command')
     if not a.official and Path(a.server_exe or 'openttd.exe').name.lower() != 'openttd.exe': raise SystemExit('the server must be called openttd.exe, or private_world.py cannot stop it')
+    if a.client_exe and Path(a.client_exe).name.lower() != 'openttd.exe': raise SystemExit('the client must be called openttd.exe, or private_world.py cannot stop it')
     if d.exists(): world('stop', d); time.sleep(1)
     if used := [n for n in (a.port, a.bridge) if in_use(n)]: raise SystemExit(f'port {used} is in use, nothing was started')
     if d.exists(): shutil.rmtree(d)  # a run that was cut off starts again: its world is gone
@@ -225,13 +226,13 @@ def run(a):
     with tarfile.open(fileobj=io.BytesIO(git('archive', '--format=tar', a.commit, 'trainbot'))) as z: z.extractall(d / 'code', filter='data')
     for x in a.add:  # a file that another branch has and this commit does not have yet
         rev, name = x.split(':', 1); (d / 'code' / 'trainbot' / name).write_bytes(git('show', f'{rev}:trainbot/{name}'))
-    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add, 'define': a.define}
+    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add, 'define': a.define, 'own_client': bool(a.client_exe)}
     (d / 'run.json').write_text(json.dumps(info)); (d / 'speed').write_text('100')
     if not a.official: os.environ['OTTD_TEST_SPEED_FILE'] = str(d / 'speed')
     exe = a.server_exe or (r'C:\Program Files\OpenTTD\openttd.exe' if a.official else str(ROOT / 'build' / 'warp' / 'openttd.exe'))
     began, ends = time.time(), []; left = lambda: a.limit * 60 - (time.time() - began)
     try:
-        if world('start', d, '--port', a.port, '--bridge', a.bridge, '--seed', a.seed, '--year', a.year, '--map', a.map, '--server-exe', exe, '--wait', a.wait, *[x for s in a.set for x in ('--set', s)]):
+        if world('start', d, '--port', a.port, '--bridge', a.bridge, '--seed', a.seed, '--year', a.year, '--map', a.map, '--server-exe', exe, '--wait', a.wait, *(['--exe', a.client_exe] if a.client_exe else []), *[x for s in a.set for x in ('--set', s)]):
             raise SystemExit(f'no world in {d}')
         env = {**os.environ, 'BOT_ENV': str(d / 'bot.env'), 'PYTHONIOENCODING': 'utf-8'}; what = [sys.executable, str(HERE), '_bot', str(d), '--until', str(a.year + a.years)] + ([] if a.official else ['--warp'])
         while not f.exists():
@@ -336,7 +337,7 @@ if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); q = p.add_subparsers(required=True)
     x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[]); x.add_argument('--add', action='append', default=[]); x.add_argument('--define', action='append', default=[])
     for n, v in (('port', 4021), ('bridge', 48021), ('seed', 1), ('year', 1950), ('years', 5), ('map', 8), ('wait', 6), ('limit', 150)): x.add_argument('--' + n, type=int, default=v)
-    x.add_argument('--official', action='store_true'); x.add_argument('--server-exe')
+    x.add_argument('--official', action='store_true'); x.add_argument('--server-exe'); x.add_argument('--client-exe', help='the client built from the client/ folder of the measured commit, called openttd.exe')
     x = q.add_parser('queue'); x.set_defaults(fn=queue); x.add_argument('jobs', type=Path)
     x = q.add_parser('compare'); x.set_defaults(fn=compare); x.add_argument('first', type=Path); x.add_argument('second', type=Path)
     x = q.add_parser('lines'); x.set_defaults(fn=lines); x.add_argument('dir', type=Path)
