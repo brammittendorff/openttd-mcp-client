@@ -484,6 +484,9 @@ def build(c, line, state):
     now, stops = World(c), orders(line, plan); ours = trains_of(now, line)
     cap = line['train']['wagons'] * next((e['capacity'] for e in now.engines if e['id'] == line['train']['wagon']), 0)
     for v in ours: b._start(v['id'])
+    if line.get('doubling') and ours and line['trains'] > len(ours):  # see settle()
+        line['settle'] = {'more': line['trains'] - len(ours), 'since': day_of(now.status), 'at': {str(v['id']): v['tile'] for v in ours}}; line['trains'] = len(ours)
+        line.pop('doubling'); line.update(state='running', spent=line.get('spent', 0) + b.spent); save(state); w.log('New trains follow as soon as the old ones run by the new signals.'); return
     if (missing := line['trains'] - len(ours)) > 0:
         # A template is copied and not counted as bought, so ask for exactly what is missing.
         t = b.trains(plan, missing, template=template(now, line, cap), stops=stops); w.log('trains', t['status'], t['trains'], t.get('reason', ''))
@@ -606,9 +609,15 @@ def train_options(world, state, closed=()):
     """More trains where cargo piles up or is lost although trains run. The price of a single line includes the second lane, which it needs first."""
     out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places()
     for q in state['lines']:
-        if q['state'] != 'running' or q.get('trouble') or q.get('no_double') or q['src'] not in here or q['id'] in closed: continue
+        if q['state'] != 'running' or q.get('trouble') or q['src'] not in here or q['id'] in closed or q.get('settle'): continue
         mine = trains_of(world, q); wagon = next((e for e in world.engines if e['id'] == q['train']['wagon']), None)
-        if not mine or not wagon: continue
+        if not mine and 'stations' in q:  # crashed or gone, while the track is paid for: the cheapest line there is
+            plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, made = plan['stats']['distance'], next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
+            good = [o for o in economy.offers(world, plan['railtype'], q['cargo'], plan.get('supply') or made, far, far * 1.15, lambda double: 0, plan['stations'][0]['length'], 2, both=isinstance(q['src'], str))
+                    if o.double == q['double'] and o.net * patience(world) > o.capital and o.need <= world.spendable]
+            if good: o = max(good, key=lambda o: o.worth); out.append(options.Option('trains', f"{q['a']} - {q['b']} has no trains left: {o.trains} new {o.engine['name']} with {o.wagons} {o.wagon['name']}", o.capital, o.net, o.first, data={'line': q['id'], 'offer': o}))
+            continue
+        if not mine or not wagon or q.get('no_double'): continue
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], plan['stations'][0]['length']
         cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
         today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
@@ -651,7 +660,7 @@ def add_trains(c, option, state):
     o = option.data['offer']; line = next(q for q in state['lines'] if q['id'] == option.data['line']); track_cost(line)
     world = World(c); plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); cap = o.wagons * o.wagon['capacity']
     line['train'] = {'engine': o.engine['id'], 'wagon': o.wagon['id'], 'wagons': o.wagons}; line['train_cost'] = o.train_cost
-    if not line['double']:
+    if not line['double'] and trains_of(world, line):
         w.log('It gets its second lane first.'); line.update(state='building', doubling=True, double=True, trains=len(trains_of(world, line)) + o.trains, added=day_of(world.status)); save(state)
         build(c, line, state); return
     stands(world, plan, line)
@@ -662,6 +671,34 @@ def add_trains(c, option, state):
     if t['status'] == 'done': line['adding'] = False
     save(state); w.log('extra trains', t['status'], t['trains'], t.get('reason', ''))
     if t['status'] != 'done': raise Halt(t['status'], t.get('reason'))
+
+
+CLEAR = 15        # tiles: farther than any station with its junctions and first signals
+
+
+def settle(c, state):
+    """Buy the trains for a new second lane once it is safe.
+
+    A train that set out while there were no signals holds no reserved path, and the new signals do not give it one. Another train would be let into
+    the same track and hit it. After a stretch of the open line it has passed a signal and is seen by the others.
+    """
+    for q in state['lines']:
+        if not (s := q.get('settle')) or q['state'] != 'running': continue
+        world = World(c); plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); now = day_of(world.status); all_ = {str(v['id']): v for v in trains_of(world, q)}
+        far = lambda v, t: abs(v['tile'][0] - t[0]) + abs(v['tile'][1] - t[1]) >= CLEAR; ends = [(p['tile'][0] + dx, p['tile'][1] + dy) for p in plan['stations'][:2] for dx in (0, p['length'] if not p['axis'] else 2) for dy in (0, p['length'] if p['axis'] else 2)]
+        for i, t in list(s['at'].items()):
+            v = all_.get(i)
+            if not v or v['crashed'] or far(v, t) and all(far(v, e) for e in ends) and not v['stopped']: del s['at'][i]
+        save(state)
+        if s['at'] or not any(not v['stopped'] and not v['crashed'] for v in all_.values()): continue
+        b = crew(c, s['more'] * q['train_cost'] * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = q['train']
+        cap = q['train']['wagons'] * next((e['capacity'] for e in world.engines if e['id'] == q['train']['wagon']), 0)
+        if world.money - world.reserve < s['more'] * q['train_cost'] * 1.03: continue
+        stands(world, plan, q); more = s['more']; q['adding'] = True; q['added'] = now; save(state)
+        t = b.trains(plan, more, template=template(world, q, cap), stops=orders(q, plan)); q['trains'] = len(trains_of(World(c), q)); s['more'] -= len(t['trains'])
+        if t['status'] == 'done' or s['more'] < 1 or now - s['since'] > 365: q.pop('settle')
+        q['adding'] = t['status'] != 'done'; save(state)
+        w.log(f"{q['a']} - {q['b']}: trains for the second lane", t['status'], t['trains'], t.get('reason', ''))
 
 
 def template(world, line, cap): return next((v['id'] for v in trains_of(world, line) if v['engine'] == line['train']['engine'] and v.get('room', cap) == cap), None)
@@ -814,6 +851,7 @@ def grow(c, state, memory):
     elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
     for sid in options.ask('stations', 'unfinished', default=()):  # a stage that was interrupted, or a way out of the first kind, which cuts off the depot
         if day_of(s) - memory.setdefault('mended', {}).get(sid, -99) >= 30: memory['mended'][sid] = day_of(s); options.ask('stations', 'finish', c, sid)
+    if any(q.get('settle') for q in state['lines']): options.ask(None, settle, c, state)
     if any(q['state'] == 'running' for q in state['lines']): options.ask(None, astray, c, World(c), state, memory)
     for q in state['lines']:
         if q['state'] == 'building' and day_of(s) >= q.get('again', 0):
