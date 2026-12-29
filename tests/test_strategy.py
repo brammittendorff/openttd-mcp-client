@@ -258,6 +258,14 @@ class FirstLine(unittest.TestCase):
             plan["stations"][0]["ring"] = 2; self.assertEqual(len(strategy.orders(state["lines"][0], plan)), 3)  # mended: the depot can be reached again
         finally: strategy.Crew._post = old
 
+    def test_no_slow_engine_on_a_track_with_fast_ones(self):
+        g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; w_ = world.World(g); speeds = sorted({e["speed"] for e in w_.engines if e["power"]}); self.assertGreater(len(speeds), 1)
+        engine = {s: next(e["id"] for e in w_.engines if e["power"] and e["speed"] == s) for s in speeds}; mine = strategy.trains_of(w_, q)
+        for v in mine: v["engine"] = engine[speeds[-1]]
+        least, slow = strategy.pace(w_, state, q); self.assertEqual((least, slow), (speeds[-1], [])); self.assertEqual({e["speed"] for e in strategy.fast_only(w_, least).locomotives(0)}, {speeds[-1]})
+        mine[0]["engine"] = engine[speeds[0]]; self.assertEqual(strategy.pace(w_, state, q), (speeds[-1], [mine[0]["id"]]))
+        self.assertEqual(len({e["speed"] for e in w_.locomotives(0)}), len(speeds))  # elsewhere everything can still be bought
+
     def test_no_more_trains_where_trains_stand_still(self):
         g = self.two_mines(); w_ = world.World(g); q = strategy.load()["lines"][0]
         for v in w_.trains: v.update(speed=0, tile=[70, 70], stopped=False)

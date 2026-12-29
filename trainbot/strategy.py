@@ -9,7 +9,7 @@
 
 data/play.json keeps what was decided, so an interrupted build is finished instead of started again. data/STOP halts everything.
 """
-import dataclasses, json, math, time
+import copy, dataclasses, json, math, time
 import numpy as np
 import builder, config, economy, lines, link, options, planner
 import lines_base as w
@@ -529,6 +529,22 @@ def stuck(world, line, end=None):
     return ''
 
 
+def pace(world, state, line):
+    """(speed, slow ones): what a new train on the track of this line must at least do, and the trains there that hold up the others.
+
+    Trains cannot pass each other, so one slow engine sets the speed for all lines that share the track.
+    """
+    speed = {e['id']: e['speed'] for e in world.engines}; ends = set(line.get('stations', []))
+    mates = {v['id']: v for q in state['lines'] if q['state'] == 'running' and ends & set(q.get('stations', [])) for v in trains_of(world, q)}
+    known = {i: speed.get(v['engine'], 0) for i, v in mates.items()}; top = max(known.values(), default=0); good = [s for s in known.values() if s >= .8 * top]
+    return min(good, default=0), [i for i, s in known.items() if 0 < s < .8 * top]
+
+
+def fast_only(world, least):
+    """The same world, in which only engines of at least this speed can be bought."""
+    out = copy.copy(world); out.locomotives = lambda railtype: [e for e in world.locomotives(railtype) if e['speed'] >= least]; return out
+
+
 def train_options(world, state, closed=()):
     """More trains where cargo piles up or is lost although trains run. The price of a single line includes the second lane, which it needs first."""
     out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places()
@@ -538,7 +554,9 @@ def train_options(world, state, closed=()):
         if not mine or not wagon: continue
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], plan['stations'][0]['length']
         cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
-        if day_of(world.status) - q.get('added', 0) < trip: continue  # let the last ones make their first round
+        today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
+        # A few at most in one round trip, and spread over it: trains that are added together stay together and queue at both ends.
+        if today - q.get('added', 0) < trip / (len(mine) + 1) or len(q['adds']) >= max(3, len(mine) // 3): continue
         both = isinstance(q['src'], str)
         waiting = min(next((g[1] for g in goods.get(s, []) if g[0] == q['cargo']), 0) for s in (q['stations'] if both else q['stations'][:1]))
         made = plan.get('supply') or next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
@@ -553,7 +571,9 @@ def train_options(world, state, closed=()):
         q.pop('stuck', None); carried = sum(v.get('room') or cap for v in mine) * 365 / trip
         spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
-        good = [o for o in economy.offers(world, plan['railtype'], q['cargo'], spare / 12, far, far * 1.15, lambda double: track, n, room, both=both)
+        least, slow = pace(world, state, q)
+        if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help; nothing is sold without asking you.")
+        good = [o for o in economy.offers(fast_only(world, least), plan['railtype'], q['cargo'], spare / 12, far, far * 1.15, lambda double: track, n, 1 if q['double'] else room, both=both)
                 if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable]
         if not good: continue
         o = max(good, key=lambda o: o.worth)
@@ -580,7 +600,7 @@ def add_trains(c, option, state):
     b = crew(c, o.trains * o.train_cost * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = line['train']
     line['adding'] = True; save(state)
     t = b.trains(plan, o.trains, template=template(world, line, cap), stops=orders(line, plan))
-    line['added'] = day_of(world.status); line['trains'] = len(trains_of(World(c), line))
+    line['added'] = day_of(world.status); line.setdefault('adds', []).append(line['added']); line['trains'] = len(trains_of(World(c), line))
     if t['status'] == 'done': line['adding'] = False
     save(state); w.log('extra trains', t['status'], t['trains'], t.get('reason', ''))
     if t['status'] != 'done': raise Halt(t['status'], t.get('reason'))

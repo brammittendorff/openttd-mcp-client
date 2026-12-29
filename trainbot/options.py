@@ -76,7 +76,7 @@ def hooks(c, world, state, memory):
         out += [o for k, (_, o) in kept.items() if k[0] == q['id']]  # planned at an earlier look
         ids = [i for i in open_ if day - asked.get((q['id'], i), -AGAIN) >= AGAIN and (q['id'], i) not in kept][:1 if strategy.flush(world) else ASK]
         if not ids: continue
-        try: found = m.hook_options(c, world, main, ids)
+        try: found = m.hook_options(c, strategy.fast_only(world, strategy.pace(world, state, q)[0]), main, ids)
         except Halt as h: w.log(f"{q['a']} - {q['b']} takes no other lines now: {h.reason}"); continue
         for i in set(ids) - {o.src['id'] for o in found}: asked[q['id'], i] = day
         new = [Option('hook', f"{o.src['name']} onto the main line {q['a']} - {q['b']}: {o.reason}", o.capital, o.profit, o.offer.first, 'hook', {'option': o}) for o in found]
