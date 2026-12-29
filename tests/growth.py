@@ -14,7 +14,7 @@ Time: with a test server that reads OTTD_TEST_SPEED_FILE (fast_server.patch) the
 while the bot only waits for its next look. The bot then has as much real time per game day as on a real server. Give --official with an
 unmodified server to run everything at normal speed.
 """
-import argparse, io, json, msvcrt, os, runpy, shutil, socket, subprocess, sys, tarfile, threading, time
+import argparse, io, json, msvcrt, os, re, runpy, shutil, socket, subprocess, sys, tarfile, threading, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve(); ROOT = HERE.parent.parent
@@ -89,6 +89,8 @@ class Recorder:
             if n is None: continue
             r = m['lines'].setdefault(str(n), {})
             for k, x in (('train_days', days), (what, days), ('delivered', unloaded)): r[k] = r.get(k, 0) + x
+        with open(self.d / 'trains.jsonl', 'a') as f:  # to find out afterwards where a line stood still
+            f.write(json.dumps([s['year'], s['month'], s['day'], [[v['id'], self.line_of(v, known), *v['tile'], v.get('speed'), v['load'], v['last_station'], int(bool(v['lost'])) + 2 * int(bool(v['loading'])) + 4 * int(bool(v['stopped'])), round(seen[str(v['id'])]['still'] / DAY)] for v in T if str(v['id']) in seen]], separators=(',', ':')) + '\n')
         worst = m.setdefault('worst', [0, 0]); m['worst'] = [max(worst[k], sum(x[k + 1] for x in now.values())) for k in (0, 1)]
         m['seen'] = seen; at = {q['id']: q for q in S}; self.month(ask, s, len(T), known, now); sizes = m.setdefault('sizes', {})
         for q in S:
@@ -314,16 +316,20 @@ def lines(a):
 
 
 def rebuilt(a):
-    """What the lines of a rebuilt station earned in the twelve months before and after it."""
-    M = [json.loads(x) for x in (a.dir / 'months.jsonl').read_text().splitlines()]; f = a.dir / 'rebuilt.jsonl'; at = lambda d: d[0] * 12 + d[1]
+    """What the lines of a rebuilt station earned in the twelve months before and after it. The log says it, because a station can keep its size."""
+    M = [json.loads(x) for x in (a.dir / 'months.jsonl').read_text().splitlines()]; at = lambda d: d[0] * 12 + d[1]
     print('worst month: lost trains', max(m['lost'] for m in M), '- trains full for very long', max(m['full_for_long'] for m in M))
-    for e in (json.loads(x) for x in f.read_text().splitlines()) if f.exists() else ():
-        for n in sorted(set(e['loads_for'] + e['unloads_for'])):
-            T = {at(m['date']): m['per_line'][str(n)] for m in M if str(n) in m['per_line']}; now = at(e['date'])
-            year = lambda x, y: T[y][0] - T[x][0] if x in T and y in T else None
-            after = [T[k] for k in range(now, now + 14) if k in T]
-            print(f"{e['date'][1]}-{e['date'][0]} station {e['station']} {e['from']} to {e['to']}, line {n} {'loads' if n in e['loads_for'] else 'unloads'} there: 12 months before {short(year(now - 12, now))}, after {short(year(now + 1, now + 13))}, "
-                  f"trains {after[0][1] if after else '-'} to {after[-1][1] if after else '-'}, most lost {max((q[2] for q in after), default='-')}, most full for long {max((q[3] for q in after), default='-')}")
+    now, lines = None, json.loads((a.dir / 'play.json').read_text(encoding='utf-8'))['lines']
+    for l in (a.dir / 'bot.log').read_text(encoding='utf-8', errors='replace').splitlines():
+        if x := re.search(r' (\d+)-(\d{4}): cash', l): now = int(x[2]) * 12 + int(x[1])
+        if not (x := re.search(r'^\S+ (.+): (\d+ platforms of \d+ tiles), spent', l)): continue
+        print(f'{(now - 1) % 12 + 1}-{(now - 1) // 12} {x[1]}, {x[2]}')
+        for q in lines:
+            if x[1] not in (q['a'], q['b']): continue
+            n = str(q['id']); T = {at(m['date']): m['per_line'][n] for m in M if n in m['per_line']}
+            year = lambda u, v: T[v][0] - T[u][0] if u in T and v in T else None
+            print(f"  line {n} {'loads' if x[1] == q['a'] else 'unloads'} there: 12 months before {short(year(now - 12, now))}, after {short(year(now + 1, now + 13))}; month by month from 6 before: "
+                  + ' '.join(short(year(k, k + 1)) for k in range(now - 6, now + 13)) + f"; trains {T.get(now, '--')[1]} to {T.get(now + 13, '--')[1]}")
 
 
 if __name__ == '__main__':
