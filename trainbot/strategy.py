@@ -620,6 +620,30 @@ def looked_after(memory):
     for k in ('looked', 'money', 'since', 'short'): memory.pop(k, None)
 
 
+def rooms(c, world, state, memory):
+    """The most trains for every line that shares a main line, worked out again when trains were added or a station has grown."""
+    now = len(world.trains), sorted((s['id'], s.get('w'), s.get('h')) for s in world.stations)
+    if memory.get('sizes') == now or not any(q.get('hook') and q['state'] == 'running' for q in state['lines']): return
+    import hook, merge, tracks
+    grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); speed = {e['id']: e['speed'] for e in world.engines}
+    known = tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1]
+    for host in state['lines']:
+        f = config.DATA / f"mainline_{host['id']}.json"
+        if host['state'] != 'running' or host.get('hook') or not host.get('stations') or not f.exists(): continue
+        guests = [q for q in state['lines'] if q.get('hook') and q['state'] == 'running' and q['stations'][-1] in host['stations']]
+        if not guests: continue
+        M = hook.main_line(c, world, json.loads(f.read_text(encoding='utf-8')), grid); busy = merge.load_of(world.engines, M, known, grid, world.stations)
+        for q in [host, *guests]:
+            mine = trains_of(world, q)
+            if not mine: continue
+            S = hook.State.load(q['hook'])['summary'] if q.get('hook') else {'round_trip': 2 * json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8'))['stats']['distance']}
+            more = busy.room(S, min(speed.get(v['engine']) or 100 for v in mine), merge.train_length(tracks.Line(0, 0, ('', ''), [], [], mine)), q['stations'][-1])
+            q['room'] = max(1, min(len(mine) + more, S.get('room', 99)))
+            if more: q.pop('limit', None)
+            else: q['limit'] = busy.full
+    memory['sizes'] = now; save(state)
+
+
 def key_of(o):
     """What an option is about, whatever its numbers say today."""
     if 'option' in o.data: return o.kind, o.data['option'].src['id']
@@ -670,6 +694,7 @@ def grow(c, state, memory):
             if not isinstance(q['src'], str) and str(q['cargo']) not in state.get('goals', {}): set_goal(state, q['cargo'], q['dst'])
         save(state)
     closed = {i for j in options.ask('jams', 'step', c, state) or () for i in ((j.get('lines') or [j.get('line')]) if isinstance(j, dict) else [j])}
+    options.ask(None, rooms, c, world, state, memory)
     rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in train_options(world, state, closed) if not turned_down(world, memory, o)]
     if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
         done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]

@@ -217,8 +217,10 @@ class FirstLine(unittest.TestCase):
             first = strategy.choose(g, world.World(g), self.said.append)[0]; had = len(n); again = strategy.choose(g, world.World(g), self.said.append)[0]
         finally: planner.plan_route = real
         self.assertGreater(had, 0); self.assertEqual(len(n), had); self.assertEqual([(d.src["id"], round(d.offer.net)) for d in first], [(d.src["id"], round(d.offer.net)) for d in again])
-        d = first[0]; self.assertIsNotNone(strategy.again(g, world.World(g), d)); x, y = d.plan["mainline"]["lanes"]["out"][9][:2]; g.row(x, y)[0] = 0x30
-        self.assertIsNone(strategy.again(g, world.World(g), d)); self.assertEqual(len(strategy.PLANS) and [k for k in strategy.PLANS if k[2] == d.src["id"] and k[3] == d.dst["id"]], [])
+        d = first[0]; self.assertIsNotNone(strategy.again(g, world.World(g), d)); x, y = d.plan["mainline"]["lanes"]["out"][9][:2]; strategy.reserved, real = lambda: {(x, y)}, strategy.reserved
+        try: self.assertIsNone(strategy.again(g, world.World(g), d))
+        finally: strategy.reserved = real
+        self.assertEqual([k for k in strategy.PLANS if k[2] == d.src["id"] and k[3] == d.dst["id"]], [])
 
     def test_what_fails_makes_room_for_the_next(self):
         import options

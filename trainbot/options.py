@@ -48,8 +48,10 @@ ASK, AGAIN = 2, 180  # sources planned in one look, and days before a refused on
 
 def ask(name, function, *args, default=None):
     """Call a plugged-in module. When it cannot do its work that is logged once, and everything else goes on."""
-    if not (m := module(name, function)): return default
-    try: return getattr(m, function)(*args)
+    m = module(name, function) if name else None
+    if name and not m: return default
+    call = getattr(m, function) if name else function; name = name or function.__name__
+    try: return call(*args)
     except Halt as h:
         if h.status == 'stopped': raise
         if (name, h.reason) not in _told: _told.add((name, h.reason)); w.log(f'{name}: {h.status}, {h.reason}')
