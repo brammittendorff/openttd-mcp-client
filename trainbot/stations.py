@@ -183,7 +183,7 @@ def candidates(c, info, land, sid, spread, longest):
         new = footprint(kind, place, L, range(lo, hi + 1), hi) - own
         for t in new:
             if not land.free(t): raise NoRoom(f'{t} is not free')
-        t = [place.at(u, v) for u in (-L, -1) for v in (lo, hi)] + [tuple(st['tile']), (st['tile'][0] + st['w'] - 1, st['tile'][1] + st['h'] - 1)]
+        t = [place.at(u, v) for u in (-L, -1) for v in (lo, hi)] + [tuple(st['tile']), (st['tile'][0] + st['w'] - 1, st['tile'][1] + st['h'] - 1), *map(tuple, st.get('feet', []))]
         if any(max(p[k] for p in t) - min(p[k] for p in t) >= spread for k in (0, 1)): raise NoRoom('larger than the server allows a station to spread')
         return levelling(land, new, h)[1]
     why = None

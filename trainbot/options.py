@@ -19,7 +19,7 @@ import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
 
-PROVIDERS = ['stations', 'renewal']  # move.py follows when its trials are repeated
+PROVIDERS = ['stations', 'renewal', 'move']
 
 
 @dataclass

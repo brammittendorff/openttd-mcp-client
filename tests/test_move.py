@@ -55,8 +55,9 @@ class Game:
 class Moving(unittest.TestCase):
     def setUp(self):
         for f in config.DATA.glob('*.json'): f.unlink()
-        self.broken = None; move._watch.clear(); g = self.g = Game(); self.option = types.SimpleNamespace(cargo=1, profit=90_000, capital=60_000, reason='near', plan={}, offer=types.SimpleNamespace(first=60))
+        self.broken = None; move._watch.clear(); g = self.g = Game(); self.option = types.SimpleNamespace(cargo=1, profit=90_000, capital=60_000, reason='near', plan={}, offer=types.SimpleNamespace(first=60, trains=2))
         (config.DATA / 'mainline_1.json').write_text(json.dumps({'built': ['out', 'back']}))
+        (config.DATA / 'line_1.json').write_text(json.dumps({'stations': [{}, {}]}))
         class Closing:
             def __init__(self, c, S, *a, **k): self.S = S
             def back(self): g.closed += 1; self.S.save(state='back')
@@ -76,6 +77,11 @@ class Moving(unittest.TestCase):
         with self.assertRaises(Halt): self.g.pass_days(6)
         self.assertEqual(self.phase(), 'parking'); self.broken = 'failed'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.trains[0]['stopped']), ('undone', 'running', False))
 
+    def test_a_move_needs_more_trains_and_the_payback_counts_the_idle_time(self):
+        o = move.options(self.g, self.g.state)[0]; self.assertAlmostEqual(o.payback, 60 / 70 + 60 / 365, places=3); self.assertIn('2 trains instead of 1', o.text)
+        self.option.plan['own'] = True; self.assertAlmostEqual(move.options(self.g, self.g.state)[0].payback, 60 / 70 + 60 / 365 * (1 + 20 / 70), places=3)
+        self.assertEqual(move.options(self.g, self.g.state, 1), []); self.g.day = 400; self.option.offer.trains = 1; self.assertEqual(move.options(self.g, self.g.state), [])
+
     def begin(self): o = move.options(self.g, self.g.state)[0]; self.assertEqual((o.gain, o.price), (70_000, 60_000)); move.do(self.g, o, self.g.state)
     def phase(self): return move.load()['moves'][-1]['phase']
     def old(self): return self.g.state['lines'][1]['state']
@@ -84,9 +90,19 @@ class Moving(unittest.TestCase):
         self.option.profit = 29_000; self.assertEqual(move.options(self.g, self.g.state), []); self.option.profit = 90_000
         self.assertEqual(move.options(self.g, self.g.state), []); self.g.day = 400; self.assertEqual(len(move.options(self.g, self.g.state)), 1); self.assertEqual(self.g.posts, [])
 
+    def test_not_to_a_station_with_a_separate_way_in_and_out(self):
+        (config.DATA / 'line_1.json').write_text(json.dumps({'stations': [{}, {'kind': 'through'}]})); self.assertEqual(move.options(self.g, self.g.state), [])
+
+    def test_a_branch_at_the_old_station_waits_and_nobody_else_touches_these_lines(self):
+        self.assertEqual(move.busy(), set()); m = {'moves': [{'old': 2, 'new': 3, 'phase': 'building'}], 'asked': {}}; move.save(m); self.assertTrue(move.waits(3)); self.assertFalse(move.waits(2)); self.assertEqual(move.busy(), {2, 3})
+        m['moves'][0]['phase'] = 'done'; move.save(m); self.assertFalse(move.waits(3)); self.assertEqual(move.busy(), set())
+
+    def test_a_train_that_is_never_seen_empty_goes_with_its_load(self):
+        self.begin(); self.g.pass_days(120); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
+
     def test_a_good_move(self):
         self.begin(); self.assertEqual(move.options(self.g, self.g.state), []); self.assertEqual(self.old(), 'running'); self.g.pass_days(9); self.assertEqual(self.g.posts, [])
-        self.g.pass_days(120); self.assertEqual(self.g.posts, []); self.assertEqual(self.old(), 'moving')  # its train is loaded, so it goes on
+        self.g.pass_days(60); self.assertEqual(self.g.posts, []); self.assertEqual(self.old(), 'moving')  # its train is loaded, so it goes on
         self.g.trains[0]['load'] = 0; self.g.pass_days(12); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
         self.g.pass_days(400, 80_000); self.assertEqual((self.phase(), self.old(), self.g.closed), ('done', 'moved', 0)); self.assertAlmostEqual(move.load()['moves'][0]['made'], 80_000, delta=3_000)
         n = len(self.g.posts); self.g.pass_days(60); self.assertEqual(len(self.g.posts), n)

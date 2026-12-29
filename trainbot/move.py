@@ -30,17 +30,25 @@ import lines_base as w
 from builder import Halt
 from world import World
 
-MORE = .5          # a move must earn at least this much more than the old line earns now
+MORE = .5          # a move must earn at least this much more than the old line earns now. And it needs more trains than before: in the tests a longer
+                   # ride with nearly the same trains earned nothing extra (6 instead of 5 trains, 37% longer: 5% less income)
 TRIAL = 365        # days the new line must run well
 PATIENCE = 500     # days for a first delivery, and for the old trains to get to their depot
 ASK, AGAIN = 2, 360  # lines planned in one look; days before a refused one is looked at again
 _watch = {}        # one Watch per move; a restarted bot begins a new one
 
 
+LOADED = 40  # days
 def path(): return config.DATA / 'moves.json'
 def load(): return json.loads(path().read_text(encoding='utf-8')) if path().exists() else {'moves': [], 'asked': {}}
 def save(m):
     tmp = path().with_suffix('.tmp'); tmp.write_text(json.dumps(m, indent=1), encoding='utf-8'); tmp.replace(path())
+def busy():
+    """Lines that are being moved: nobody else changes their trains or tracks."""
+    q = open_move(load()); return {q['old'], q['new']} if q else set()
+def waits(n):
+    """This branch starts at the station of the old line, so it stays closed until the old trains are away."""
+    q = open_move(load()); return bool(q) and q['new'] == n and q['phase'] == 'building'
 def open_move(m): return next((q for q in m['moves'] if q['phase'] not in ('done', 'undone')), None)
 def line(state, n): return next((q for q in state['lines'] if q['id'] == n), None)
 def trains(world, q): return [v for v in world.trains if q.get('stations') and v['stops'] == q['stations']]
@@ -58,7 +66,8 @@ def movable(world, state, m):
     main = {state.get('main'), *state.get('mains', [])}; day = strategy.day_of(world.status); here = {i['id']: i for i in world.industries}; out = []
     gone = {q['old'] for q in m['moves']}
     for q in state['lines']:
-        if q['state'] != 'running' or q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q): continue
+        if q['state'] != 'running' or q.get('trouble') or q.get('settle') or q['id'] in getattr(world, 'renewing', ()): continue
+        if q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q): continue
         if day - m['asked'].get(str(q['id']), -AGAIN) < AGAIN: continue
         made, carried = next(((n, k) for g, n, k in here[q['src']]['produces'] if g == q['cargo']), (0, 0))
         if made: out.append((made - carried, q, earns(world, q)))
@@ -87,11 +96,18 @@ def options(c, state, years=4, say=lambda text: None):
         for n in mains:
             main = json.loads((config.DATA / f'mainline_{n}.json').read_text(encoding='utf-8'))
             if set(main['built']) != {'out', 'back'}: continue
+            if json.loads((config.DATA / f'line_{n}.json').read_text(encoding='utf-8'))['stations'][1].get('kind') == 'through': continue  # not tried yet with a separate way in and out
             for o in [o for at in ([own, None] if own else [None]) for o in hook.hook_options(c, world, main, [q['src']], say, 1, {q['src']: at})]:
                 if o.cargo == q['cargo'] and (best is None or o.profit > best.profit): best = o
         gain = best.profit - now if best else 0
-        if best and gain >= MORE * max(now, 1) and best.capital / gain <= years:
-            out.append(plugs.Option('move', f"move {q['a']} - {q['b']}, which earns {now:,.0f} a year, onto the main line: {best.reason}", best.capital, gain, best.offer.first, 'move', {'old': q['id'], 'now': now, 'option': best}))
+        if best:
+            # The old line earns nothing between parking its trains and the first income of the new ones, when both use one station.
+            days = best.offer.first * (1 + now / gain) if best.plan.get('own') and gain > 0 else best.offer.first; f = config.DATA / f"line_{q['id']}.json"
+            far = json.loads(f.read_text(encoding='utf-8')).get('stats', {}).get('distance') if f.exists() else None; n, new = len(trains(world, q)), best.offer.trains
+            say(f"{q['a']}: {new} trains instead of {n}" + (f", paid for {best.plan['distance']} tiles instead of {far}" if far and 'distance' in best.plan else ''))
+            o = plugs.Option('move', '', best.capital, gain, days, 'move', {'old': q['id'], 'now': now, 'option': best})
+        if best and gain >= MORE * max(now, 1) and new > n and o.payback <= years:
+            o.text = (f"move {q['a']} - {q['b']}, which earns {now:,.0f} a year, onto the main line, with {new} trains instead of {n}: {best.reason}"); out.append(o)
         else:
             m['asked'][str(q['id'])] = strategy.day_of(world.status)
             say(f"{q['a']} - {q['b']} stays: it earns {now:,.0f} a year, " + (f'on the main line {best.profit:,.0f} for {best.capital:,.0f}' if best else 'and there is no good branch to the main line'))
@@ -124,13 +140,14 @@ def step(c, state):
     mine = trains(world, new)
     if q['phase'] == 'undoing': return undo(c, state, m, q)
     if q['phase'] == 'changing' and old['state'] == 'running':
-        if any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state)  # nobody buys trains for it any more
+        if any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
         elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'nothing arrived over the main line')
         return
     if q['phase'] in ('changing', 'parking'):
         b = strategy.crew(c, 0, 0); left = [v for v in trains(world, old) if not (v['stopped'] and v['in_depot'])]
         for v in left:
-            if not v['load'] and not v['to_depot'] and not v['loading']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            # Empty if possible. A look comes only now and then and easily misses that moment, so after a while a load is given up.
+            if not v['to_depot'] and (not v['load'] or day - q['day'] > LOADED): b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
         if left:
             if day - q['day'] > PATIENCE: undo(c, state, m, q, 'the old trains did not reach their depot')
             return
@@ -158,7 +175,7 @@ def undo(c, state, m, q, why=None):
     import strategy
     old, new = line(state, q['old']), line(state, q['new'])
     if why: q['why'] = why; w.log(f"{old['a']}: back to the old line, because {why}")
-    q['phase'] = 'undoing'; save(m); b = strategy.crew(c, 0, 0); H = hook.Hook(c, merge.State.load(new['hook']), True, budget=5_000, reserve=0)
+    today = strategy.day_of(c.status()); q['phase'] = 'undoing'; q.setdefault('undone', today); save(m); b = strategy.crew(c, 0, 0); H = hook.Hook(c, merge.State.load(new['hook']), True, budget=5_000, reserve=0)
     def close():
         if H.S['state'] in ('switching', 'on_trunk', 'returning'): H.back()
     def restart():
@@ -166,10 +183,19 @@ def undo(c, state, m, q, why=None):
             if v['stopped'] and v['in_depot']: b._start(v['id'])
             elif v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})  # the same command again takes it back
         old['state'] = 'running'; new['state'] = 'parked'; strategy.save(state)
+    def called():
+        """Call the new trains in. True when all are there; until then the bot does other things, for a round takes months."""
+        if H.S['state'] not in ('switching', 'on_trunk', 'returning') or today - q['undone'] > PATIENCE: return True
+        out = [v for v in trains(World(c), new) if not (v['stopped'] and v['in_depot'])]
+        for v in out:
+            if not v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+        return not out
+    if not H.S.get('own') and not q.get('restarted'): restart(); q['restarted'] = True; save(m)
+    if not called(): return
     if H.S.get('own'):  # both use one station: the new trains leave it first. When one of them gets stuck the old ones must earn again all the same
         try: close()
         finally: restart()
-    else: restart(); close()
+    else: close()
     q['phase'] = 'undone'; _watch.pop(q['new'], None); save(m); w.log(f"{old['a']}: the old line runs again; {len(trains(World(c), new))} trains wait in a depot")
 
 

@@ -134,6 +134,11 @@ without steady income first takes the maximum loan and builds the lines (up to t
 reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line. With `--once` it stops as soon as the first trains run.
 `BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that it keeps going without a fixed number of lines: whenever there is spare cash it adds trains where cargo waits, or builds the next line.
 
+**Stations without room.** When there is no land for platforms beside a busy factory, the station stands farther away and gets one joined tile beside
+it. A town whose houses changed may stop taking goods; then the station there also gets one more tile, after planting trees when the council refuses.
+The bot never pays a council. When nothing helps, the trains of that line rest in a depot and the factory may get a line to another town. A line whose
+trains are not paid for more than two round trips gets no more trains.
+
 **Renewal** (`trainbot/renewal.py`) is the plug-in of the growth loop that keeps the trains modern. Only one system replaces trains: the game itself.
 The bot leaves the company setting "autorenew vehicle when it gets old" on and sets it to six months before the maximum age, with the cash reserve as the money it must leave.
 The game then buys the same engine again during a normal service visit, in one command that keeps orders and cargo. So the train never stands still, and
@@ -148,6 +153,14 @@ Rails: for electric rail the track goes first, the old trains keep running on it
 first gather in the depots. If the money for track and trains together is not there by then, they simply drive on. Otherwise the track is converted and
 every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
 as they are, and the log says why. `data/renewal.json` remembers open work.
+
+**Traffic jams** (`trainbot/jams.py`): the growth loop also looks every two game days for trains that block each other. Waiting for cargo, a
+platform or a breakdown is normal. For a real jam it takes one mild step at a time and looks at the result: start a stopped train that stands
+in the way, let a train leave with the load it has, lay a missing piece of track again, turn a train round, or pass a red signal when the client
+sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
+sold, and return when there is work. Trains of one line that run
+in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
+and says where somebody has to look. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.
@@ -177,6 +190,27 @@ came to at most about 62 to 65 arrivals a year there, trains of 7 tiles to about
 trips of about 440 tiles 18 trains of 3 tiles ran freely, with 250 tiles only 12. Beyond that they stand and wait, up to weeks. The bot plans for
 three quarters of the lowest figure and refuses more. It counts the real number of platforms; that more platforms carry more trains is assumed, not
 measured.
+
+A separate line that is already there can move onto the main line. The bot looks at this by itself and offers it only when the source is expected to earn
+at least half as much again and the price is back within a few years:
+
+```
+python trainbot/move.py options                  # what could move now, and why the other lines stay
+python trainbot/move.py status
+python trainbot/move.py back --build             # undo the last move
+```
+
+The branch starts at the old station when that is possible. The old trains go to their depot and are not sold, and the old track stays. After a year on
+trial the bot compares: a line that earned less than before goes back by itself, as does one with a lost, crashed or stuck train.
+
+A move pays when the source leaves cargo behind that the old single track with its one train could not take: the main line has room for more trains.
+A longer ride alone does not pay, because every train then makes fewer trips. Measured on one map in the 1950s, against
+the same world without the move: two coal lines went from one train to three or four, for about 97,000 to 139,000. The company then earned roughly 36,000
+to 140,000 a year more, in three of five runs about 40,000, so the price is back after one to four years. Another line was moved as a test for a 37%
+longer ride with six trains instead of five; it earned 5% less and went back by itself.
+
+Known limit: where a branch joins, trains of the main line go first. In a test of twelve game years a few branch trains waited longer than a week there,
+at worst 22 days, once behind a breakdown. They went on by themselves each time; the bot only steps in after 30 days.
 
 ## Tests
 

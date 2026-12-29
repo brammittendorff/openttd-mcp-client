@@ -181,7 +181,7 @@ APART = 150  # price of every tile where the two lanes would not lie next to eac
 DOUBLE_OK = np.array([s < 16 and SLOPE_OK[s] == 63 for s in range(256)])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)  # so strategy.py can plan in the background
 def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_span, apart, sx, sy, sd, gx, gy, gd, limit):
     """trees: added price per tile of open land. allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
     ddx = (-1, 0, 1, 0)
@@ -348,7 +348,7 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None
             np.ascontiguousarray(allow[cut].astype(np.int64)), np.ascontiguousarray(over[cut]), np.ascontiguousarray(grid["slope"][cut].astype(np.int64)),
             np.ascontiguousarray(grid["z"][cut].astype(np.int64)), np.ascontiguousarray(ground(grid)[cut].astype(np.int64)),
             np.ascontiguousarray(extra[cut].astype(np.int64)), np.ascontiguousarray(pair[cut].astype(np.int64)),
-            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, MAX_SPAN, apart,
+            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, grid.get("max_span", MAX_SPAN), apart,
             start[0] - x0, start[1] - y0, sd, goal[0] - x0, goal[1] - y0, gd, 40_000_000)
         if cost >= 0:
             break

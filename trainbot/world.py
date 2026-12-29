@@ -27,6 +27,12 @@ def remember(world):
     f.write_text(json.dumps(known), encoding='utf-8')
 
 
+def usual(industry, cargo):
+    """What a factory made a month over the last year. It stands still in months in which nothing is brought, which is no reason for alarm."""
+    f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() and industry.get('turns') else {}
+    rows = known.get(f"{industry['id']} {cargo}", []); return sum(rows) / len(rows) if rows else 0
+
+
 def is_town(place): return isinstance(place['id'], str)
 
 
@@ -46,7 +52,8 @@ class World:
         areas = [a for k in range(0, len(middle), 256) for a in c.call('catchment', list=middle[k:k + 256])['areas']]  # the bridge takes 256 at a time
         self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
         f = config.DATA / 'renewal.json'; jobs = json.loads(f.read_text(encoding='utf-8')).get('jobs', []) if f.exists() else []
-        self.renewing = {i for j in jobs for i in j['lines']}; self.held = sum(max(0, j['price'] - j['spent']) for j in jobs)  # money that open renewals still need
+        self.renewing = {i for j in jobs for i in j['lines']}; self.wishes = {int(i): t for j in jobs for i, t in j.get('todo', {}).items()}  # what their trains become
+        self.held = sum(max(0, j['price'] - j['spent']) for j in jobs)  # money that open renewals still need
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 
     @property
@@ -94,10 +101,7 @@ class World:
                                  'produces': t.get('supply', []), 'accepts': sorted(self.town_takes.get(t['id'], ()))} for t in self.towns if 'id' in t}
         return {i['id']: i for i in self.industries} | towns
 
-    def usual(self, industry, cargo):
-        """What a factory made a month over the last year. It stands still in months in which nothing is brought, which is no reason for alarm."""
-        f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() and industry.get('turns') else {}
-        rows = known.get(f"{industry['id']} {cargo}", []); return sum(rows) / len(rows) if rows else 0
+    def usual(self, industry, cargo): return usual(industry, cargo)
 
     def town_routes(self, served, most=12):
         """(cargo, town, town, amount a month at each end that nobody carries yet), between the largest towns with room for one more line.

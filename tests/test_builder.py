@@ -107,8 +107,12 @@ class FakeGame:
             r[0], r[3], r[6] = 0x10, self.company, 0xC0 | a["dir"]
         elif name == "station":
             w, h = (a["length"], a["platforms"]) if a["axis"] == 0 else (a["platforms"], a["length"])
-            r[0] = 0x50
-            self.st.append({"id": len(self.st) + 7, "name": "S", "tile": list(t), "w": w, "h": h})
+            again, r[0] = r[0] == 0x50, 0x50  # over a station of ours: it stays the station that it was
+            old = next((q for q in self.st if q["id"] == a["join"]), None) if "join" in a else None
+            if old:  # the station grows, and so does its rectangle
+                x, y = min(old["tile"][0], t[0]), min(old["tile"][1], t[1])
+                old.update(w=max(old["tile"][0] + old["w"], t[0] + w) - x, h=max(old["tile"][1] + old["h"], t[1] + h) - y, tile=[x, y])
+            elif not again: self.st.append({"id": len(self.st) + 7, "name": "S", "tile": list(t), "w": w, "h": h})
         elif name == "bridge":
             dx, dy = a["end"][0] - t[0], a["end"][1] - t[1]
             d = [(-1, 0), (0, 1), (1, 0), (0, -1)].index(((dx > 0) - (dx < 0), (dy > 0) - (dy < 0)))
