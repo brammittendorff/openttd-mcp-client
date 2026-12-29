@@ -133,6 +133,13 @@ time, in the depot they pass anyway, with their orders and cargo; a train is nev
 rails (electric, monorail, maglev) are offered to the loop when they pay back. For monorail and maglev all trains of the line first gather in the
 depot; if the money for track and trains together is not there by then, they simply drive on. `data/renewal.json` remembers open work.
 
+**Traffic jams** (`trainbot/jams.py`): the growth loop also looks every two game days for trains that block each other. Waiting for cargo, a
+platform or a breakdown is normal. For a real jam it takes one mild step at a time and looks at the result: start a stopped train that stands
+in the way, let a train leave with the load it has, lay a missing piece of track again, turn a train round, or pass a red signal when the client
+sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
+sold, and return when there is work. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
+and says where somebody has to look. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
+
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
 `tests/private_world.py` starts a private test world on your own PC.
 
