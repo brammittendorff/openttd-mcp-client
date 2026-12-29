@@ -252,6 +252,8 @@ def reserved():
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] == 'given up' or not f.exists(): continue
         main = json.loads(f.read_text(encoding='utf-8'))
+        if not q['double'] and (p := config.DATA / f"line_{q['id']}.json").exists():  # the second lane also needs the track in front of both stations
+            out |= {tuple(s['args']['tile']) for s in json.loads(p.read_text(encoding='utf-8'))['steps'] if 'tile' in s['args']}
         for name, lane in main['lanes'].items():
             if name not in main['built']: out |= {planner.step(p[:2], p[2], k) for p in lane for k in (range(p[4] + 2) if p[4] else (0,))}
     return out
