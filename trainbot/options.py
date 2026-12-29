@@ -69,12 +69,16 @@ def hooks(c, world, state, memory):
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] != 'running' or not q['double'] or q.get('hook') or q.get('trouble') or not (q['id'] == state.get('main') or q['id'] in state.get('mains', [])) or not f.exists(): continue
         main = json.loads(f.read_text(encoding='utf-8')); day, asked = strategy.day_of(world.status), memory.setdefault('asked', {})
-        ids = [i for i in strategy.joining(world, state, main) if day - asked.get((q['id'], i), -AGAIN) >= AGAIN][:ASK]
+        kept = memory.setdefault('hooks', {}); open_ = strategy.joining(world, state, main)
+        for k in [k for k, (since, _) in kept.items() if k[0] == q['id'] and (k[1] not in open_ or day - since > 90)]: del kept[k]
+        out += [o for k, (_, o) in kept.items() if k[0] == q['id']]  # planned at an earlier look
+        ids = [i for i in open_ if day - asked.get((q['id'], i), -AGAIN) >= AGAIN and (q['id'], i) not in kept][:1 if strategy.flush(world) else ASK]
         if not ids: continue
         try: found = m.hook_options(c, world, main, ids)
         except Halt as h: w.log(f"{q['a']} - {q['b']} takes no other lines now: {h.reason}"); continue
         for i in set(ids) - {o.src['id'] for o in found}: asked[q['id'], i] = day
-        out += [Option('hook', f"{o.src['name']} onto the main line {q['a']} - {q['b']}: {o.reason}", o.capital, o.profit, o.offer.first, 'hook', {'option': o}) for o in found]
+        new = [Option('hook', f"{o.src['name']} onto the main line {q['a']} - {q['b']}: {o.reason}", o.capital, o.profit, o.offer.first, 'hook', {'option': o}) for o in found]
+        kept.update({(q['id'], o.data['option'].src['id']): (day, o) for o in new}); out += new
     return out
 
 
