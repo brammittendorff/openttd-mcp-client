@@ -770,6 +770,18 @@ def same_pace(c, world, state):
     return out
 
 
+def fits(q, plan, state):
+    """The platform length for the trains of a line: its shortest end, for one station may have been enlarged. A train that sticks out
+    over the points cannot leave again. A hook-up ends at the station of another line, so that line knows its length."""
+    out = [p['length'] for p in plan['stations'][:1 if q.get('hook') else 2]]
+    for o in state['lines'] if q.get('hook') and q.get('stations') else ():
+        f = config.DATA / f"line_{o['id']}.json"
+        if o is q or not o.get('stations') or not set(o['stations']) & set(q['stations']) or not f.exists(): continue
+        ends = json.loads(f.read_text(encoding='utf-8'))['stations'][:1 if o.get('hook') else 2]
+        out += [p['length'] for i, p in zip(o['stations'], ends) if i in q['stations']]
+    return min(out)
+
+
 def train_options(world, state, closed=()):
     """More trains where cargo piles up or is lost although trains run. The price of a single line includes the second lane, which it needs first."""
     out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places()
@@ -778,12 +790,12 @@ def train_options(world, state, closed=()):
         mine = trains_of(world, q); wagon = next((e for e in world.engines if e['id'] == q['train']['wagon']), None)
         if not mine and q.get('stations'):  # crashed or gone, while the track is paid for: the cheapest line there is
             plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, made = plan['stats']['distance'], next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
-            good = [o for o in economy.offers(world, plan['railtype'], q['cargo'], plan.get('supply') or made, far, far * 1.15, lambda double: 0, plan['stations'][0]['length'], 2, both=isinstance(q['src'], str))
+            good = [o for o in economy.offers(world, plan['railtype'], q['cargo'], plan.get('supply') or made, far, far * 1.15, lambda double: 0, fits(q, plan, state), 2, both=isinstance(q['src'], str))
                     if o.double == q['double'] and o.net * patience(world) > o.capital and o.need <= world.spendable]
             if good: o = max(good, key=lambda o: o.worth); out.append(options.Option('trains', f"{q['a']} - {q['b']} has no trains left: {o.trains} new {o.engine['name']} with {o.wagons} {o.wagon['name']}", o.capital, o.net, o.first, data={'line': q['id'], 'offer': o}))
             continue
         if not mine or not wagon or q.get('no_double'): continue
-        plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], plan['stations'][0]['length']
+        plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], fits(q, plan, state)
         wish = world.wishes.get(q['id'])  # its trains are being replaced: new ones are of the new kind at once
         if not q['double'] and (wish or q['id'] in world.renewing): continue  # a train on its way to the depot would lose its way by the new one-way lanes
         cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10

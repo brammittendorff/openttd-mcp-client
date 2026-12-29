@@ -398,6 +398,11 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(strategy.load()["lines"][0]["trains"], now); self.assertFalse(any(v["stopped"] for v in g.veh.values()))
         strategy.grow(g, strategy.load(), {}); self.assertEqual(len(g.veh), now)  # the new ones make their first round first
 
+    def test_trains_fit_the_shorter_end_of_the_line(self):
+        plan = {"stations": [{"length": 7}, {"length": 3}]}; own = {"id": 60, "stations": [1, 2]}; hook = {"id": 61, "hook": "h", "stations": [3, 2]}; state = {"lines": [own, hook]}
+        for q in (own, hook): (config.DATA / f"line_{q['id']}.json").write_text(json.dumps(plan))
+        self.assertEqual([strategy.fits(q, plan, state) for q in (own, hook)], [3, 3]); self.assertEqual(strategy.fits(hook, plan, {"lines": [hook]}), 7)
+
     def test_a_low_rating_alone_buys_one_train_a_round(self):
         g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 0, 20, 0]]} for s in real()]
         q["adds"] = []; w_ = world.World(g); o, = strategy.train_options(w_, state); self.assertIn("0 waiting", o.text); self.assertGreaterEqual(2 * o.data["offer"].wagons, q["train"]["wagons"])
