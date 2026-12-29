@@ -523,7 +523,7 @@ def note(m, found, tick, state):
     for d in found:  # back within two seasons is the same jam that was not solved yet, not a new one
         if not any(same(j, d) and not j['cleared'] for j in m['jams']):
             j = next((j for j in reversed(m['jams']) if same(j, d) and j['kind'] == d['kind'] and tick - j['last'] < SOON * DAY), None)
-            if j: j.update(cleared=False, again=j.get('again', 0) + 1, tried=[] if d['kind'] == 'stalled' else j['tried']); w.log(f"jam: {j['place']} is stuck again")
+            if j: j.update(cleared=False, again=j.get('again', 0) + 1, tried=[] if d['kind'] == 'stalled' else j['tried']); j.get('depot') or w.log(f"jam: {j['place']} is stuck again")
     for d in found:
         old = [j for j in m['jams'] if same(j, d) and tick - j['last'] < AGAIN * DAY]; j = next((j for j in old if not j['cleared']), None)
         if j is None:
@@ -535,7 +535,7 @@ def note(m, found, tick, state):
                   + (f" This is number {j['count']} here; the lasting fix is {FIXES[fix]}." if j['count'] > 1 and fix != 'look' else ''))
         j.update(kind=d['kind'], last=tick, trains=d['trains'], lines=sorted({*j['lines'], *d['lines']}))
     for j in m['jams']:
-        if not j['cleared'] and tick - j['last'] >= CALM * DAY: j['cleared'] = True; w.log(f"jam: traffic flows again at {j['place']}")
+        if not j['cleared'] and tick - j['last'] >= CALM * DAY: j['cleared'] = True; j.get('depot') and j.get('again') or w.log(f"jam: traffic flows again at {j['place']}")
     m['jams'] = [j for j in m['jams'] if not j['cleared'] or tick - j['last'] < AGAIN * DAY][-200:]
 
 

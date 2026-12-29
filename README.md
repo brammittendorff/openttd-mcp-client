@@ -137,7 +137,8 @@ depot; if the money for track and trains together is not there by then, they sim
 platform or a breakdown is normal. For a real jam it takes one mild step at a time and looks at the result: start a stopped train that stands
 in the way, let a train leave with the load it has, lay a missing piece of track again, turn a train round, or pass a red signal when the client
 sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
-sold, and return when there is work. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
+sold, and return when there is work. Trains of one line that run
+in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
 and says where somebody has to look. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
