@@ -332,7 +332,8 @@ def build_stage(b, plan, job):
 
 # -- how full is it? ----------------------------------------------------------
 # Trains a month one station handles, measured in a test world at 112 km/h: {(kind, platforms): (3-tile trains, 7-tile trains)}. See docs/stations.md.
-MEASURED = {("old", 2): (5.6, 4), ("ends", 4): (5.7, 4), ("through", 2): (5.6, 4), ("through", 4): (6.5, 5), ("through", 6): (7, 5)}
+MEASURED = {("old", 2): (5.6, 3.9), ("ends", 4): (5.7, 3.9), ("through", 2): (7.5, 4.5), ("through", 4): (7.1, 4.5)}  # (kind, platforms): trains a month of 3 and of 7 tiles; the 4.5 is an estimate
+OFFERED = 2                        # platforms of the largest stage offered: with 4, single trains stood still for months in the test, cause not known yet
 DAY = 74                           # ticks
 PAYBACK = 4                        # years
 SHARED = 3                         # sources on one end station: time for a separate way in and out
@@ -402,6 +403,12 @@ def look(c, state, trains=None, tick=None):
 def visitors(world, sid): return [v for v in world.trains if sid in v['stops'] and not v['stopped']]
 
 
+def waits_for_platform(world, sid, line):
+    """Whether more platforms at a loading station would help: a full train load is waiting. Otherwise the trains queue for cargo."""
+    size = next((e['capacity'] for e in world.engines if e['id'] == line['train']['wagon']), 0) * line['train']['wagons']
+    return any(g[1] >= max(1, size) for q in world.stations if q['id'] == sid for g in q['cargo'] if g[0] == line['cargo'])
+
+
 def fullness(world, sid, line, which, plan, meter):
     """How busy a station is: trains a month, what it can handle, days of waiting before the entry, and the share in use (1 = full)."""
     trains, info = visitors(world, sid), plan['stations'][which]; kinds = {e['id']: e for e in world.engines}
@@ -409,8 +416,9 @@ def fullness(world, sid, line, which, plan, meter):
     speed = min((kinds[v['engine']]['speed'] for v in trains if v['engine'] in kinds), default=112)
     can = capacity(info.get('kind') or 'old', info['platforms'], tiles, speed); trip = 2.4 * plan['stats']['distance'] / (economy.TILES_A_DAY * speed * .85) + 10
     month = len(trains) * 30.4 / trip; waits = len(queue(trains, sid, approach(plan, which))) / max(month / 30.4, .01) if trains else 0  # one look: trains waiting / trains a day
+    if which == 0 and not waits_for_platform(world, sid, line): waits = 0
     if meter and meter['seen'] - meter['since'] >= DAY * 60 and meter['arrived'] >= 3:
-        days = (meter['seen'] - meter['since']) / DAY; month = meter['arrived'] / days * 30.4; waits = meter['waited'] / DAY / meter['arrived']; trip = max(10, len(trains) * 30.4 / month)
+        days = (meter['seen'] - meter['since']) / DAY; month = meter['arrived'] / days * 30.4; waits = meter['waited'] / DAY / meter['arrived'] if which or waits_for_platform(world, sid, line) else 0; trip = max(10, len(trains) * 30.4 / month)
         full = max(month / can, min(1, WARN * waits / PATIENT))
     else: full = month / can  # one look at the queue proves nothing yet
     return {'can': round(can, 1), 'trains': len(trains), 'tiles': tiles, 'speed': speed, 'trip': trip, 'month': round(month, 1), 'waits': round(waits, 1), 'full': round(full, 2)}
@@ -441,6 +449,7 @@ def status(c, state, more=0, world=None):
         try:
             shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
             for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])):
+                if len(shape['stages'][i]) > OFFERED: break
                 can = capacity(shape['kind'], len(shape['stages'][i]), use['tiles'], use['speed'])
                 if can < use['can'] * 1.1: continue
                 job = plan_stage(c, plan, which, shape, i); room = max(0, int((can * WARN - use['month']) * trip / 30.4))

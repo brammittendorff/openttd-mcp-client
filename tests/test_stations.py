@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent / "trainbot")]
@@ -300,6 +301,12 @@ class Load(unittest.TestCase):
             st.look(game, state, [self.train(1, 7 if k % 2 else 6), self.train(2, 6, before, 0), self.train(3, 6, game.place.at(12, 9), 0)], 1000 + k * 74 * 5)
         m = st.notes()["7"]["meter"]
         self.assertEqual((m["arrived"], m["waited"] / 74), (4, 40))
+
+    def test_trains_that_queue_for_cargo_do_not_need_platforms(self):
+        line = {"cargo": 1, "train": {"wagon": 9, "wagons": 5}}
+        for waiting, wanted in ((59, False), (150, True)):
+            world = SimpleNamespace(engines=[{"id": 9, "capacity": 20}], stations=[{"id": 6, "cargo": [[1, waiting, 40]]}, {"id": 7, "cargo": [[1, 900, 40]]}])
+            self.assertEqual(st.waits_for_platform(world, 6, line), wanted)
 
     def test_capacity_grows_with_the_station(self):
         for tiles in (3, 7):
