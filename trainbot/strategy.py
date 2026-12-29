@@ -78,7 +78,6 @@ class Choice:
     def __init__(self, cargo, src, dst, plan, offers):
         if any(o.double and o.score > 0 for o in offers): offers = [o for o in offers if o.double]  # later lines can hook on to a double main line
         self.cargo, self.src, self.dst, self.plan, self.offers, self.offer = cargo, src, dst, plan, economy.ladder(offers), economy.best(offers)
-        self.doubles = [o for o in offers if o.double and o.net > 0]  # also those that cost more than there is now
     @property
     def rate(self): return self.offer.net / self.offer.capital
 
@@ -256,15 +255,18 @@ def main_line(c, world, say):
             far = apart(i, j); o = economy.best(q for q in economy.offers(world, t, cargo, amount, far, far * 1.1, lambda double: price * (far * 2.9 + 90), n, both=is_town(i),
                                                                           bonus=beyond(world, cargo, i, j, amount)) if q.double)
             if o and o.net > GOOD * o.capital: rows.append((o.worth + .6 * sum(q[0] for q in along(world, price, t, cargo, i, j, box(i, j))), price, t, cargo, i, j, amount, o))
-    for _, price, t, cargo, i, j, amount, guess in sorted(rows, key=lambda r: -r[0])[:8]:
+    by_all, by_itself = sorted(rows, key=lambda r: -r[0]), sorted(rows, key=lambda r: r[-1].payback)
+    for _, price, t, cargo, i, j, amount, guess in by_all[:6] + [r for r in by_itself[:4] if r not in by_all[:6]]:
         d = priced(c, world, grid, t, cargo, i, j, amount, guess)
         if isinstance(d, str) or not d.offer.double: continue
         lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']])
         d.price = price; d.along = along(world, price, t, cargo, i, j, lambda q: int(np.abs(lane - np.array(q['tile'])).sum(1).min()))
-        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth); d.total = d.offer.worth + .6 * sum(q[0] for q in d.along); found.append(d)
+        d.offer = max((o for o in d.offers if o.double), key=lambda o: o.worth - o.bonus); d.total = d.offer.worth + .6 * sum(q[0] for q in d.along); found.append(d)
         say(f"  {world.cargos[cargo]['name']}: {i['name']} - {j['name']}, {d.plan['stats']['distance']} tiles: earns about {d.offer.net:,.0f} a year itself, {len(d.along)} more sources can join"
             + (': ' + ', '.join(f"{q[1]['name']} ({q[2]} tiles off)" for q in d.along) if d.along else '') + '.')
-    return max(found, key=lambda d: d.total, default=None)
+    # The first line pays for all that follows, so it must earn its price back nearly as fast as the best one.
+    quickest = min((d.offer.payback for d in found), default=0)
+    return max((d for d in found if d.offer.payback <= 1.35 * quickest), key=lambda d: d.total, default=None)
 
 
 def set_goal(state, cargo, place):
@@ -273,8 +275,12 @@ def set_goal(state, cargo, place):
     if place not in known: known.append(place)
 
 
-def choose(c, world, say=print, most=3):
-    """The lines that together earn most for the money there is, and why."""
+SAVE = 120        # days: how long the bot saves at most for a better line
+
+
+def choose(c, world, say=print, most=3, memory=None):
+    """The lines that together earn most for the money there is, and why. No line when saving a little for a better one pays more."""
+    if memory is not None and day_of(world.status) - memory.setdefault('since', day_of(world.status)) < 2 * SAVE: world.ahead = max(0, daily(world)) * SAVE
     say('Lines:'); found = survey(c, world, 12, say)
     if not found: return [], 'No line can be built with this money.'
     if 'main' in load() and options.module('hook', 'hook_options'):
@@ -285,7 +291,14 @@ def choose(c, world, say=print, most=3):
     rows = [[o for d in g for o in d.offers] for g in groups.values()]; owner = {id(o): d for g in groups.values() for d in g for o in d.offers}
     picks = []
     for _, o in economy.combine(rows, world.spendable, most): d = owner[id(o)]; d.offer = o; picks.append(d)
-    picks.sort(key=lambda d: -d.rate)
+    picks.sort(key=lambda d: -d.rate); income = daily(world)
+    if world.ahead:  # everything on one scale: years until the price is back, the time to save for it included
+        wait = lambda o: (o.need - world.spendable) / income / 365
+        dear = [(o.payback + wait(o), wait(o) * 365, o, d) for d in found for o in d.offers if world.spendable < o.need <= world.spendable + world.ahead]
+        if dear and (not picks or min(dear, key=lambda q: q[0])[0] < .9 * picks[0].offer.payback):
+            pay, days, o, d = min(dear, key=lambda q: q[0]); memory['short'] = max(1_000, o.need - world.spendable)
+            return [], (f"Saving about {days:.0f} days for {d.src['name']} - {d.dst['name']}: {o.capital:,.0f}, earns about {o.net:,.0f} a year and is back in {pay:.1f} years"
+                        + (f"; {picks[0].src['name']} - {picks[0].dst['name']} for {picks[0].offer.capital:,.0f} would take {picks[0].offer.payback:.1f}." if picks else '.'))
     if not picks: return [], 'No line would earn enough to be worth its price.'
     return picks, 'Best return for the money there is now' + (f': {len(picks)} lines together earn more than one.' if len(picks) > 1 else '.')
 
@@ -487,19 +500,6 @@ def daily(world):
     return (world.year(0)['result'] + world.year(1)['result']) / (days + (365 if world.year(1)['income'] else 0) or 1)
 
 
-def worth_waiting(world, d, most=90):
-    """The double line that is only a little saving away and earns clearly more than the single line that can be paid now: (offer, days) or None."""
-    if d.offer.double or daily(world) <= 0: return None
-    best = None
-    for o in d.doubles:
-        days = (o.need - world.spendable) / daily(world)
-        # Compare three years of profit, less the price and what the single line would have earned in the meantime.
-        if 0 < days <= most: gain = o.net * (3 - days / 365) - o.capital
-        else: continue
-        if gain > 1.1 * (3 * d.offer.net - d.offer.capital) and (best is None or gain > best[0]): best = gain, o, days
-    return best and best[1:]
-
-
 def add_trains(c, option, state):
     """More trains on a running line, copied from one that is there when it is the same kind. A single line gets its second lane first."""
     o = option.data['offer']; line = next(q for q in state['lines'] if q['id'] == option.data['line']); track_cost(line)
@@ -629,13 +629,9 @@ def expand(c, act, state, say, most=3, memory=None):
     """Choose and build up to `most` lines for the money there is. True when something was built."""
     built, tries = 0, 0
     while tries < 5 and built < most:
-        world = World(c); picks, why = choose(c, world, say, most - built)
+        world = World(c); picks, why = choose(c, world, say, most - built, memory)
         picks = [d for d in picks if d.offer.net * PAYBACK > d.offer.capital]
-        say(why if picks or why.startswith('No ') else 'No line pays back soon enough.')
-        if picks and memory is not None and (later := worth_waiting(world, picks[0])) and day_of(world.status) - memory.setdefault('since', day_of(world.status)) < 120:
-            o, days = later; memory['short'] = max(1_000, o.need - world.spendable)
-            say(f"{picks[0].src['name']} - {picks[0].dst['name']}: waiting about {days:.0f} days for a double track line that earns {o.net:,.0f} a year instead of {picks[0].offer.net:,.0f}.")
-            say(''); break
+        say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:
             if not built: say('Nothing is built.')
             break

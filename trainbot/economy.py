@@ -38,6 +38,11 @@ class Offer:
         return self.capital + .75 * self.trains * self.engine['running']
 
     @property
+    def payback(self):
+        """Years until the price has come back."""
+        return self.capital / self.net + self.first / 365 if self.net > 0 else math.inf
+
+    @property
     def worth(self):
         """Profit a year, less for a late start and for the money it keeps from other uses."""
         return self.net * max(.1, 1 - self.first / HORIZON) - .2 * self.capital + self.bonus
@@ -59,7 +64,7 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
     room, slope, load = platform * 16, world.limits['slope'], wagon['capacity']
     max_trains = min(max_trains, world.slots)
     full = wagon['weight'] + load * cargo['weight'] / 16
-    money = max(world.spendable, 1)
+    money = max(world.spendable + world.ahead, 1)
     for e in world.locomotives(railtype):
         own = e['length'] * (2 if e['dual'] else 1)
         for n in range(1, int((room - own) // wagon['length']) + 1):
@@ -78,12 +83,13 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
                     rating = max(.25, .75 - .0045 * away); fill = cap / max(supply / 30.4 * rating, .01)
                     possible = k * cap * 365 / trip; carried = min(possible, supply * 12 * rating)
                     o = Offer(e, wagon, n, k, double, platform, days=trip, carried=carried, first=(stop if both else fill) + there + stop)
-                    o.bonus = bonus * min(1, carried / max(supply * 12 * .7, 1))
                     if both: carried *= 2; o.carried = carried
                     o.train_cost = e['cost'] + n * wagon['cost']; o.capital = line_cost(double) + k * o.train_cost
                     life = max(5, e['life'] / 365)
                     o.net = income(cargo, carried, distance, there + stop) - k * (e['running'] + n * wagon['running'] + o.train_cost / life) \
                         - o.capital * world.limits['interest'] / 100 - line_cost(double) * .01
+                    # What comes after it never counts for more than half of what the line earns itself.
+                    o.bonus = min(bonus * min(1, carried / max(supply * 12 * .7, 1)), .5 * max(0, o.net))
                     o.score = o.net * max(.1, 1 - o.first / HORIZON) / (o.capital + money / 4) if o.capital <= money else -math.inf
                     yield o
                     if possible > supply * 12 * .7 * 1.3: break

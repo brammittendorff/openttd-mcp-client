@@ -49,6 +49,8 @@ class World:
     @property
     def borrowable(self): return 0 if self.steady else max(0, self.most_loan - self.loan)
 
+    ahead = 0  # money that will be there soon and may be planned with, but not spent yet
+
     @property
     def spendable(self):
         """What may be invested now, loan included, without touching the reserve."""

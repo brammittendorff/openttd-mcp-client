@@ -285,10 +285,12 @@ class FirstLine(unittest.TestCase):
         strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
         self.assertEqual((q["state"], q["double"], q["trains"], q["no_double"]), ("running", False, 1, True))
 
-    def test_waits_a_little_for_a_much_better_double_line(self):
-        g = Island(); w_ = world.World(g); w_.years = [{"train_income": 100_000}]; w_.status = w_.status | {"month": 7}
-        o = lambda **k: type("O", (), k); d = type("D", (), {"offer": o(double=False, net=20_000, capital=40_000), "doubles": [o(net=90_000, capital=100_000, need=w_.spendable + 15_000)]})
-        self.assertEqual(round(strategy.worth_waiting(w_, d)[1]), 27); d.doubles[0].need = w_.spendable + 200_000; self.assertIsNone(strategy.worth_waiting(w_, d))
+    def test_saves_a_little_for_a_much_better_line(self):
+        g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)]), industry(5, "Bad mine", (100, 140), [(1, 30, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
+        g.years = [{"train_income": 200_000}, {"train_income": 300_000}]; g.money = 70_000; memory = {}
+        strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertIn("Saving about", self.said[-2]); self.assertIn("Good mine", self.said[-2])
+        self.assertEqual(len(strategy.load()["lines"]), 1); self.assertGreater(memory["short"], 0)
+        g.money = 300_000; strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertEqual(strategy.load()["lines"][-1]["a"], "Good mine")
 
     def towns(self, g, *spots):
         g.places = [{"id": n, "name": f"Town {n}", "population": 4000, "tile": list(xy), "supply": [[0, 900, 0]]} for n, xy in enumerate(spots)]
