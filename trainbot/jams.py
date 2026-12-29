@@ -1,0 +1,410 @@
+"""Finds traffic jams, clears them with the mildest step that works, and tells the growth loop what would prevent the next one.
+
+  step(c, state)    call it regularly with the link open. state is data/play.json. Cheap while everything moves.
+                    Returns the open jams and the lines that must rest: the growth loop adds no trains to any of their lines
+                    each with line, lines (all that suffer: add no trains there), place (its name), tile, kind, trains and count
+  advice(line_id)   {'add_trains': bool, 'why': text, 'fix': None or a key of FIXES, 'priority': 0..3,
+                     'spare': trains that rest because the line has no cargo for them; they may move to another line}
+  fixes()           lines that need a lasting fix, most urgent first
+
+Waiting is normal: for cargo, for a platform, for a red signal, for a broken-down train ahead. It is a jam when a group of trains waits
+for each other, when nobody holds the track and a train still cannot go on, or when a queue hardly moves for a long time.
+Only trains on lines from play.json are touched; other trains of the company are reported. Nothing is ever sold.
+Time is counted in game days, so a paused game does not count. data/jams.json is the memory.
+"""
+import json, os
+import builder, config
+import lines_base as w
+from bridge_client import BridgeError
+from builder import Halt
+
+DAY = 74                     # ticks
+LOOK, STUCK = 2, 8           # days between looks; days of standing before a train counts as waiting
+STALLED, QUEUE = 30, 40      # days without new cargo in a loading train; days somebody waits in a long queue
+EFFECT, CALM = 12, 25        # days a step gets to work; days without the jam before it counts as cleared
+TRIES, REST = 5, 120         # steps for one jam; days of rest after that
+SOON = 180                   # days: what comes back this soon was not solved
+AGAIN = 3 * 365              # a jam at the same place within this time is a pattern
+MISSING = 30                 # more missing pieces than this is no damage but a changed line: hands off
+FIXES = {'platforms': 'more platforms', 'second lane': 'a second lane', 'waiting track': 'a longer waiting track before the junction',
+         'signals': 'better signals', 'fewer trains': 'fewer trains', 'look': 'somebody has to look at it'}
+CAUSES = {'broken': 'the track is broken', 'ring': 'trains wait for each other', 'head-on': 'trains meet head-on on single track', 'dead end': 'a train cannot turn',
+          'signal': 'a train waits at a signal although the track ahead is free', 'stalled': 'a train waits for a full load and gets no cargo', 'queue': 'more trains than there is cargo for',
+          'station': 'the station is full', 'stopped': 'a stopped train stands in the way', 'junction': 'the junction is too busy'}
+
+
+def path(): return config.DATA / 'jams.json'
+def load():
+    try: return json.loads(path().read_text(encoding='utf-8'))
+    except (OSError, ValueError): return {}
+def save(m):
+    tmp = path().with_suffix('.tmp'); tmp.write_text(json.dumps(m), encoding='utf-8'); os.replace(tmp, path())
+def parked(): return {int(i) for i in load().get('parked', {})}
+
+
+def memory(s):
+    key = f"{config.SERVER} {config.COMPANY} {s['map']}"; m = load()
+    if m.get('game') != key: m = {'game': key, 'tick': 0, 'trains': {}, 'jams': [], 'parked': {}}
+    if s['tick'] < m['tick']:  # the server went back to an older save
+        m['trains'] = {}; m['tick'] = 0
+        for j in m['jams']:
+            for k in ('first', 'last', 'acted', 'rest'): j[k] = min(j.get(k, 0), s['tick'])
+    return m
+
+
+# -- finding ----------------------------------------------------------------
+def remember(m, tick, trains):
+    """Since when each train stands still, and since when a loading train got nothing."""
+    old, now = m['trains'], {}
+    for v in trains:
+        p = old.get(str(v['id'])); still = not (v['speed'] or v['loading'] or v['stopped'])
+        r = {'at': v['tile'], 'still': still, 'since': tick, 'load': v['load'], 'loading': v['loading'], 'fed': tick, 'lost': tick if v['lost'] else 0}
+        if p:
+            if still and p['still'] and p['at'] == v['tile']: r['since'] = p['since']
+            if v['loading'] and p['loading'] and v['load'] == p['load']: r['fed'] = p['fed']
+            if v['lost'] and p['lost']: r['lost'] = p['lost']
+        now[str(v['id'])] = r
+    m['trains'] = now
+
+
+def place(state, stations, ids, tile, station=None):
+    """The name of the spot for people: a station, a junction or a stretch of line."""
+    far = lambda s: abs(s['tile'][0] - tile[0]) + abs(s['tile'][1] - tile[1]); at = next((s for s in stations if s['id'] == station), None)
+    if at: return at['name']
+    near = min(stations, key=far, default=None); names = [f"{q['a']} - {q['b']}" for q in state['lines'] if q['id'] in ids]
+    if len(names) > 1: return 'the junction of ' + ' and '.join(names)
+    return (names[0] if names else 'a line that is not mine') + (f", near {near['name']}" if near and far(near) <= 20 else '')
+
+
+def idle(m, V, state):
+    """station id -> trains that stand still on their way to it, in a depot or on the line."""
+    out = {}
+    for i, v in V.items():
+        if m['trains'][str(i)]['still'] and line_of(state, v): out.setdefault(str(v['stops'][0 if v['order'] == 0 else -1]), []).append(i)
+    return out
+
+
+def line_of(state, v): return next((q for q in state['lines'] if q.get('stations') and q['stations'] == v['stops']), None)
+
+
+def diagnose(m, tick, V, rows, stations, state):
+    """All jams of this moment: [{kind, line, trains, root, tile, days}], worst first. V: id -> vehicle, rows: id -> traffic row."""
+    days = lambda i: (tick - m['trains'][str(i)]['since']) // DAY
+    wait = {i for i, r in rows.items() if m['trains'][str(i)]['still'] and days(i) >= STUCK and not (r['broken'] or r['speed']) and r.get('ahead') and r['tiles'][0] == m['trains'][str(i)]['at']}
+    by = {i: {u for u in rows[i]['ahead']['by']} for i in wait}; out, used = [], set()
+    def add(kind, trains, root=None, tile=None, station=None):
+        """lines: every line that suffers. At a shared station that is each line that ends there, on the way the lines of the trains that wait."""
+        ids = {q['id'] for q in (line_of(state, V[i]) for i in [*trains, root] if i in V) if q}
+        if kind == 'station': ids |= {q['id'] for q in state['lines'] if station in q.get('stations', ())}
+        tile = tile or V[max(trains, key=lambda i: (days(i), -i))]['tile']; mine = next((q for q in (line_of(state, V[i]) for i in sorted(trains)) if q), None)
+        out.append({'kind': kind, 'line': mine['id'] if mine else min(ids, default=None), 'lines': sorted(ids), 'place': place(state, stations, sorted(ids), tile, station),
+                    'trains': sorted(trains), 'root': root, 'tile': tile, 'days': max(map(days, trains))})
+        used.update(trains)
+    # Trains that only wait for each other: leave out everybody who also waits for a train that can still move.
+    ring = {i for i in wait if by[i]}
+    while loose := {i for i in ring if not by[i] <= ring}: ring -= loose
+    left = set(ring)
+    while left:
+        group, todo = set(), {min(left)}
+        while todo: i = todo.pop(); group.add(i); todo |= ({u for u in left if u in by[i] or i in by[u]} - group)
+        left -= group; q = next((line_of(state, V[i]) for i in group if line_of(state, V[i])), None)
+        add('head-on' if q and not q['double'] else 'ring', group)
+    for i in wait - used:
+        a = rows[i]['ahead']
+        if a['held']: continue
+        if a['open']: add('signal', {i})
+        else: add('dead end', {i})
+    # Lost trains drive about without finding their station: something is missing in between.
+    lost = {}
+    for i, v in V.items():
+        q = line_of(state, v); since = m['trains'][str(i)]['lost']
+        if q and since and (tick - since) // DAY >= STUCK and i not in used: lost.setdefault(q['id'], set()).add(i)
+    for group in lost.values(): add('broken', group)
+    # Queues: everybody who waits, directly or not, for the same train that is not waiting itself.
+    queues = {}
+    for i in wait - used:
+        seen, todo = set(), set(by[i])
+        while todo:
+            u = todo.pop(); seen.add(u); todo |= by.get(u, set()) - seen
+        for u in seen - wait: queues.setdefault(u, set()).add(i)
+    at = {}
+    for root, group in queues.items():  # both platforms of one station are one place
+        v = V.get(root); key = ('station', v['last_station']) if v and v['loading'] else ('train', root)
+        g = at.setdefault(key, [set(), set()]); g[0].add(root); g[1] |= group
+    for (what, n), (roots, group) in at.items():
+        group = group - used; long = max(map(days, group), default=0)
+        if not group: continue
+        root = min(roots); v = V.get(root)
+        if v is None or v['crashed']: continue  # somebody else's train, or a wreck that is cleared away by itself
+        if what == 'station':
+            tile = next((s['tile'] for s in stations if s['id'] == n), v['tile']); mine = [i for i, u in V.items() if u['loading'] and u['last_station'] == n]
+            dry = [i for i in mine if (tick - m['trains'][str(i)]['fed']) // DAY >= STALLED]
+            if mine and len(dry) == len(mine): add('stalled', group, max(dry, key=lambda i: V[i]['load']), tile, n)
+        elif v['stopped'] and long >= STUCK: add('stopped', group, root, v['tile'])
+        elif len(group) >= 3 and long >= 2 * QUEUE: add('junction', group, root)
+    # A queue moves up now and then, so what counts is how long it exists.
+    for n, since in m['queues'].items():
+        mine = [i for i, u in V.items() if u['loading'] and u['last_station'] == int(n)]; group = {i for i in idle(m, V, state).get(n, ()) if i not in used}
+        if len(group) < 3 or not mine or tick - since < QUEUE * DAY: continue
+        q = line_of(state, V[min(group)]); kind = 'queue' if int(n) == q['stations'][0] else 'station'
+        add(kind, group, min(mine, key=lambda i: V[i]['load']), next((s['tile'] for s in stations if s['id'] == int(n)), None), int(n)); out[-1]['days'] = (tick - since) // DAY
+    rank = list(CAUSES); return sorted(out, key=lambda j: rank.index(j['kind']))
+
+
+# -- clearing ---------------------------------------------------------------
+def crew(c):
+    """Commands without a price only."""
+    return builder.Builder(c, 0, company=config.COMPANY, server=config.SERVER, live=True, reserve=0, dry_run=False, stop_file=config.STOP,
+                           log_file=config.DATA / f'build_log_{config.PORT}.jsonl')
+
+
+def next_stop(v):
+    """Position of the other station in the orders strategy.py gives: load, service, unload."""
+    return v['orders'] - 1 if v['order'] == 0 else 0
+
+
+def options(j, V, rows, state):
+    """Steps for a jam, mildest first: (key, command, words)."""
+    ours = [i for i in j['trains'] if i in V and line_of(state, V[i])]; out = []
+    def do(name, i, words, **a): out.append((f'{name} {i}', {'name': name, 'args': {'vehicle': i, **a}}, f'{words} (train {i})'))
+    root = V.get(j['root'])
+    if j['kind'] == 'stalled' and root and line_of(state, root):
+        more = sorted((v for v in V.values() if v['loading'] and v['last_station'] == root['last_station'] and line_of(state, v)), key=lambda v: (v['id'] != j['root'], -v['load']))
+        for v in more:
+            if v['load']: do('skip_to', v['id'], 'let it leave with the load it has', position=next_stop(v))
+        for v in sorted(more, key=lambda v: v['load']): do('to_depot', v['id'], 'let it rest in the depot')
+    if j['kind'] == 'signal':
+        for i in ours: do('pass_signal', i, 'pass the red signal, the track ahead is free')
+    if j['kind'] in ('ring', 'head-on', 'dead end', 'signal'):
+        free = lambda i: rows[i]['behind']['open'] and not rows[i]['behind']['held']
+        for i in sorted((i for i in ours if i in rows and free(i)), key=lambda i: (V[i]['load'], i)): do('turn', i, 'turn round, the track behind is free')
+        for i in ours:
+            if i in rows and any(e[0] == 'depot' for e in rows[i]['ahead']['ends']): do('to_depot', i, 'let it rest in the depot')
+    return out
+
+
+def missing(c, line, state):
+    """The builder, the plan and the pieces of track of a line that are gone."""
+    import lines, strategy
+    from world import World
+    f = config.DATA / f"line_{line['id']}.json"
+    if not f.exists() or line['state'] != 'running': return None, None, []
+    if line.get('hook'):  # a branch that merge.py closed is not damaged
+        import merge
+        if not (merge.FOLDER / f"{line['hook']}.json").exists(): return None, None, []
+        if merge.State.load(line['hook'])['state'] != 'on_trunk': return None, None, []
+    plan = json.loads(f.read_text(encoding='utf-8')); steps = plan['steps'] if line['double'] else strategy.single(plan)
+    steps = [s for s in steps if s['name'] in ('track', 'bridge', 'signal', 'depot')]
+    # Where another line joins, hook.py has moved the signals on purpose.
+    if any(q.get('main') == line['id'] for q in state['lines']): steps = [s for s in steps if s['name'] != 'signal']
+    b = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=World(c).reserve, stop_file=config.STOP,
+                   log_file=config.DATA / f'build_log_{config.PORT}.jsonl')
+    b.use(plan); gone = []
+    try:
+        for k in range(0, len(steps), 400): b._load(steps[k:k + 400]); gone += [s for s in steps[k:k + 400] if not b.exists(s)]
+    finally: b.cache = None
+    return b, plan, gone
+
+
+def repair(c, line, state):
+    """Lay the missing pieces of our own line again. Text for the log, or None when nothing is missing."""
+    b, plan, gone = missing(c, line, state)
+    if not gone: return None
+    if len(gone) > MISSING: return f'{len(gone)} pieces differ from the plan, that is no damage: left alone'
+    e = b.estimate(gone)
+    if e['failures']: return f"cannot repair {tuple(e['failures'][0]['tile'])}: {e['failures'][0]['error']}"
+    b.budget = int(e['cost'] * 1.3 + 300 * e['unpriced'] + 500); r = b.build(dict(plan, steps=gone))
+    if r['status'] in ('stopped', 'uncertain', 'refused'): raise Halt(r['status'], r.get('reason'))
+    return f"{len(gone)} missing pieces, " + (f"laid again for {b.spent:,}" if r['status'] == 'done' else f"not all laid again: {r.get('reason')}")
+
+
+def same(j, d): return (set(j['lines']) & set(d['lines']) or j['lines'] == d['lines']) and abs(j['tile'][0] - d['tile'][0]) + abs(j['tile'][1] - d['tile'][1]) <= 12
+
+
+def lasting(j, line):
+    """Which fix would prevent this jam."""
+    if j['kind'] == 'head-on' or (line and not line['double']): return 'second lane'
+    if j['kind'] in ('queue', 'stalled'): return 'fewer trains'
+    return {'station': 'platforms', 'junction': 'waiting track', 'ring': 'waiting track', 'signal': 'signals', 'dead end': 'signals'}.get(j['kind'], 'look')
+
+
+def act(c, m, j, d, V, rows, state, tick):
+    """One step against an open jam."""
+    line = next((q for q in state['lines'] if q['id'] == d['line']), None)
+    if line is None: j['rest'] = tick + REST * DAY; w.log('jam: not one of my lines, only reported'); return
+    if d['kind'] == 'queue':
+        keep, there = supported(c, line, V), len(crew_of(line, V)); m.setdefault('caps', {})[str(line['id'])] = {'keep': keep, 'since': tick, 'why': 'queue'}; j['acted'] = tick; save(m)
+        if there <= keep: j['rest'] = tick + REST * DAY; w.log(f"jam: {there} trains fit the cargo of {line['a']}, they only drive too close together. Nothing to do.")
+        else: w.log(f"jam: {line['a']} has cargo for {keep} trains and {there} drive there, so {there - keep} go to rest"); trim(c, m, V, state, tick)
+        return
+    if d['kind'] == 'station':
+        # The other end cannot take them all: every line that ends there runs with fewer trains, the largest one first.
+        crews = {q['id']: len(crew_of(q, V)) for q in state['lines'] if q['id'] in d['lines']}; before = sum(crews.values())
+        for _ in range(max(1, len(d['trains']) - 2)):
+            big = max(crews, key=lambda i: (crews[i], i))
+            if crews[big] > 2: crews[big] -= 1
+        for i, keep in crews.items(): m.setdefault('caps', {})[str(i)] = {'keep': keep, 'since': tick, 'why': 'station'}
+        j['acted'] = tick; j['rest'] = tick + 4 * EFFECT * DAY; save(m); w.log(f"jam: {d['place']} cannot take {before} trains, so {before - sum(crews.values())} of them go to rest"); trim(c, m, V, state, tick); return
+    if d['kind'] in ('broken', 'dead end', 'ring', 'signal') and 'repair' not in j['tried']:
+        j['tried'].append('repair'); j['acted'] = tick; save(m); done = [t for q in state['lines'] if q['id'] in d['lines'] and (t := repair(c, q, state))]
+        for text in done: w.log('jam:', text)
+        if done: return
+    if d['kind'] in ('stopped', 'junction', 'broken') or len(j['tried']) >= TRIES + ('repair' in j['tried']): todo = []
+    else: todo = [o for o in options(d, V, rows, state) if o[0] not in j['tried']]
+    b = crew(c)
+    for key, cmd, words in todo:
+        test = c.cmd(cmd['name'], cmd['args'], test=True)
+        if not test.get('ok') or test.get('cost', 0) > 0: j['tried'].append(key); continue
+        # Written down first: turning twice would undo it, so a step is never repeated after a lost reply.
+        j['tried'].append(key); j['acted'] = tick
+        if cmd['name'] == 'to_depot': m['parked'][str(cmd['args']['vehicle'])] = resting(state, V[cmd['args']['vehicle']], tick)
+        save(m); r = b._post(cmd); w.log('jam:', words if r.get('ok') else f"{words}: refused, {r.get('error')}")
+        if r.get('ok'): return
+        m['parked'].pop(str(cmd['args']['vehicle']), None)
+    j['rest'] = tick + REST * DAY; w.log(f"jam: {j['place']} is still stuck at {tuple(j['tile'])} and I know no more safe steps. Somebody has to look at it.")
+
+
+def resting(state, v, tick): return {'line': line_of(state, v)['id'], 'since': tick, 'order': v['order'] if v['loading'] else None}
+def crew_of(line, V): return [v for v in V.values() if v['stops'] == line['stations'] and not v['stopped'] and not (v['to_depot'] and str(v['id']) in load().get('parked', {}))]
+
+
+def supported(c, line, V):
+    """How many trains the source fills: one more than it takes to carry what it makes, so that one is always loading."""
+    import economy
+    made = next((p[1] for i in c.call('industries')['industries'] if i['id'] == line['src'] for p in i['produces'] if p[0] == line['cargo']), 0)
+    plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); out = plan.get('mainline', {}).get('lanes', {}).get('out')
+    tiles = sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in out) + 2 * plan['stations'][0]['length'] + 7 if out else plan['stats']['distance']
+    speed = {e['id']: e['speed'] for e in c.engines()}; mine = [v for v in V.values() if v['stops'] == line['stations']]
+    if not mine: return 1
+    # Engines that are no longer for sale are not in the list; they were slower than what is.
+    each = sum(v['room'] * 365 / (2 * tiles / (economy.TILES_A_DAY * speed.get(v['engine'], min(speed.values(), default=60) or 60) * .9) + 8) for v in mine) / len(mine)
+    return max(1, int(made * 12 * .75 / max(each, 1) + .999) + 1)
+
+
+def trim(c, m, V, state, tick):
+    """Bring a line back to the number of trains its cargo supports: all that wait in the depot at once, others when they stand in the station and one waits behind them."""
+    for n, cap in m.get('caps', {}).items():
+        keep = cap['keep']
+        line = next((q for q in state['lines'] if str(q['id']) == n), None)
+        if line is None: continue
+        mine = crew_of(line, V); over = len(mine) - keep; still = [v for v in mine if m['trains'][str(v['id'])]['still']]
+        if over <= 0: continue
+        depots = {tuple(s['depot']) for s in json.loads((config.DATA / f'line_{n}.json').read_text(encoding='utf-8'))['stations']}
+        go = [('start_stop', v) for v in still if tuple(v['tile']) in depots][:over]; loaders = [v for v in mine if v['loading'] and v['last_station'] == line['stations'][0]]
+        if not go and (len(loaders) >= 2 and still or cap['why'] == 'station' and any(not v['load'] for v in loaders)): go = [('to_depot', min(loaders, key=lambda v: v['load']))]
+        b = crew(c)
+        for name, v in go:
+            if name == 'start_stop' and not next((u['speed'] == 0 and not u['stopped'] and u['tile'] == v['tile'] for u in b.c.vehicles() if u['id'] == v['id']), False): continue
+            if not c.cmd(name, {'vehicle': v['id']}, test=True).get('ok'): continue
+            m['parked'][str(v['id'])] = resting(state, v, tick); save(m)
+            if b._post({'name': name, 'args': {'vehicle': v['id']}}).get('ok'): w.log(f"jam: train {v['id']} rests, " + (f"{line['a']} has no cargo for it" if cap['why'] == 'queue' else f"{line['b']} is too busy for it"))
+            else: m['parked'].pop(str(v['id']))
+
+
+def release(c, m, V, state, tick):
+    """Bring resting trains back one by one when there is work for them again."""
+    for i, p in list(m['parked'].items()):
+        v, line = V.get(int(i)), next((q for q in state['lines'] if q['id'] == p['line']), None)
+        if v is None or line is None: del m['parked'][i]; continue
+        if not v['stopped']:
+            if not v['to_depot'] and tick - p['since'] > 5 * DAY: del m['parked'][i]  # somebody started it
+            continue
+        if not v['in_depot'] or tick - max(p['since'], m.get('released', {}).get(str(line['id']), 0)) < 60 * DAY: continue
+        if any(line['id'] in j['lines'] and not j['cleared'] for j in m['jams']): continue
+        cap = m.get('caps', {}).get(str(line['id'])); m.setdefault('released', {})[str(line['id'])] = tick; keep = supported(c, line, V)
+        if cap and cap['why'] == 'station' and tick - cap['since'] < 365 * DAY: keep = min(keep, cap['keep'])  # after a year it may try again
+        if cap: cap['keep'] = keep
+        if len(crew_of(line, V)) >= keep: continue
+        b = crew(c); del m['parked'][i]; save(m)
+        # It left the station without finishing the order, and the depot lies on the way out: its next goal is the other end.
+        if v['order'] == p['order']: b._post({'name': 'skip_to', 'args': {'vehicle': int(i), 'position': next_stop(v)}})
+        b._start(int(i)); w.log(f"jam: train {i} goes to work again on {line['a']} - {line['b']}"); return
+    for n in [n for n in m.get('caps', {}) if not any(str(p['line']) == n for p in m['parked'].values())]:
+        line = next((q for q in state['lines'] if str(q['id']) == n), None)
+        if line is None or (len(crew_of(line, V)) <= m['caps'][n]['keep'] and not any(line['id'] in j['lines'] and not j['cleared'] for j in m['jams'])): del m['caps'][n]
+
+
+# -- the loop ---------------------------------------------------------------
+def closed(m, state):
+    """The open jams, and an entry of kind 'rest' for every other line that must not get more trains."""
+    out = [j for j in m['jams'] if not j['cleared']]; known = {i for j in out for i in j['lines']}
+    for q in state['lines']:
+        a = advice(q['id'], m, q)
+        if q['id'] not in known and not a['add_trains']: out.append({'kind': 'rest', 'line': q['id'], 'lines': [q['id']], 'place': f"{q['a']} - {q['b']}", 'why': a['why']})
+    return out
+
+
+def step(c, state):
+    """One look, and at most one step. Returns closed()."""
+    if config.STOP.exists() or not state['lines']: return []
+    s = c.status()
+    if not s.get('in_game') or s.get('company') != config.COMPANY or s.get('paused') or (s.get('networking') and s.get('server_address') != config.SERVER): return []
+    m, tick = memory(s), s['tick']
+    if 0 <= tick - m['tick'] < LOOK * DAY: return closed(m, state)
+    trains = [v for v in c.vehicles() if v['primary']]; V = {v['id']: v for v in trains}
+    remember(m, tick, trains); m['tick'] = tick
+    m['queues'] = {n: m.get('queues', {}).get(n, tick) for n, g in idle(m, V, state).items() if len(g) >= 3}
+    waiting = [int(i) for i, r in m['trains'].items() if r['still'] and tick - r['since'] >= STUCK * DAY]
+    lost = any(r['lost'] and tick - r['lost'] >= STUCK * DAY for r in m['trains'].values()); active = [j for j in m['jams'] if not j['cleared']]
+    found, rows = [], {}
+    if waiting or lost or active or m['parked'] or m.get('caps') or any(tick - t >= QUEUE * DAY for t in m['queues'].values()):
+        stations = c.stations()
+        if waiting:
+            try: rows = {r['id']: r for k in range(0, len(waiting), 256) for r in c.call('traffic', list=waiting[k:k + 256])['traffic']}
+            except BridgeError as e:
+                if 'unknown op' not in str(e): raise
+                if not m.get('old client'): m['old client'] = True; w.log('jam: the bot client is too old to see why trains wait: build it again')
+        found = diagnose(m, tick, V, rows, stations, state)
+        # Believe it only when the look before saw it too: the game moves on between two questions.
+        before, m['seen'] = m.get('seen', []), [{k: d[k] for k in ('lines', 'tile', 'kind')} for d in found]; found = [d for d in found if any(same(q, d) and q['kind'] == d['kind'] for q in before)]
+        note(m, found, tick, state)
+        try:
+            for d in found:
+                j = next(j for j in m['jams'] if same(j, d) and not j['cleared'])
+                if tick >= j['rest'] and tick - j['acted'] >= EFFECT * DAY: act(c, m, j, d, V, rows, state, tick); break
+            else:
+                if m.get('caps') and tick - m.get('trimmed', 0) >= EFFECT * DAY: m['trimmed'] = tick; trim(c, m, V, state, tick)
+                if m['parked'] or m.get('caps'): release(c, m, V, state, tick)
+        finally: save(m)
+    else: save(m)
+    return closed(m, state)
+
+
+def note(m, found, tick, state):
+    """Keep the list of jams: new ones, ones that come back, ones that are over."""
+    for d in found:  # back within two seasons is the same jam that was not solved yet, not a new one
+        if not any(same(j, d) and not j['cleared'] for j in m['jams']):
+            j = next((j for j in reversed(m['jams']) if same(j, d) and j['kind'] == d['kind'] and tick - j['last'] < SOON * DAY), None)
+            if j: j['cleared'] = False; w.log(f"jam: {j['place']} is stuck again")
+    for d in found:
+        old = [j for j in m['jams'] if same(j, d) and tick - j['last'] < AGAIN * DAY]; j = next((j for j in old if not j['cleared']), None)
+        if j is None:
+            j = {'line': d['line'], 'lines': d['lines'], 'place': d['place'], 'tile': d['tile'], 'first': tick, 'acted': -10 ** 9, 'rest': 0, 'tried': [], 'count': sum(1 for j in old) + 1, 'cleared': False}; m['jams'].append(j)
+            line = next((q for q in state['lines'] if q['id'] == d['line']), None); fix = lasting(d, line)
+            w.log(f"jam: {CAUSES[d['kind']]} at {tuple(d['tile'])}, {d['place']}. Trains {d['trains'][:8]} stand for up to {d['days']} days."
+                  + (f" This is number {j['count']} here; the lasting fix is {FIXES[fix]}." if j['count'] > 1 else ''))
+        j.update(kind=d['kind'], last=tick, trains=d['trains'], lines=sorted({*j['lines'], *d['lines']}))
+    for j in m['jams']:
+        if not j['cleared'] and tick - j['last'] >= CALM * DAY: j['cleared'] = True; w.log(f"jam: traffic flows again at {j['place']}")
+    m['jams'] = [j for j in m['jams'] if not j['cleared'] or tick - j['last'] < AGAIN * DAY][-200:]
+
+
+def advice(line_id, m=None, line=None):
+    """May the growth loop add trains to this line, and which fix comes first?"""
+    m = load() if m is None else m; rows = [j for j in m.get('jams', []) if line_id in j['lines']]
+    active = [j for j in rows if not j['cleared']]; resting = sum(p['line'] == line_id for p in m.get('parked', {}).values())
+    recent = [j for j in rows if m['tick'] - j['last'] < 365 * DAY and j['kind'] not in ('broken', 'stopped')]
+    out = {'add_trains': not (active or resting or recent), 'why': '', 'fix': None, 'priority': 0, 'spare': sorted(int(i) for i, p in m.get('parked', {}).items() if p['line'] == line_id)}
+    if not rows and not resting: return out
+    j = max(active or rows, key=lambda j: (j['count'], j['last']), default=None)
+    if j: out['why'] = f"{CAUSES[j['kind']]} at {j['place']}, {j['count']} time{'s' * (j['count'] > 1)}"
+    if resting: out['why'] += f"{'; ' * bool(j)}{resting} trains rest in the depot because there is too little work"
+    if j and (j['count'] > 1 or active): out['fix'] = lasting(j, line)
+    out['priority'] = 3 if active and j['count'] > 1 else 2 if active or (j and j['count'] > 1 and recent) else 1 if recent or resting else 0
+    return out
+
+
+def fixes(state):
+    """[(line, advice)] for lines that need a lasting fix, most urgent first."""
+    m = load(); rows = [(q, advice(q['id'], m, q)) for q in state['lines']]
+    return sorted(((q, a) for q, a in rows if a['fix']), key=lambda r: -r[1]['priority'])

@@ -10,7 +10,7 @@ data/play.json keeps what was decided, so an interrupted build is finished inste
 """
 import json, math, time
 import numpy as np
-import builder, config, economy, lines, link, planner
+import builder, config, economy, jams, lines, link, planner
 import lines_base as w
 from builder import Halt
 from world import World
@@ -267,7 +267,7 @@ def busy_lines(world, state):
     out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, {i['id']: i for i in world.industries}
     kinds = {e['id']: e for e in world.engines}
     for q in state['lines']:
-        if q['state'] != 'running' or q.get('trouble') or not q['double'] or q['src'] not in here: continue
+        if q['state'] != 'running' or q.get('trouble') or not q['double'] or q['src'] not in here or not jams.advice(q['id'])['add_trains']: continue
         e, wagon, mine = kinds.get(q['train']['engine']), kinds.get(q['train']['wagon']), trains_of(world, q)
         if not e or not wagon or not mine: continue
         far = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8'))['stats']['distance']
@@ -394,7 +394,7 @@ def play(connect, act, once=False, pause=2):
     while not config.STOP.exists():
         def look(c):
             nonlocal last
-            last = watch(c, load(), last); grow(c, load(), memory)
+            last = watch(c, load(), last); jams.step(c, load()); grow(c, load(), memory)
         try: held(look); rest = pause
         except link.Busy: pass  # another command is at work
         except Halt as h: w.log('halted:', h.status, h.reason); rest = min(300, rest * 2)  # do not hammer on a lasting problem
