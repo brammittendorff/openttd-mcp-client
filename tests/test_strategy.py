@@ -450,6 +450,15 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(strategy.train_options(world.World(g), strategy.load()), [])
         self.assertIn("no income", month(-40, 200)); self.assertEqual(month(700, 200), "")
 
+    def test_what_a_failed_line_built_is_cleared_with_its_joined_tile(self):
+        g = Island(); b = strategy.crew(g, 50_000, 0); one = {"name": "station", "line": "station_a", "args": {"tile": [40, 40], "railtype": 0, "axis": 0, "platforms": 2, "length": 4}}
+        b.build({"steps": [one]}); sid = g.st[-1]["id"]; more = {"name": "station", "args": {"tile": [47, 46], "railtype": 0, "axis": 0, "platforms": 1, "length": 1, "join": sid}}; g.cmd("station", more["args"], test=False); b.log_built.append(more)
+        gone = []; real = g.cmd
+        def cmd(name, a, test=True):
+            if name == "clear" and not test: gone.append(tuple(a["tile"])); g.row(*a["tile"])[0] = 0; g.st[-1].update(tile=[40, 40], w=4, h=2); return {"ok": True, "posted": True}
+            return real(name, a, test)
+        g.cmd = cmd; strategy.scrap(b, {}); self.assertEqual(gone[0], (47, 46)); self.assertEqual(len(gone), 9)
+
     def test_a_line_whose_trains_are_replaced_gets_new_ones_of_the_new_kind(self):
         g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         w_ = world.World(g); o, = strategy.train_options(w_, state); o = o.data["offer"]; w_.renewing = {q["id"]}; self.assertEqual(strategy.train_options(w_, state), [])  # other rails are on their way

@@ -134,6 +134,11 @@ without steady income first takes the maximum loan and builds the lines (up to t
 reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line. With `--once` it stops as soon as the first trains run.
 `BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that it keeps going without a fixed number of lines: whenever there is spare cash it adds trains where cargo waits, or builds the next line.
 
+**Stations without room.** When there is no land for platforms beside a busy factory, the station stands farther away and gets one joined tile beside
+it. A town whose houses changed may stop taking goods; then the station there also gets one more tile, after planting trees when the council refuses.
+The bot never pays a council. When nothing helps, the trains of that line rest in a depot and the factory may get a line to another town. A line whose
+trains are not paid for more than two round trips gets no more trains.
+
 **Renewal** (`trainbot/renewal.py`) is the plug-in of the growth loop that keeps the trains modern. Only one system replaces trains: the game itself.
 The bot leaves the company setting "autorenew vehicle when it gets old" on and sets it to six months before the maximum age, with the cash reserve as the money it must leave.
 The game then buys the same engine again during a normal service visit, in one command that keeps orders and cargo. So the train never stands still, and

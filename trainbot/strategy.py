@@ -89,7 +89,7 @@ def lay_feet(b, plan, line):
     """Join the tiles beside the industries, before any track is paid for."""
     for n, (sid, s) in enumerate(zip(line['stations'], plan['stations'])):
         if not s.get('foot') or b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION: continue
-        for last in (False, True):
+        for last in (False, False, False, True):  # an angry council hides whether the land is good
             step = {'name': 'station', 'args': {'tile': s['foot'], 'railtype': plan['railtype'], 'axis': 0, 'platforms': 1, 'length': 1, 'join': sid}}
             try: b._buy(step, lambda: b._tile(s['foot'])[0] >> 4 == builder.TILE_STATION); b.log_built.append(step); break
             except Halt as h:
@@ -110,7 +110,7 @@ def scrap(b, plan):
     for s in b.log_built:
         if 'join' not in s['args'] or b._tile(s['args']['tile'])[0] >> 4 != builder.TILE_STATION: continue
         b.c.cmd('clear', {'tile': list(s['args']['tile'])}, test=False); b._wait(lambda: b._tile(s['args']['tile'])[0] >> 4 != builder.TILE_STATION)
-    b.log_built = [s for s in b.log_built if 'join' not in s['args']]; lines.scrap(b)
+    b.log_built[:] = [s for s in b.log_built if 'join' not in s['args']]; lines.scrap(b)
 
 
 def stations_ring(kind):
@@ -1148,6 +1148,9 @@ def play(connect, act, once=False, pause=2):
         try: held(look); rest = pause
         except link.Busy: pass  # another command is at work
         except Halt as h: w.log('halted:', h.status, h.reason); rest = min(300, rest * 2)  # do not hammer on a lasting problem
+        except (BridgeError, ConnectionError): raise
+        except Exception as e:  # a mistake in the bot: what runs goes on running, and the next look may do something else
+            at = traceback.extract_tb(e.__traceback__)[-1]; w.log(f'halted: mistake {type(e).__name__}: {e} ({at.name}, line {at.lineno})'); rest = min(300, max(30, rest * 2))
         until = time.time() + rest
         while time.time() < until and not config.STOP.exists(): time.sleep(min(1, pause))
     w.log('data/STOP exists: stopped')
