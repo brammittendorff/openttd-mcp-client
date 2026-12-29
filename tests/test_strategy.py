@@ -215,6 +215,11 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(strategy.better_alone(g, rich, [hook(far, 6)]), set())  # the same distance with enough trains: the cheap hook-up wins
         g.money = -290_000; self.assertEqual(strategy.better_alone(g, world.World(g), [hook(far // 4, 1)]), set())  # its own line cannot be paid soon
 
+    def test_one_more_train_is_not_judged_as_if_it_were_alone(self):
+        import economy
+        w_ = world.World(self.two_mines()); best = lambda **k: max((o for o in economy.offers(w_, 0, 1, 40, 150, 170, lambda double: 0, 5, 1, **k) if o.double and o.net > 0), key=lambda o: o.net, default=None)
+        self.assertGreater(best(rated=.75).carried, 1.5 * best().carried); self.assertAlmostEqual(best(rated=.75).carried, 40 * 12 * .75, delta=80)
+
     def test_a_route_is_planned_once(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; real, n = planner.plan_route, []
         planner.plan_route = lambda *a, **k: n.append(1) or real(*a, **k)

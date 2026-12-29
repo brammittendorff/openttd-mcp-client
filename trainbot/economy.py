@@ -54,10 +54,11 @@ class Offer:
                 f"round trip {self.days:.0f} days, {self.carried:,.0f} a year, first income after about {self.first:.0f} days")
 
 
-def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platform, max_trains=12, both=False, bonus=0):
+def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platform, max_trains=12, both=False, bonus=0, rated=None):
     """All sensible trains for a line. supply: amount a month (at each end when both). line_cost(double): price of track and stations.
 
     both: between towns, loaded in both directions, without waiting for a full load.
+    rated: the station rating when other trains keep it up already, so that one more train is not judged as if it were alone there.
     bonus: extra profit a year that the whole supply makes possible elsewhere, such as the goods a factory makes of it.
     The score weighs profit against the money it ties up: a poor company gets the best return, a rich one the largest profit.
     """
@@ -85,6 +86,7 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
                     rating = max(.25, .75 - .0045 * away)
                     # Between towns no train stands waiting, so fewer people come (measured: 34 to 52% with one to three trains), and the first months are quiet.
                     if both: rating = max(.15, .5 - .003 * away)
+                    if rated: rating = rated
                     fill = cap / max(supply / 30.4 * rating, .01)
                     possible = k * cap * 365 / trip; carried = min(possible, supply * 12 * rating)
                     o = Offer(e, wagon, n, k, double, platform, rate=rate, days=trip, carried=carried, first=(90 if both else fill) + there + stop)

@@ -596,7 +596,7 @@ def train_options(world, state, closed=()):
         room = min(int(min(12 * pairs, trip / 5 * pairs, q.get('room', 99))) - len(mine), world.slots, 3)
         # A mine that seldom sees a train gives little of its output, and then little waits too: what counts is how much is lost.
         rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
-        if room < 1 or waiting < 1.5 * cap and lost < 2 * cap: continue
+        if room < 1 or waiting < cap and lost < 2 * cap: continue
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
@@ -605,7 +605,7 @@ def train_options(world, state, closed=()):
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
         least, slow = pace(world, state, q)
         if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help; nothing is sold without asking you.")
-        good = [o for o in economy.offers(fast_only(world, least), plan['railtype'], q['cargo'], spare / 12, far, far * 1.15, lambda double: track, n, 1 if q['double'] else room, both=both)
+        good = [o for o in economy.offers(fast_only(world, least), plan['railtype'], q['cargo'], spare / 12 / .75, far, far * 1.15, lambda double: track, n, 1 if q['double'] else room, both=both, rated=None if both else .75)
                 if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable]
         if not good: continue
         o = max(good, key=lambda o: o.worth)
