@@ -358,7 +358,7 @@ def approach(plan, which, tiles=45):
 
 def queue(trains, sid, zone):
     """Trains that stand still before the entry of a station."""
-    return [v for v in trains if sid in v['stops'] and v['last_station'] != sid and not v['speed'] and not v['stopped'] and tuple(v['tile']) in zone]
+    return [v for v in trains if sid in v['stops'] and v.get('last_station') != sid and not v.get('speed', 1) and not v['stopped'] and tuple(v['tile']) in zone]
 
 
 def look(c, state, trains=None, tick=None):
@@ -383,7 +383,7 @@ def visitors(world, sid): return [v for v in world.trains if sid in v['stops'] a
 def fullness(world, sid, line, which, plan, meter):
     """How busy a station is: trains a month, what it can handle, days of waiting before the entry, and the share in use (1 = full)."""
     trains, info = visitors(world, sid), plan['stations'][which]; kinds = {e['id']: e for e in world.engines}
-    tiles = sum(v['length'] for v in trains) / 16 / len(trains) if trains else 3
+    tiles = sum(v.get('length', 8 * v.get('parts', 6)) for v in trains) / 16 / len(trains) if trains else 3
     speed = min((kinds[v['engine']]['speed'] for v in trains if v['engine'] in kinds), default=112)
     can = capacity(info.get('kind') or 'old', info['platforms'], tiles, speed); trip = 2.4 * plan['stats']['distance'] / (economy.TILES_A_DAY * speed * .85) + 10
     month = len(trains) * 30.4 / trip; waits = len(queue(trains, sid, approach(plan, which))) / max(month / 30.4, .01) if trains else 0  # one look: trains waiting / trains a day
@@ -396,7 +396,7 @@ def fullness(world, sid, line, which, plan, meter):
 
 def earns(world, line, trains):
     """What one more train on these tracks brings in a year."""
-    old = [v['profit_last'] for v in trains if v['age'] > 500]
+    old = [v['profit_last'] for v in trains if v.get('age', 0) > 500]
     return max(0, sum(old) / len(old) if old else line.get('expected', 0) / max(1, line.get('trains', 1)))
 
 
