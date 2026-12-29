@@ -618,6 +618,8 @@ def watch(c, state, last):
             if trouble and q['dst'] in goal and (not j or j['name'] != q['b']): goal.remove(q['dst'])  # the next lines choose another one
             save(state)
             w.log(f"{q['a']} - {q['b']}: {trouble}. It gets no more trains; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
+        if 'no income' in trouble and not config.STOP.exists() and accept.apart_from_source(c, world, q):
+            options.ask(None, accept.widen, c, world, q, crew, day_of(s), True); save(state)
         if 'does not accept' in trouble and not config.STOP.exists():
             options.ask(None, accept.widen, c, world, q, crew, day_of(s))
             if q.get('refused') and q['dst'] in (goal := state.get('goals', {}).get(str(q['cargo']), [])): goal.remove(q['dst'])

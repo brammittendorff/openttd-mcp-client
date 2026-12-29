@@ -399,6 +399,12 @@ class FirstLine(unittest.TestCase):
         lane = json.loads((config.DATA / f"mainline_{id_}.json").read_text())["lanes"]["out"]; mid = list(lane[len(lane) // 2][:2])
         for v in g.veh.values(): v["tile"], v["stopped"] = mid, False
 
+    def test_a_station_that_does_not_reach_its_mine_gets_a_tile_beside_it(self):
+        g = Island(); mine = g.works[0]; x, y = mine["tile"]; g.st = [{"id": 7, "tile": [x + 10, y], "w": 2, "h": 2, "name": "Mine", "cargo": []}]; line = {"id": 1, "cargo": 1, "src": mine["id"], "stations": [7, 8], "a": mine["name"], "b": "Plant"}
+        g.stations = lambda: g.st; self.assertTrue(accept.apart_from_source(g, world.World(g), line)); self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 1000, True))
+        name, a = g.posts[-1]; self.assertEqual((name, a["join"]), ("station", 7)); self.assertIn(mine["id"], g.call("catchment", list=[[*a["tile"], 1, 1]])["areas"][0]["industries"]); self.assertNotIn("refused", line)
+        g.st[0]["tile"] = [x + 5, y]; self.assertFalse(accept.apart_from_source(g, world.World(g), line))
+
     def test_a_town_that_stops_taking_goods_gets_one_more_station_tile(self):
         g = Island(); g.wants = [5]; g.places = [{"id": 3, "name": "Town", "population": 2000, "tile": [60, 60], "supply": []}]; g.st = [{"id": 8, "tile": [68, 58], "w": 2, "h": 4, "name": "Town"}]
         takes = []; g.stations = lambda: [s | {"cargo": list(takes)} for s in g.st]; line = {"id": 1, "cargo": 5, "stations": [7, 8], "a": "Works", "b": "Town"}
