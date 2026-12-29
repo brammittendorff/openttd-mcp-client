@@ -247,6 +247,37 @@ class Merge(unittest.TestCase):
         with self.assertRaises(Halt): self.work().reserve()
         self.g.after = None; self.stop.unlink(); self.work().drop(); self.assertTrue((self.g.m[..., 0] == start[..., 0]).all())
 
+    def other_line(self, n=12):
+        """Another line of ours is laid over the first pieces of one link: the same track on the same tiles."""
+        T = [q for q in self.S['steps'] if q['name'] == 'track' and self.g.m[q['args']['tile'][1], q['args']['tile'][0]][0] == 0][:n]
+        for q in T: self.g.rail(*q['args']['tile'], q['args']['track'])
+        return T
+
+    def test_giving_up_a_link_that_was_never_laid_leaves_the_line_that_took_its_land(self):
+        self.g.money = 900  # nothing can be paid
+        with self.assertRaises(Halt): self.work().reserve()
+        self.assertEqual((merge.State.load(self.S['id'])['built'], self.g.posts), ([], [])); self.g.money = 10_000_000
+        self.other_line(); there = self.g.m.copy(); self.work().drop(); self.assertEqual((self.g.posts, self.state()), ([], 'dropped')); self.assertTrue((self.g.m == there).all())
+
+    def test_half_laid_only_the_laid_pieces_are_ours(self):
+        self.g.after = lambda g: len(g.posts) == 9 and self.stop.touch()
+        with self.assertRaises(Halt): self.work().reserve()
+        self.g.after = None; self.stop.unlink(); n = len(merge.State.load(self.S['id'])['built']); self.assertTrue(0 < n < len(self.S['steps']) / 2)
+        T = self.other_line(); self.work().drop(); self.assertTrue(all(self.g.m[q['args']['tile'][1], q['args']['tile'][0]][6] >> q['args']['track'] & 1 for q in T))
+
+    def test_file_of_an_older_version_and_a_line_that_uses_the_pieces(self):
+        """There every planned piece was noted as ours. What another line of ours needs stays; the rest of an old file is taken as ours."""
+        T = self.other_line(); S = merge.State.load(self.S['id']); S.pop('checked'); S.pop('trying'); S.save(state='reserving', built=[merge.key(q) for q in S['steps']])
+        f = Path(TMP.name) / 'line_8.json'; f.write_text(json.dumps({'steps': T})); there = self.g.m.copy()
+        try: self.assertEqual(self.work(False).drop()['removes'], 0); self.work().drop(); self.assertTrue((self.g.m == there).all())
+        finally: f.unlink()
+
+    def test_a_piece_that_became_part_of_another_line_is_never_removed(self):
+        self.work().reserve(); T = [q for q in self.S['steps'] if q['name'] == 'track'][2:9]; f = Path(TMP.name) / 'line_8.json'; f.write_text(json.dumps({'steps': T}))
+        try: r = self.work().drop()
+        finally: f.unlink()
+        self.assertEqual(len(r['left_alone']), len(T)); self.assertTrue(all(self.g.m[q['args']['tile'][1], q['args']['tile'][0]][6] >> q['args']['track'] & 1 for q in T))
+
     def refuse(self, change, step='switch'):
         change(self.g); n = len(self.g.posts)
         with self.assertRaises(Halt) as e: getattr(self.work(), step)()

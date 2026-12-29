@@ -328,7 +328,7 @@ def plan(c, guest, host):
 
 def assemble_base(name, host, rt):
     return {'id': name, 'kind': 'merge', 'state': 'planned', 'host_id': host.id, 'host_stations': [host.a, host.b], 'railtype': rt, 'stations': [], 'steps': [], 'gates': [], 'cuts': [],
-            'old': [], 'host': [], 'route': [], 'zones': [], 'built': [], 'spent': 0, 'history': [], 'hubs': []}
+            'old': [], 'host': [], 'route': [], 'zones': [], 'built': [], 'trying': [], 'checked': True, 'spent': 0, 'history': [], 'hubs': []}
 
 
 def assemble(net, G, H, facts, rt):
@@ -373,13 +373,43 @@ class Worker:
     def _note(self, event): self.S['history'].append([self.c.status()['tick'], event]); self._save()
 
     def _lay(self, steps):
-        """Build steps. A piece counts as ours when it was not there before; that is written down before anything is sent."""
-        T = self._tiles(steps); todo = [s for s in steps if not T.has(s)]; ours = {tuple(k) for k in self.S['built']}
-        self.S['built'] += [key(s) for s in todo if tuple(key(s)) not in ours]; self._save()
-        r = self.b.build({'steps': todo}); self._save()
+        """Build steps. A piece counts as ours only when it was not on the map before and is there afterwards.
+        What is about to be sent is noted as 'trying'; after a crash _settle() finds out what became of it."""
+        self._settle(); T = self._tiles(steps); todo = [s for s in steps if not T.has(s)]
+        self.S['trying'] = [key(s) for s in todo]; self._save()
+        try: r = self.b.build({'steps': todo})
+        finally: self._laid(todo)
         if r['status'] != 'done': raise Halt(r['status'], r.get('reason'), tile=r.get('avoid'))
         T = self._tiles(steps); gone = [s for s in steps if not T.has(s)]
         if gone: raise Halt('failed', f"not on the map after building: {gone[0]['name']}", tile=gone[0]['args']['tile'])
+
+    def _laid(self, steps):
+        """Note which of these pieces are on the map now; the others were never built and are forgotten."""
+        T = self._tiles(steps); known = {tuple(k) for k in self.S['built']}
+        self.S['built'] += [key(s) for s in steps if tuple(key(s)) not in known and T.has(s)]; self.S['trying'] = []; self._save()
+
+    def _settle(self):
+        """After a crash, and for files of older versions that noted pieces before they were laid: what is there and serves no other line is ours."""
+        S = self.S
+        if not S.get('checked'): S['trying'] = S.get('trying', []) + S['built']; S['built'] = []
+        if S.get('trying'):
+            want = {tuple(k) for k in S['trying']}; todo = [s for s in S['steps'] + S['gates'] + S['cuts'] if tuple(key(s)) in want]; used = self._used(todo) if todo else lambda s: False
+            self._laid([s for s in todo if not used(s)])
+        S['checked'] = True; self._save()
+
+    def _used(self, steps):
+        """used(step): does another line of ours need this piece? Asks the plans of all lines and merges, and the way the trains take on the map."""
+        S = self.S; others = [q for x in State.all() if x['id'] != S['id'] and x['state'] not in ('planned', 'dropped') for q in x['steps'] + x['gates'] + x['cuts']]
+        f = config.DATA / 'play.json'; lines = {q['id']: q for q in json.loads(f.read_text(encoding='utf-8'))['lines']} if f.exists() else {}
+        for f in config.DATA.glob('line_*.json'):
+            n = f.stem[5:]; q = lines.get(int(n)) if n.isdigit() else None
+            if q and (q.get('hook') == S['id'] or q['state'] == 'given up'): continue
+            others += json.loads(f.read_text(encoding='utf-8')).get('steps', [])
+        for l in world(self.c)[2]:
+            if {l.a, l.b} != set(S['stations']): others += [q for w in l.ways.values() for q in as_steps(w, l.name)]
+        T = self._tiles(steps); on = [q for q in others if tiles_of([q]) & set(T.row)]; tracks_ = {tuple(key(q)) for q in on if q['name'] == 'track'}; rest = tiles_of([q for q in on if q['name'] not in ('track', 'signal')])
+        rails = {tuple(q['args']['tile']) for q in on if q['name'] == 'track'}
+        return lambda s: tuple(key(s)) in tracks_ if s['name'] in ('track', 'signal') else bool(tiles_of([s]) & (rest if s['name'] == 'bridge' else rest | rails))
 
     def _take_out(self, s, others, tries=300):
         """Remove one track piece, only when it is exactly the piece we know. others: track bits that stay on the tile."""
@@ -429,7 +459,7 @@ class Worker:
         self._need('switching', 'on_trunk', 'returning', 'back')
         T = self._tiles(self.S['cuts'] + self.S['gates'])
         if self.dry: return {'status': 'dry_run', 'puts_back': [q['args']['tile'] for q in self.S['cuts'] if not T.has(q)]}
-        self._save(state='returning'); self._note('back'); self._return(); self._sound(); self._save(state='back')
+        self._settle(); self._save(state='returning'); self._note('back'); self._return(); self._sound(); self._save(state='back')
 
     def _return(self):
         for cut in self.S['cuts']:
@@ -443,16 +473,20 @@ class Worker:
 
     def drop(self):
         """Remove the links again: only recorded pieces that are still exactly as we built them."""
-        self._need('planned', 'reserving', 'reserved', 'back', 'dropping', 'dropped'); S = self.S; T = self._tiles(S['steps'] + S['gates']); ours = {tuple(k) for k in S['built']}
-        left = [s for s in S['steps'] + S['gates'] if s['name'] != 'signal' and tuple(key(s)) in ours and T.has(s)]
-        if self.dry: return {'status': 'dry_run', 'removes': len(left)}
-        self._save(state='dropping'); self._note('drop'); ends = {tuple(s['args']['tile']) for s in left} & {tuple(q['args']['tile']) for q in S['host'] + S['old']}; skipped = []
+        self._need('planned', 'reserving', 'reserved', 'back', 'dropping', 'dropped'); S = self.S
+        if not self.dry: self._settle()
+        T = self._tiles(S['steps'] + S['gates']); ours = {tuple(k) for k in S['built'] + (S.get('trying', []) if self.dry else [])}
+        left = [s for s in S['steps'] + S['gates'] if s['name'] != 'signal' and tuple(key(s)) in ours and T.has(s)]; used = self._used(left) if left else None
+        kept = [s for s in left if used(s)]; left = [s for s in left if not used(s)]
+        if self.dry: return {'status': 'dry_run', 'removes': len(left), 'used_by_another_line': len(kept)}
+        self._save(state='dropping'); self._note('drop'); ends = {tuple(s['args']['tile']) for s in left} & {tuple(q['args']['tile']) for q in S['host'] + S['old'] + S.get('known', [])}; skipped = [s['args']['tile'] for s in kept]
         inside = tiles_of([s for s in S['steps'] if tuple(s['args']['tile']) not in ends] + [q for q in S['host']])
         guests = {v['id'] for v in self.guests(self.c.vehicles())}; end = time.monotonic() + 600
         while any(v['id'] in guests and tuple(v['tile']) in inside for v in self.c.vehicles()):
             if time.monotonic() > end: raise Halt('failed', 'trains of the joining line are still on the main line')
             self.b._sleep(1)
-        for g in S['gates']: self._remove_own(g)
+        for g in S['gates']:
+            if g in left: self._remove_own(g)
         for s in left:
             t = s['args']['tile']
             if s['name'] == 'track':
@@ -466,7 +500,7 @@ class Worker:
                 self.b._wait(lambda: not self._tiles([s]).has(s))
         T = self._tiles(left); still = [s['args']['tile'] for s in left if T.has(s)]
         if still: raise Halt('failed', f'{len(still)} pieces are still there; run drop again', tile=still[0])
-        self._save(state='dropped', built=[]); return {'status': 'done', 'removed': len(left), 'left_alone': skipped}
+        self._save(state='dropped', built=[], trying=[]); return {'status': 'done', 'removed': len(left), 'left_alone': skipped}
 
     # -- watching
     def guests(self, vehicles, known=None): return tracks.trains_of(*self.S['stations'], vehicles, self.S['hubs'], known)
