@@ -2,7 +2,8 @@
 
   bot.py play                  assessment and choice in plain words; changes nothing
   bot.py play --build          a new company first takes the maximum loan; then it builds the lines that earn most together for that money,
-                               keeps watching, and repays once the income is steady
+                               keeps watching and puts every bit of spare cash into extra trains and further lines, coal first.
+                               The loan is repaid when nothing worth building is left
   bot.py play --build --once   the same, but stop when the trains run
 
 data/play.json keeps what was decided, so an interrupted build is finished instead of started again. data/STOP halts everything.
@@ -231,10 +232,18 @@ def build(c, line, state):
 
 
 def watch(c, state, last):
-    """Report once a game month. Once the income is steady, give the bank back what is not needed."""
+    """Report once a game month, and notice industries that closed or make nothing any more."""
     s = c.status(); now = (s['year'], s['month'])
     if now == last: return now
     world = World(c); y, old = world.year(), world.year(1); goods = {q['id']: q['cargo'] for q in world.stations}
+    here = {i['id']: i for i in world.industries}
+    for q in state['lines']:
+        if q['state'] != 'running': continue
+        i, j = here.get(q['src']), here.get(q['dst']); made = next((p[1] for p in i['produces'] if p[0] == q['cargo']), 0) if i else 0
+        trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if not j or j['name'] != q['b'] else f"{q['a']} makes nothing any more" if not made else ''
+        if trouble != q.get('trouble', ''):
+            q['trouble'] = trouble; save(state)
+            w.log(f"{q['a']} - {q['b']}: {trouble}. Its trains have no work; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
     row = {'year': s['year'], 'month': s['month'], 'cash': world.money, 'loan': world.loan, 'trains': len(world.trains), 'income': y['income'],
            'costs': y['costs'], 'built': y['built'], 'result_last_year': old['result'],
            'train_profit': sum(v['profit'] for v in world.trains), 'train_profit_last': sum(v['profit_last'] for v in world.trains)}
@@ -242,8 +251,83 @@ def watch(c, state, last):
     waiting = ', '.join(f"{g[1]} waiting at {q['a']} ({g[2]}% rating)" for q in state['lines'] if 'stations' in q for g in goods.get(q['stations'][0], []) if g[0] == q['cargo'])
     w.log(f"{s['month']}-{s['year']}: cash {world.money:,}, loan {world.loan:,}, {len(world.trains)} trains, income {y['income']:,}, costs {y['costs']:,}, "
           f"trains earned {row['train_profit']:,} this year, {row['train_profit_last']:,} last year; {waiting}")
-    if world.loan and world.steady and world.money - 2 * world.reserve >= s['loan_interval']: bank(crew(c, 0, world.reserve), 2 * world.reserve - world.money)
     return now
+
+
+# -- growing ----------------------------------------------------------------
+PAYBACK = 4       # years: what takes longer to earn its price back is not worth building
+def day_of(s): return s['year'] * 365 + s['month'] * 30 + s['day']
+def trains_of(world, line):
+    if any('stops' not in v for v in world.trains): raise Halt('refused', 'the bot client is too old to tell which train runs where: build it again')
+    return [v for v in world.trains if v['stops'] == line.get('stations')]
+
+
+def busy_lines(world, state):
+    """Lines where cargo piles up although trains run: (payback in years, line, number of trains to add, price, yearly gain, waiting)."""
+    out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, {i['id']: i for i in world.industries}
+    kinds = {e['id']: e for e in world.engines}
+    for q in state['lines']:
+        if q['state'] != 'running' or q.get('trouble') or not q['double'] or q['src'] not in here: continue
+        e, wagon, mine = kinds.get(q['train']['engine']), kinds.get(q['train']['wagon']), trains_of(world, q)
+        if not e or not wagon or not mine: continue
+        far = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8'))['stats']['distance']
+        cap = wagon['capacity'] * q['train']['wagons']; trip = 2.4 * far / (economy.TILES_A_DAY * e['speed'] * .85) + 10
+        if day_of(world.status) - q.get('added', 0) < trip: continue  # let the last ones make their first round
+        waiting = next((g[1] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), 0)
+        made = next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
+        room = int(min(12, trip / 5)) - len(mine)  # two platforms at each end
+        if waiting < 1.5 * cap or room < 1: continue
+        each = cap * 365 / trip; spare = max(0, made * 12 * .75 - len(mine) * each) + waiting
+        price = e['cost'] + q['train']['wagons'] * wagon['cost']
+        n = min(room, max(1, int(spare / each)), 3, int(world.spendable / (price + .75 * e['running'])))
+        if n < 1: continue
+        gain = economy.income(world.cargos[q['cargo']], min(spare, n * each), far, trip / 2) - n * (e['running'] + price / 15)
+        if gain > 0 and n * price / gain < PAYBACK: out.append((n * price / gain, q, n, n * price, gain, waiting))
+    return sorted(out, key=lambda r: r[0])
+
+
+def add_trains(c, line, count, state):
+    """More trains on a running line, copied from one that is there."""
+    world = World(c); plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); a, z = line['stations']
+    b = crew(c, count * line['train_cost'] * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = line['train']
+    line['adding'] = True; save(state)
+    t = b.trains(plan, count, template=next((v['id'] for v in trains_of(world, line) if v['engine'] == line['train']['engine']), None),
+                 stops=[{'name': 'order_station', 'args': {'station': a, 'full_load': True}}, {'name': 'order_service', 'args': {'tile': plan['stations'][0]['depot']}},
+                        {'name': 'order_station', 'args': {'station': z}}])
+    line['added'] = day_of(world.status); line['trains'] += len(t['trains'])
+    if t['status'] == 'done': line['adding'] = False
+    save(state); w.log('extra trains', t['status'], t['trains'], t.get('reason', ''))
+    if t['status'] != 'done': raise Halt(t['status'], t.get('reason'))
+
+
+def grow(c, state, memory):
+    """Put spare cash to work: finish what is open, then extra trains where cargo waits, then the next line; repay only when nothing is worth building."""
+    s = c.status()
+    if s.get('paused'): return
+    for q in state['lines']:
+        if q['state'] == 'building': build(c, q, state); return
+        if q.get('adding'):  # interrupted while buying: start what still stands in the depot
+            plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); b = crew(c, 0, 0)
+            for v in trains_of(World(c), q):
+                if v['stopped'] and list(v['tile']) == list(plan['stations'][0]['depot']): b._start(v['id'])
+            q['adding'] = False; save(state)
+    money = s['money'] - s['loan']
+    # Look again when there is clearly more money than at the last look that found nothing, or after two months.
+    if 'looked' in memory and money < memory['money'] and day_of(s) - memory['looked'] < 60: return
+    world = World(c)
+    if world.borrowable and not world.steady: bank(crew(c, 0, 0), world.borrowable); world = World(c)
+    for payback, q, n, price, gain, waiting in busy_lines(world, state)[:1]:
+        w.log(f"{waiting} waiting at {q['a']}: {n} more trains for about {price:,.0f} earn about {gain:,.0f} a year and pay back in {payback:.1f} years.")
+        add_trains(c, q, n, state); memory.clear(); return
+    quiet = []
+    if world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, 1): w.log(quiet[-1]); memory.clear(); return
+    world = World(c); memory.update(looked=day_of(world.status), money=(world.money - world.loan) + max(5_000, .15 * world.spendable))
+    if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
+    # With this much cash any line could be built, so nothing is worth it: the bank gets its money back.
+    if world.loan and world.steady and world.spendable > .5 * world.most_loan: bank(crew(c, 0, world.reserve), world.reserve - world.money)
+
+
+def w_cheapest(world): return min((e['cost'] for t in world.railtypes() for e in world.locomotives(t)), default=10 ** 12)
 
 
 def start(c, act):
@@ -263,14 +347,20 @@ def start(c, act):
     if any(q['state'] == 'running' for q in state['lines']): return act
     if world.borrowable: say(f"This company has no steady income yet, so it {'takes' if act else 'would take'} the maximum loan first: {world.most_loan:,} in all.")
     if act and world.borrowable: bank(crew(c, 0, 0), world.borrowable)
+    return expand(c, act, state, say)
+
+
+def expand(c, act, state, say, most=3):
+    """Choose and build up to `most` lines for the money there is. True when something was built."""
     built, tries = 0, 0
-    while tries < 5 and built < 3:
-        world = World(c); picks, why = choose(c, world, say, 3 - built); say(why)
+    while tries < 5 and built < most:
+        world = World(c); picks, why = choose(c, world, say, most - built)
+        picks = [d for d in picks if d.offer.net * PAYBACK > d.offer.capital]; say(why if picks else 'No line pays back soon enough.' if why.startswith(('Coal', 'There is a coal')) else why)
         if not picks:
             if not built: say('Nothing is built.')
             break
         for d in picks:
-            o = d.offer; say(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
+            o = d.offer; (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
         if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
         for n, d in enumerate(picks):
             if n:  # the line before it changed the map, so plan this one again
@@ -290,7 +380,7 @@ def start(c, act):
     return built > 0
 
 
-def play(connect, act, once=False, pause=5):
+def play(connect, act, once=False, pause=2):
     """connect() gives (client, status). The link is held only while there is work, so other commands can use it in between."""
     if act and config.STOP.exists(): w.log('data/STOP exists: nothing is changed'); return
     def held(fn):
@@ -300,10 +390,14 @@ def play(connect, act, once=False, pause=5):
     try:
         if not held(lambda c: start(c, act)) or once: return
     except Halt as h: w.log('halted:', h.status, h.reason, '- run play --build again to go on'); raise SystemExit(1)
-    last = None
+    last, memory, rest = None, {}, pause
     while not config.STOP.exists():
-        try: last = held(lambda c: watch(c, load(), last))
+        def look(c):
+            nonlocal last
+            last = watch(c, load(), last); grow(c, load(), memory)
+        try: held(look); rest = pause
         except link.Busy: pass  # another command is at work
-        except Halt as h: w.log('halted:', h.status, h.reason)
-        time.sleep(pause)
+        except Halt as h: w.log('halted:', h.status, h.reason); rest = min(300, rest * 2)  # do not hammer on a lasting problem
+        until = time.time() + rest
+        while time.time() < until and not config.STOP.exists(): time.sleep(min(1, pause))
     w.log('data/STOP exists: stopped')

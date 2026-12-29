@@ -124,7 +124,7 @@ The bot reads year, engines, prices, money, loan, towns, industries, other compa
 gives the best return for that money. It prefers coal; without a good coal line it takes the best other freight line and says why. A company
 without steady income first takes the maximum loan and builds the lines (up to three at once) that together earn most for that money. It keeps a
 reserve for running costs and interest, and repays once a full year has brought steady income. An older company with income or wealth does not borrow. Interrupted? Run the same command again: it finishes the line.
-`BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that first round `play` does not expand yet.
+`BOT_RAILTYPE`, `BOT_RESERVE` and `BOT_LINE_BUDGET` may stay empty in `.env`; the bot then decides. After that it keeps going without a fixed number of lines: whenever there is spare cash it adds trains where cargo waits, or builds the next line.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
 `tests/private_world.py` starts a private test world on your own PC.

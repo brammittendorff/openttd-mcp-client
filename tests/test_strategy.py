@@ -46,7 +46,7 @@ class Island(FakeGame):
 
     def __init__(self, money=100_000, industries=None, **kw):
         super().__init__(money=money, delay=1, **kw)
-        self.loan, self.most, self.cost, self.years = 100_000, 300_000, 200, []
+        self.stops = {}; self.loan, self.most, self.cost, self.years = 100_000, 300_000, 200, []
         self.prices |= {"clone": 20_000, "order_service": 0}
         self.works = industries or [industry(0, "Mine", (20, 20), [(1, 160, 0)]), industry(1, "Plant", (120, 100), takes=[1])]
         for q in self.works:
@@ -64,7 +64,9 @@ class Island(FakeGame):
         return [engine(1, "Slow", 64, 300, 8000, 800), engine(2, "Quick", 112, 1000, 15000, 2000), wagon(5, "Hopper", 1), wagon(6, "Log car", 7)]
 
     def vehicles(self):
-        return [{"running": 1000, "profit": 0, "profit_last": 0, "shared": 0} | v for v in super().vehicles()]
+        return [{"running": 1000, "profit": 0, "profit_last": 0, "shared": 0, "stops": self.stops.get(v["id"], [])} | v for v in super().vehicles()]
+
+    def stations(self): return [s | {"cargo": []} for s in super().stations()]
 
     def _exchange(self, q): return {"ok": True, **self.call(q["op"], **{k: v for k, v in q.items() if k != "op"})}
 
@@ -100,6 +102,8 @@ class Island(FakeGame):
                 if (x, y) == (u, v): return
                 gap = lambda q: abs(u - q[0]) + abs(v - q[1])
                 e = min(ends[k], key=lambda d: gap((x + steps[d][0], y + steps[d][1]))); x += steps[e][0]; y += steps[e][1]; k = pair.get(k, k)
+        if name == "order_station": self.stops.setdefault(a["vehicle"], []).append(a["station"])
+        if name == "clone": self.stops[self.next + 1] = self.stops.get(a["vehicle"], [])
         if name == "order_service": self.veh[a["vehicle"]]["orders"] += 1; return
         if name == "buy" and a["engine"] in (1, 2): self.new(tile=list(t), engine=a["engine"], parts=1); return
         if name == "station": self.row(*t); super().apply(name, a, t); return
@@ -201,8 +205,32 @@ class FirstLine(unittest.TestCase):
         text = "\n".join(self.said); self.assertIn("There is no coal line", text); self.assertIn("Choice: Forest - Sawmill", text)
 
     def test_repays_only_when_the_income_is_steady(self):
-        g = Island(money=90_000); g.years = [{"train_income": 40_000}]; strategy.watch(g, {"lines": []}, None); self.assertEqual(g.loan, 100_000)
-        g.years.append({"train_income": 90_000}); strategy.watch(g, {"lines": []}, None); self.assertEqual((g.loan, g.money), (30_000, 20_000))
+        g = Island(money=190_000, industries=[industry(0, "Mine", (20, 20), [(1, 0, 0)])]); g.most = 100_000; g.years = [{"train_income": 40_000}]
+        strategy.grow(g, {"lines": []}, {}); self.assertEqual(g.loan, 100_000)
+        g.years.append({"train_income": 90_000}); strategy.grow(g, {"lines": []}, {}); self.assertEqual((g.loan, g.money), (0, 90_000))
+
+    def two_mines(self):
+        """A company with one running line and another mine without a station."""
+        g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 120), [(1, 0, 0)]), industry(2, "Plant", (125, 70), takes=[1])])
+        self.start(g); self.assertEqual(len(strategy.load()["lines"]), 1); return g
+
+    def test_new_money_builds_the_next_line_by_itself(self):
+        g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; g.works[0]["produces"] = [[1, 160, 100]]
+        g.money = 15_000; strategy.grow(g, strategy.load(), {}); self.assertEqual(len(strategy.load()["lines"]), 1)
+        g.money = 400_000; strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"]
+        self.assertEqual([(x["a"], x["state"]) for x in q], [("Mine A", "running"), ("Mine B", "running")]); self.assertGreaterEqual(g.money, 8000)
+
+    def test_more_trains_only_while_cargo_waits(self):
+        g = self.two_mines(); g.money = 100_000; q = strategy.load()["lines"][0]; had = len(g.veh); real = g.stations
+        pile = lambda n: setattr(g, "stations", lambda: [s | {"cargo": [[1, n, 50, 0]]} for s in real()])
+        pile(10); strategy.grow(g, strategy.load(), {}); self.assertEqual(len(g.veh), had)
+        pile(900); strategy.grow(g, strategy.load(), {}); self.assertGreater(len(g.veh), had); now = len(g.veh)
+        self.assertEqual(strategy.load()["lines"][0]["trains"], now); self.assertFalse(any(v["stopped"] for v in g.veh.values()))
+        strategy.grow(g, strategy.load(), {}); self.assertEqual(len(g.veh), now)  # the new ones make their first round first
+
+    def test_a_closed_mine_is_reported_once_and_gets_no_trains(self):
+        g = self.two_mines(); g.works = g.works[1:]; strategy.watch(g, strategy.load(), None)
+        q = strategy.load(); self.assertIn("has closed", q["lines"][0]["trouble"]); self.assertEqual(strategy.busy_lines(world.World(g), q), [])
 
 
 class Lanes(unittest.TestCase):
