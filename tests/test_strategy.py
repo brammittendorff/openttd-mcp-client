@@ -246,6 +246,8 @@ class FirstLine(unittest.TestCase):
         import shutil; (config.DATA / "merge").mkdir(parents=True, exist_ok=True); self.addCleanup(shutil.rmtree, config.DATA / "merge"); (config.DATA / "merge" / "hook_9_9.json").write_text(json.dumps({"steps": [{"name": "track", "args": {"tile": [9, 9], "track": 1}}]}))
         line = {"id": 77, "state": "building", "hook": "hook_9_9", "double": True}; strategy.save({"lines": [line]}); self.assertIn((9, 9), strategy.reserved())
         strategy.save({"lines": [line | {"state": "given up"}]}); self.assertNotIn((9, 9), strategy.reserved())
+        (config.DATA / "mainline_78.json").write_text(json.dumps({"built": ["out"], "lanes": {"out": [], "back": [[30, 30, 0, 0, 0]]}})); strategy.save({"lines": [{"id": 78, "state": "running", "double": False}, line]})
+        g = Island(); self.assertIn((30, 30), strategy.reserved(world.World(g))); g.money = 5_000_000; rich = strategy.reserved(world.World(g)); self.assertNotIn((30, 30), rich); self.assertIn((9, 9), rich)
         import numpy as np
         g = {"type": np.array([[0, 0, 0x40, 0]]), "m5": np.array([[3, 3 << 2 | 3, 0, 2 << 2]])}; self.assertEqual(planner.ground(g).tolist(), [[0, 20, 3, 7]])
 
@@ -262,7 +264,7 @@ class FirstLine(unittest.TestCase):
             first = strategy.choose(g, world.World(g), self.said.append)[0]; had = len(n); again = strategy.choose(g, world.World(g), self.said.append)[0]
         finally: planner.plan_route = real
         self.assertGreater(had, 0); self.assertEqual(len(n), had); self.assertEqual([(d.src["id"], round(d.offer.net)) for d in first], [(d.src["id"], round(d.offer.net)) for d in again])
-        d = first[0]; self.assertIsNotNone(strategy.again(g, world.World(g), d)); x, y = d.plan["mainline"]["lanes"]["out"][9][:2]; strategy.reserved, real = lambda: {(x, y)}, strategy.reserved
+        d = first[0]; self.assertIsNotNone(strategy.again(g, world.World(g), d)); x, y = d.plan["mainline"]["lanes"]["out"][9][:2]; strategy.reserved, real = lambda *a: {(x, y)}, strategy.reserved
         try: self.assertIsNone(strategy.again(g, world.World(g), d, False))
         finally: strategy.reserved = real
 

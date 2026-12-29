@@ -287,7 +287,7 @@ def supply(world, d): return next((a for g, i, j, a in [*world.routes(), *world.
 def other_way(c, world, d):
     """The same line along another way, around what was built since: two lines chosen together often cross. None when there is none."""
     PLANS.pop((d.plan['railtype'], d.cargo, d.src['id'], d.dst['id']), None); grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
-    new = priced(c, world, grid, d.plan['railtype'], d.cargo, d.src, d.dst, supply(world, d), d.offer, reserved())
+    new = priced(c, world, grid, d.plan['railtype'], d.cargo, d.src, d.dst, supply(world, d), d.offer, reserved(world))
     if isinstance(new, str): return None
     new.offer = d.offer; return again(c, world, new, False)
 
@@ -296,7 +296,7 @@ def again(c, world, d, retry=True):
     """The same plan priced on the map as it is now, with a train that can be paid. None when it does not fit any more."""
     plan, _, tiles, share = d.row; key = plan['railtype'], d.cargo, d.src['id'], d.dst['id']
     crew = lines.Pipe(c, 0, company=config.COMPANY, server=config.SERVER, dry_run=True, stop_file=config.STOP); crew.use(plan); price = {}
-    if why := 'the land is kept for something else' if footprint(plan) & set(map(tuple, reserved())) else taken(c, plan):
+    if why := 'the land is kept for something else' if footprint(plan) & set(map(tuple, reserved(world))) else taken(c, plan):
         w.log(f"{d.src['name']} - {d.dst['name']} is planned again: {why}."); return other_way(c, world, d) if retry else None
     for double, steps in ((False, single(plan)), (True, plan['steps'])):
         e = crew.estimate(steps); price[double] = math.inf if e['failures'] else e['cost'] * 1.06 + 150 * e['unpriced'] + FOOT * sum('foot' in s for s in plan['stations'])
@@ -329,16 +329,18 @@ def flush(world):
 
 def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
     """A priced plan for one route, around tiles that turn out to be blocked. Stations take full length trains, or shorter ones where the land leaves no choice."""
-    key, first, today = (railtype, cargo, i['id'], j['id']), None, day_of(world.status)
+    key, first, today = (railtype, cargo, i['id'], j['id']), None, day_of(world.status); loose = reserved(world) if flush(world) else closed
     if key in PLANS:
         day, row = PLANS[key]
         if isinstance(row, str):
             if today - day < (720 if flush(world) else 180): return row  # land seldom becomes free again
-        elif today - day < 400 and not footprint(row[0]) & set(map(tuple, closed)): d = value(world, cargo, i, j, amount, guess, row); return d.needs or d
+        elif today - day < 400 and not footprint(row[0]) & set(map(tuple, loose)): d = value(world, cargo, i, j, amount, guess, row); return d.needs or d
     if later(key): raise Later()
-    for n in dict.fromkeys(n for n in (full_length(world), *((4,) if background else (5, 4, 3))) if n <= full_length(world)):
-        blocked = list(closed)
-        for attempt in range(5):
+    sizes = [*dict.fromkeys(n for n in (full_length(world), *((4,) if background else (5, 4, 3))) if n <= full_length(world))]
+    # First around the land that is kept for second lanes, and only when that is impossible across it.
+    for n, shut, turn in [(n, closed, 0) for n in sizes] + ([(n, loose, 10) for n in sizes] if set(map(tuple, closed)) - set(map(tuple, loose)) else []):
+        blocked = list(shut)
+        for attempt in range(turn, turn + 5):
             d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked, attempt)
             if isinstance(d, str) or d.offer or d.needs: break
             blocked += [tuple(f['tile']) for f in d.plan.get('failures', [])]
@@ -425,14 +427,16 @@ def _survey(c, world, count, say):
     return found
 
 
-def reserved():
-    """Tiles kept free for the second lane of our single-track lines and for larger stations."""
+def reserved(world=None):
+    """Tiles kept free for the second lane of our single-track lines and for larger stations. A company that can pay for every line
+    keeps no lanes free: a new line that goes there now earns more than a lane that may never come."""
+    lanes = world is None or not flush(world)
     out = set(map(tuple, options.ask('stations', 'kept_land', default=())))
     for q in load()['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] != 'given up' and q.get('hook') and q['state'] != 'running':  # a hook-up that is not finished: its land is still needed, and giving it up clears that land
             h = config.DATA / 'merge' / f"{q['hook']}.json"; out |= {tuple(s['args']['tile']) for s in json.loads(h.read_text(encoding='utf-8')).get('steps', []) if 'tile' in s['args']} if h.exists() else set()
-        if q['state'] == 'given up' or not f.exists(): continue
+        if not lanes or q['state'] == 'given up' or not f.exists(): continue
         main = json.loads(f.read_text(encoding='utf-8'))
         if not q['double'] and (p := config.DATA / f"line_{q['id']}.json").exists():  # the second lane also needs the track in front of both stations
             out |= {tuple(s['args']['tile']) for s in json.loads(p.read_text(encoding='utf-8'))['steps'] if 'tile' in s['args']}
