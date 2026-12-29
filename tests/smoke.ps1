@@ -3,7 +3,7 @@
 param([string]$Zip = (Join-Path (Split-Path $PSScriptRoot) 'openttd-trainbot-win64.zip'), [int]$GamePort = 3981, [int]$LinkPort = 47981, [int]$Seed = 12345, [switch]$Keep)
 $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 $id = 'smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 12)   # a new folder each time, so it also tells our processes from any other
-$dir = Join-Path (Split-Path $PSScriptRoot) "build\$id"; $p = Join-Path $dir 'openttd-trainbot'; $srv = Join-Path $dir 'server'; $exe = Join-Path $srv 'game\openttd.exe'
+$dir = Join-Path (Split-Path $PSScriptRoot) "build\$id"; $p = Join-Path $dir 'openttd-trainbot'; $srv = Join-Path $dir 'server'; $exe = Join-Path $p 'build\out\openttd.exe'
 
 function New-Secret { $b = New-Object byte[] 12; $g = [Security.Cryptography.RandomNumberGenerator]::Create(); $g.GetBytes($b); [BitConverter]::ToString($b).Replace('-', '').ToLower() }
 function Get-Mine { @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ("$($_.ExecutablePath) $($_.CommandLine)" -like "*$id*") }) }
@@ -24,6 +24,8 @@ function Invoke-Tool([string]$File, [string]$Arguments = '', [int]$Seconds = 60)
 function Start-Bot { $r = Invoke-Tool 'start.cmd'; if ($r.Code) { throw "start.cmd failed: $($r.Text)" } }
 function Stop-Bot {
     $null = Invoke-Tool 'stop.cmd'
+    Assert (-not (Get-Client)) 'the client is gone as soon as stop.cmd ends'
+    Assert (-not $script:server.HasExited) 'the server keeps running'
     $end = (Get-Date).AddSeconds(15)
     while ((Get-Mine | Where-Object { $_.ProcessId -ne $script:server.Id }) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
     Assert (-not (Get-Mine | Where-Object { $_.ProcessId -ne $script:server.Id })) 'stop.cmd stops the bot and leaves nothing running'
@@ -69,7 +71,7 @@ try {
     "[network]`r`nserver_password = $password`r`n" | Out-File "$srv\secrets.cfg" -Encoding ascii
     "[network]`r`nserver_name = smoke test`r`nclient_name = server`r`n" | Out-File "$srv\private.cfg" -Encoding ascii
     "[network]`r`nserver_game_type = local`r`nserver_port = $GamePort`r`nserver_admin_port = $($GamePort + 1)`r`nuse_relay_service = never`r`n[game_creation]`r`nmap_x = 8`r`nmap_y = 8`r`nstarting_year = 1950`r`n[difficulty]`r`nnumber_towns = 1`r`nterrain_type = 0`r`n[economy]`r`nlarger_towns = 1`r`ninitial_city_size = 10`r`n[gui]`r`nautosave_interval = 0`r`n[version]`r`nversion_string = 16.0`r`nini_version = 8`r`n" | Out-File "$srv\openttd.cfg" -Encoding ascii
-    Copy-Item "$p\build\out" "$srv\game" -Recurse   # a copy: the bot's scripts see every client in build\out as the bot
+    # The server runs the same openttd.exe as the bot, like a user who hosts with it. The scripts must keep the two apart.
     $env:OTTD_BRIDGE_PORT = '1'   # below 1024 the link stays off; it only makes the game log to a file instead of a console window
     try { $server = Start-Process $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru -RedirectStandardOutput "$srv\out.log" -RedirectStandardError "$srv\err.log" -ArgumentList '-D', "127.0.0.1:$GamePort", '-c', "`"$srv\openttd.cfg`"", '-x', '-g', '-G', $Seed, '-d', 'net=1' }
     finally { Remove-Item Env:OTTD_BRIDGE_PORT }
@@ -90,6 +92,8 @@ try {
     Set-Bot $password 254; Start-Bot
     $r = Wait-Status 'on the server, but not in company'
     Assert ($r.Text -match 'on the server, but not in company') 'the right password gets in'
+    $r = Invoke-Tool 'start.cmd'
+    Assert ($r.Code -ne 0 -and $r.Text -match 'already runs' -and @(Get-Client).Count -eq 1) 'a second bot is refused'
     $lines = (Get-Mine).CommandLine -join "`n"
     Assert ($lines -match [regex]::Escape("127.0.0.1:$GamePort#") -and $lines -notmatch "$password|$wrong") 'no password on any command line'
     Assert ("$(Read-Log "$p\data\client.log")$(Read-Log "$p\data\client.out")" -notmatch "$password|$wrong") 'no password in the log files'

@@ -61,7 +61,7 @@ class System:
         import psutil
         for p in psutil.process_iter(["name"]):
             try:
-                if p.info["name"] == EXE.name and p.exe().lower() == str(EXE).lower():
+                if p.info["name"] == EXE.name and link.is_bot(p, EXE):
                     return p.pid
             except psutil.Error:
                 pass
