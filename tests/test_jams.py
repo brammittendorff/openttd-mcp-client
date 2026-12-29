@@ -120,6 +120,13 @@ class Jams(unittest.TestCase):
         self.g.train(1, [10, 10], loading=True, last_station=1, load=20).train(2, [15, 10]).wait(2, {'by': [1], 'held': True})
         found = self.days(45); self.assertEqual(found[0]['kind'], 'stalled'); self.assertEqual(self.g.sent[0], ('skip_to', {'vehicle': 1, 'position': 2}))
 
+    def test_a_line_that_stalls_again_loses_a_train(self):
+        def scene():
+            self.g.train(1, [10, 10], loading=True, last_station=1, load=20).train(2, [15, 10]).wait(2, {'by': [1], 'held': True}).train(3, [50, 10], speed=50)
+        scene(); self.days(45); self.assertEqual(jams.parked(), set())
+        self.g.trains[1].update(loading=False, speed=50); self.g.trains[2]['speed'] = 50; self.days(60); scene(); self.g.sent.clear(); self.days(45)
+        self.assertEqual(jams.parked(), {1}); self.assertEqual(self.names()[0], 'to_depot'); self.assertFalse(jams.advice(1)['add_trains'])
+
     def test_broken_track_is_repaired_once_and_reported_once(self):
         self.g.train(1, [30, 10], speed=50, lost=True).train(2, [60, 10], speed=50, lost=True); self.fixed = '1 missing piece'
         def drive(): self.g.trains[1]['tile'] = [(self.g.trains[1]['tile'][0] + 17) % 99, 10]

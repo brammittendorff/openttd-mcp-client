@@ -247,10 +247,13 @@ def act(c, m, j, d, V, rows, state, tick):
         if there <= keep: j['rest'] = tick + REST * DAY; w.log(f"jam: {there} trains fit the cargo of {line['a']}, they only drive too close together. Nothing to do.")
         else: w.log(f"jam: {line['a']} has " + ('cargo' if line['double'] else 'a single track') + f" for {keep} trains and {there} drive there, so {there - keep} go to rest"); trim(c, m, V, state, tick)
         return
+    if d['kind'] == 'stalled' and (j['count'] > 1 or j.get('again')) and (there := len(crew_of(line, V))) > 1 and str(line['id']) not in m.get('caps', {}):
+        # Sending it off with a part load helps once; when it happens again the line has a train too many.
+        m.setdefault('caps', {})[str(line['id'])] = {'keep': there - 1, 'since': tick, 'why': 'stalled'}; w.log(f"jam: {line['a']} goes on with {there - 1} trains instead of {there}"); trim(c, m, V, state, tick)
     if d['kind'] in ('station', 'junction'):
         # It cannot take them all: every line that goes there runs with fewer trains, the largest one first.
         crews = {q['id']: len(crew_of(q, V)) for q in state['lines'] if q['id'] in d['lines']}; caps = m.get('caps', {})
-        if any(str(i) in caps and caps[str(i)]['why'] != 'queue' and n > caps[str(i)]['keep'] for i, n in crews.items()): j['acted'] = tick; trim(c, m, V, state, tick); return  # still on the way to the last number
+        if any(str(i) in caps and caps[str(i)]['why'] in ('station', 'junction') and n > caps[str(i)]['keep'] for i, n in crews.items()): j['acted'] = tick; trim(c, m, V, state, tick); return  # still on the way to the last number
         before = sum(crews.values())
         for _ in range(max(1, len(d['trains']) - 2)):
             big = max(crews, key=lambda i: (crews[i], i))
@@ -317,7 +320,7 @@ def trim(c, m, V, state, tick):
             m['parked'][str(v['id'])] = resting(state, v, tick); save(m)
             if b._post({'name': name, 'args': {'vehicle': v['id']}}).get('ok'): done.append(v['id'])
             else: m['parked'].pop(str(v['id']))
-        if done: w.log('jam:', f"train{'s' * (len(done) > 1)} {', '.join(map(str, done))} rest in the depot:", f"there is no work for them at {line['a']}" if cap['why'] == 'queue' else f"the way to {line['b']} is too busy")
+        if done: w.log('jam:', f"train{'s' * (len(done) > 1)} {', '.join(map(str, done))} rest in the depot:", f"there is no work for them at {line['a']}" if cap['why'] in ('queue', 'stalled') else f"the way to {line['b']} is too busy")
 
 
 def release(c, m, V, state, tick):
@@ -399,7 +402,7 @@ def note(m, found, tick, state):
     for d in found:  # back within two seasons is the same jam that was not solved yet, not a new one
         if not any(same(j, d) and not j['cleared'] for j in m['jams']):
             j = next((j for j in reversed(m['jams']) if same(j, d) and j['kind'] == d['kind'] and tick - j['last'] < SOON * DAY), None)
-            if j: j['cleared'] = False; w.log(f"jam: {j['place']} is stuck again")
+            if j: j.update(cleared=False, again=j.get('again', 0) + 1, tried=[] if d['kind'] == 'stalled' else j['tried']); w.log(f"jam: {j['place']} is stuck again")
     for d in found:
         old = [j for j in m['jams'] if same(j, d) and tick - j['last'] < AGAIN * DAY]; j = next((j for j in old if not j['cleared']), None)
         if j is None:
