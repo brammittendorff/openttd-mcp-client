@@ -30,7 +30,7 @@ import builder, config, economy, jams, merge, planner, stations
 import lines_base as w
 from builder import DIRS, Halt
 from options import Option
-from world import World
+from world import World, usual
 
 STATE = config.DATA / 'renewal.json'
 PAYBACK = 4       # years
@@ -84,10 +84,11 @@ class Line:
     """A running line with its trains and what it takes to judge them."""
     def __init__(self, world, q, specs, railtype):
         self.q, self.world, self.specs, self.railtype, self.plan = q, world, specs, railtype, _plan(q)
-        self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed']]
+        rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
         self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = self.plan['stations'][0]['length'] * 16
         src = next((i for i in world.industries if i['id'] == q['src']), None)
         self.made = next((p[1] for p in src['produces'] if p[0] == q['cargo']), 0) if src else 0
+        if src and src.get('turns'): self.made = usual(src, q['cargo'])  # a factory works in batches: one good month says nothing
 
     def make(self, v):
         """(engine, wagon, number of wagons) of a train."""
