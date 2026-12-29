@@ -493,7 +493,7 @@ def _hang(c, b, vid, wagon, cargo):
 
 def _trains(c, b, job, memory, state):
     """Better trains on one line, or on every line under a new wire: first the game swaps the types, then we add the wagons that are missing."""
-    kinds, tick, open_ = _kinds(c), c.status()['tick'], False; over = tick - job['from'] > 3 * 365 * DAY or job.get('tries', 0) > 3
+    kinds, tick, open_, left = _kinds(c), c.status()['tick'], False, []; over = tick - job['from'] > 3 * 365 * DAY or job.get('tries', 0) > 3
     for q in state['lines']:
         i = str(q['id'])
         if i not in job['todo']: continue
@@ -502,14 +502,14 @@ def _trains(c, b, job, memory, state):
         was = job.setdefault('old', {}).get(i, {}); now = {str(v['id']): [price(v), v['value'] if v['engine'] != wish[0] else 0] for v in wrong}
         for k in was.keys() - now.keys(): job['spent'] += was[k][0]; job['sold'] = job.get('sold', 0) + was[k][1]; w.log(f"renewal: {q['a']} - {q['b']}: train {k} is replaced, {len(wrong)} to go")
         job['old'][i] = now; save(memory)
-        if over: _rules(c, b, q, {}, memory); continue
+        if not wrong and _wish(q['train']) != wish: _note(c, q, wish, state)  # also when some stay shorter: the next train is of the new kind
+        if over: _rules(c, b, q, {}, memory); left.extend(wrong); continue
         if wrong:
             short = {o: j for v in wrong for o, j in [(v['engine'], wish[0]), *((u, wish[1]) for u in _cars(v, kinds))] if o != j}
             _rules(c, b, q, {str(o): [j, False] for o, j in short.items()}, memory); open_ = True; continue
         _rules(c, b, q, {}, memory)
         if not all(_is(v, wish, kinds) for v in mine): open_ = True; _lengthen(c, b, q, wish, kinds, mine, job, memory, tick)
-        else: _note(c, q, wish, state)
-    if over: return 'given up'
+    if over: return 'given up' if left else 'done'
     return 'busy' if open_ else 'done'
 
 
