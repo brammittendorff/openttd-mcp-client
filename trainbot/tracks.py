@@ -290,6 +290,8 @@ def near(mask, n):
 class Net:
     """The map with one-way tracks on it; links are planned on it one after another and keep clear of each other."""
 
+    limit = 25_000_000  # steps of one search
+
     def __init__(self, grid, company, blocked=(), keep=0, train=7, max_span=None):
         """keep: tiles that links stay away from roads, houses and foreign rail. train: longest train in tiles."""
         self.grid, self.L, self.max_span = grid, train, max_span or MAX_SPAN
@@ -384,7 +386,7 @@ class Net:
         for m in margins:
             f, o = self.free, self.over; self.free, self.over = f.copy(), o.copy(); got = None
             for _ in range(12):  # a link must not cross itself
-                got = self.find(starts, goals, m)
+                got = self.find(starts, goals, m, self.limit)
                 bad = got and planner.self_clash(got[0])
                 if not bad: break
                 self.free[bad[1], bad[0]] = self.over[bad[1], bad[0]] = False; got = None

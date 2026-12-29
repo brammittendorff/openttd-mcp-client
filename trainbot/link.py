@@ -2,7 +2,13 @@
 
 Windows drops the lock when a process ends, also after a crash, so it can never stay behind."""
 import msvcrt
+import os
 import time
+
+
+def is_bot(p, exe):
+    """Is psutil process p the bot's client? Not when somebody hosts a server (-D) with the same program. As in start_bot.ps1."""
+    return os.path.normcase(p.exe()) == os.path.normcase(str(exe)) and not any(a.startswith("-D") for a in p.cmdline()[1:])
 
 
 class Busy(RuntimeError):
