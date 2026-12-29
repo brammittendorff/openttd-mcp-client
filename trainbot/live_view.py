@@ -82,10 +82,10 @@ def follow_logs():
 
 
 def is_bot(name):
-    """The bot has a normal name; start_bot.ps1 keeps it in this file."""
+    """The bot has a normal name; start_bot.ps1 keeps it in this file. The server adds " #1" when the name is taken."""
     try: m = re.search(r'^\s*client_name\s*=\s*"?([^"\r\n]+)', (config.ROOT / "data" / "client" / "private.cfg").read_text("utf-8-sig"), re.M)
     except OSError: m = None
-    return bool(name) and (name == m[1].strip() if m else "bot" in name.lower())
+    return bool(name) and (re.sub(r" #\d+$", "", name) == m[1].strip() if m else "bot" in name.lower())
 
 
 def current_lines():
@@ -151,7 +151,7 @@ def read_game():
                                  "profit": sum(y.values()) - (y.get("construction") or 0) - (y.get("new_vehicles") or 0),
                                  "last_profit": sum(last.values()) - (last.get("construction") or 0) - (last.get("new_vehicles") or 0),
                                  "score": q.get("performance")})
-                extra = {"date": G.date(), "companies": comp, "bots": [c["name"] for c in G.clients() if c["company"] == ME and is_bot(c["name"])],
+                extra = {"date": G.date(), "companies": comp, "bots": [c["name"] for c in G.clients() if c["company"] == ME and is_bot(c["name"])][:1],
                          "towns": [[t["name"], t["location"]["x"], t["location"]["y"], t["population"]] for t in sorted(G.towns(), key=lambda t: -t["population"])[:45]]}
                 slow = start
             if start - map_at > 12:
