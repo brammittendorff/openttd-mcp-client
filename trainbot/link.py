@@ -5,10 +5,23 @@ import msvcrt
 import os
 import time
 
+import psutil
+
 
 def is_bot(p, exe):
     """Is psutil process p the bot's client? Not when somebody hosts a server (-D) with the same program. As in start_bot.ps1."""
     return os.path.normcase(p.exe()) == os.path.normcase(str(exe)) and not any(a.startswith("-D") for a in p.cmdline()[1:])
+
+
+def find_bot(exe):
+    """The bot's client as a psutil process, or None. Found by its program, so a lost data/bot.pid does not matter."""
+    for p in psutil.process_iter(["name"]):
+        try:
+            if p.info["name"] == exe.name and is_bot(p, exe):
+                return p
+        except psutil.Error:
+            pass
+    return None
 
 
 class Busy(RuntimeError):

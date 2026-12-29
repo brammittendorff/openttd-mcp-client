@@ -570,7 +570,7 @@ def pace(world, state, line):
     Trains cannot pass each other, so one slow engine sets the speed for all lines that share the track.
     """
     speed = {e['id']: e['speed'] for e in world.engines}; ends = set(line.get('stations', []))
-    mates = {v['id']: v for q in state['lines'] if q['state'] == 'running' and ends & set(q.get('stations', [])) for v in trains_of(world, q)}
+    mates = {v['id']: v for q in state['lines'] if q['state'] == 'running' and ends & set(q.get('stations', [])) for v in trains_of(world, q) if not v['stopped']}
     known = {i: speed.get(v['engine'], 0) for i, v in mates.items()}; top = max(known.values(), default=0); good = [s for s in known.values() if s >= .8 * top]
     return min(good, default=0), [i for i, s in known.items() if 0 < s < .8 * top]
 
@@ -886,7 +886,7 @@ def start(c, act):
     say('\n'.join(world.report()))
     todo = [q for q in state['lines'] if q['state'] == 'building']
     if todo:
-        say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'play --build finishes it.'))
+        say(f"Unfinished: {todo[0]['a']} - {todo[0]['b']}. " + ('It is finished first.' if act else 'bot.cmd play --build finishes it.'))
         if act: finish(c, todo[0], state)
         return act
     if any(q['state'] == 'running' for q in state['lines']): return act
@@ -917,7 +917,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             break
         for d in picks:
             o = d.offer; (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
-        if not act: say('Dry run: nothing was changed. Use play --build to do it.'); return False
+        if not act: say('Dry run: nothing was changed. Use bot.cmd play --build to do it.'); return False
         for d in picks:
             world = World(c)
             if not (d := again(c, world, d)): continue  # the plan may be older than what we built since; the next one may still fit
@@ -946,12 +946,12 @@ def play(connect, act, once=False, pause=2):
             with c: return fn(c)
     try:
         if not held(lambda c: start(c, act)) or once: return
-    except Halt as h: w.log('halted:', h.status, h.reason, '- run play --build again to go on'); raise SystemExit(1)
+    except Halt as h: w.log('halted:', h.status, h.reason, '- run bot.cmd play --build again to go on'); raise SystemExit(1)
     last, memory, rest = None, {}, pause
     while not config.STOP.exists():
         def look(c):
             nonlocal last
-            began = time.time(); last = watch(c, load(), last); grow(c, load(), memory); took = time.time() - began
+            began = time.time(); last = watch(c, load(), last); options.ask('jams', 'step', c, load()); grow(c, load(), memory); took = time.time() - began
             if took > 5: w.log(f'This round took {took:.0f} seconds.')
         try: held(look); rest = pause
         except link.Busy: pass  # another command is at work
