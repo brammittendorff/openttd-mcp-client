@@ -392,7 +392,7 @@ def look(c, state, trains=None, tick=None):
         last = {}
         for v in trains:
             if sid not in v['stops']: continue
-            k = str(v['id']); last[k] = v['last_station']; m['arrived'] += v['last_station'] == sid and m['last'].get(k, sid) != sid
+            k = str(v['id']); last[k] = v.get('last_station'); m['arrived'] += last[k] == sid and m['last'].get(k, sid) != sid
         m['waited'] += (tick - m['seen']) * len(queue(trains, sid, approach(plan, which))); m['last'], m['seen'] = last, tick
         if tick - m['since'] > DAY * 240: m['since'] += (tick - m['since']) // 2; m['arrived'] /= 2; m['waited'] /= 2  # old numbers count for less and less
         q['meter'] = m
