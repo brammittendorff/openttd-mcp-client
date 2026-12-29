@@ -9,8 +9,8 @@ function New-Secret { $b = New-Object byte[] 12; $g = [Security.Cryptography.Ran
 function Get-Mine { @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ("$($_.ExecutablePath) $($_.CommandLine)" -like "*$id*") }) }
 function Assert([bool]$Ok, [string]$What) { if (-not $Ok) { throw "FAILED: $What" }; "ok    $What" }
 # OTTD_GAME_PID=1 never exists, so the live map cannot look at a game the user has open.
-function Set-Bot([string]$Password, [int]$Company) {
-    "OTTD_SERVER=127.0.0.1:$GamePort`r`nOTTD_COMPANY=$Company`r`nOTTD_SERVER_PASSWORD=$Password`r`nOTTD_BOT_NAME=smoketest`r`nOTTD_BRIDGE_PORT=$LinkPort`r`nBOT_RESERVE=0`r`nLIVE_VIEW_PORT=$MapPort`r`nOTTD_GAME_PID=1`r`n" | Out-File "$p\.env" -Encoding ascii
+function Set-Bot([string]$Password, [int]$Company, [string]$More = '') {
+    "OTTD_SERVER=127.0.0.1:$GamePort`r`nOTTD_COMPANY=$Company`r`nOTTD_SERVER_PASSWORD=$Password`r`nOTTD_BOT_NAME=smoketest`r`nOTTD_BRIDGE_PORT=$LinkPort`r`nLIVE_VIEW_PORT=$MapPort`r`nOTTD_GAME_PID=1`r`n$More`r`n" | Out-File "$p\.env" -Encoding ascii
 }
 # Runs one of the package's commands with a time limit. Output goes to a file: a program it leaves running would keep a pipe open.
 function Invoke-Tool([string]$File, [string]$Arguments = '', [int]$Seconds = 60) {
@@ -68,7 +68,7 @@ try {
     $password = New-Secret; $wrong = New-Secret
     "[network]`r`nserver_password = $password`r`n" | Out-File "$srv\secrets.cfg" -Encoding ascii
     "[network]`r`nserver_name = smoke test`r`nclient_name = server`r`n" | Out-File "$srv\private.cfg" -Encoding ascii
-    "[network]`r`nserver_game_type = local`r`nserver_port = $GamePort`r`nserver_admin_port = $($GamePort + 1)`r`nuse_relay_service = never`r`n[game_creation]`r`nmap_x = 8`r`nmap_y = 8`r`nstarting_year = 2012`r`n[difficulty]`r`nnumber_towns = 1`r`nterrain_type = 0`r`n[economy]`r`nlarger_towns = 1`r`ninitial_city_size = 10`r`n[gui]`r`nautosave_interval = 0`r`n[version]`r`nversion_string = 16.0`r`nini_version = 8`r`n" | Out-File "$srv\openttd.cfg" -Encoding ascii
+    "[network]`r`nserver_game_type = local`r`nserver_port = $GamePort`r`nserver_admin_port = $($GamePort + 1)`r`nuse_relay_service = never`r`n[game_creation]`r`nmap_x = 8`r`nmap_y = 8`r`nstarting_year = 1950`r`n[difficulty]`r`nnumber_towns = 1`r`nterrain_type = 0`r`n[economy]`r`nlarger_towns = 1`r`ninitial_city_size = 10`r`n[gui]`r`nautosave_interval = 0`r`n[version]`r`nversion_string = 16.0`r`nini_version = 8`r`n" | Out-File "$srv\openttd.cfg" -Encoding ascii
     Copy-Item "$p\build\out" "$srv\game" -Recurse   # a copy: the bot's scripts see every client in build\out as the bot
     $env:OTTD_BRIDGE_PORT = '1'   # below 1024 the link stays off; it only makes the game log to a file instead of a console window
     try { $server = Start-Process $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru -RedirectStandardOutput "$srv\out.log" -RedirectStandardError "$srv\err.log" -ArgumentList '-D', "127.0.0.1:$GamePort", '-c', "`"$srv\openttd.cfg`"", '-x', '-g', '-G', $Seed, '-d', 'net=1' }
@@ -96,7 +96,7 @@ try {
     Start-Sleep 3; Stop-Bot
 
     # The buttons of the live map: start the bot, price a line, stop the bot.
-    Set-Bot $password 1; Start-Tool 'map.cmd'
+    Set-Bot $password 1 "BOT_RESERVE=0`r`nBOT_LINE_BUDGET=4000000"; Start-Tool 'map.cmd'
     $end = (Get-Date).AddSeconds(60); $html = ''
     do { Start-Sleep 1; try { $html = (Invoke-WebRequest $page -UseBasicParsing -TimeoutSec 10).Content } catch { } } until ($html -or (Get-Date) -gt $end)
     $key = [regex]::Match($html, 'name="key" content="([^"]+)"').Groups[1].Value
@@ -124,9 +124,12 @@ try {
     $r = Invoke-Tool 'bot.cmd' 'run' 300; $r.Text
     Assert ($r.Code -eq 0 -and $r.Text -match '(?m) dry run\s*$') 'the planner finds and prices a line'
     Assert ((Invoke-Tool 'bot.cmd' 'status').Text -match '"money": 100000\b') 'the dry run spent nothing'
-    # Year 2012: the planner's bridges exist from 2010 and ordinary trains are still sold. The starting money pays for a track but not always for its trains, so only the track is checked.
-    $r = Invoke-Tool 'bot.cmd' 'run --build' 600; ($r.Text -split "`n" | Select-Object -First 3) -join "`n"
-    Assert ($r.Text -match '"status": "done", "dry_run": false') 'the bot builds a track on the throwaway server'
+    # Like a new company in a real game: no limits in .env, so the bot looks at the world, borrows and builds a first line with trains.
+    Set-Bot $password 1
+    $r = Invoke-Tool 'bot.cmd' 'play' 300; ($r.Text -split "`n" | Select-Object -Last 4) -join "`n"
+    Assert ($r.Code -eq 0) 'bot.cmd play says what it would do'
+    $r = Invoke-Tool 'bot.cmd' 'play --build --once' 900; ($r.Text -split "`n" | Select-Object -Last 8) -join "`n"
+    Assert ($r.Code -eq 0 -and $r.Text -match 'track done' -and $r.Text -match 'trains done') 'bot.cmd play --build builds a line and starts its trains'
     Stop-Bot
 
     # Start at sign-in: the shortcut goes to a test folder and is started by hand. The bot must come back after a crash.

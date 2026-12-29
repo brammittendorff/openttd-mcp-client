@@ -115,9 +115,9 @@ The MCP server and live map read the memory of the official **16.0 win64** game.
 ## Starting a new company
 
 ```powershell
-python trainbot\bot.py play                  # where is the world at, and what would the bot do? Changes nothing
-python trainbot\bot.py play --build          # do it, then report every game month and repay the loan
-python trainbot\bot.py play --build --once   # stop as soon as the trains run
+.\bot.cmd play                  # where is the world at, and what would the bot do? Changes nothing
+.\bot.cmd play --build          # do it, then report every game month and repay the loan
+.\bot.cmd play --build --once   # stop as soon as the trains run
 ```
 
 The bot reads year, engines, prices, money, loan, towns, industries, other companies and server limits from the game and picks the line that
