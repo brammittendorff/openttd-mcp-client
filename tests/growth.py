@@ -1,9 +1,10 @@
 """Measures how fast `bot.py play --build` grows a company, in private worlds on this PC (see private_world.py).
 
-  python tests/growth.py run DIR --commit 9429732 --seed 3003 --years 5 --port 4021 --bridge 48021 [--year 1950] [--map 8] [--set a.b=c] [--add REV:file.py]
+  python tests/growth.py run DIR --commit 9429732 --seed 3003 --years 5 --port 4021 --bridge 48021 [--year 1950] [--map 8] [--set a.b=c] [--add REV:file.py] [--define module.NAME=value]
   python tests/growth.py queue JOBS.json    many runs: {"workers": 3, "jobs": [{"dir": ..., "commit": ..., "seed": ..., ...}]}; finished ones are skipped
   python tests/growth.py compare DIR DIR                  two runs next to each other, per year
   python tests/growth.py lines DIR                        what each line was expected to earn and what it did earn
+  python tests/growth.py rebuilt DIR                      lines whose station was rebuilt: a year before and after, lost trains
   python tests/growth.py stop DIR                         close a world that was left open
 
 run writes DIR/years.jsonl, one line per finished game year, and DIR/months.jsonl. busy_s: seconds the bot was at work (2 seconds are a day);
@@ -20,6 +21,7 @@ HERE = Path(__file__).resolve(); ROOT = HERE.parent.parent
 HIDDEN = {'creationflags': 0x08000000} if os.name == 'nt' else {}
 DAY, TICK, FAST = 74, .027, 4000  # ticks in a day; seconds in a tick; speed in percent while the bot sleeps
 LOOK = 6                      # seconds of normal time between two looks: about three game days
+FULL = 120                    # days with the same load and no new station: such a train does not find its way
 RESTARTS = 8                  # how often a bot that ended by itself is started again
 OUT = 'years.jsonl'
 
@@ -67,8 +69,8 @@ class Recorder:
         except (OSError, ValueError): known = []
         if m['year'] is not None and s['year'] != m['year']: self.close_year(ask('companies'), s, V, known)
         m['year'] = s['year']; days = max(0, min(400, (tick - m['last']) / DAY)) if m['last'] else 0; m['last'] = tick
-        self.pace(tick); T = [v for v in V if v['primary']]; self.month(ask, s, len(T), known); self.add('days', days); self.add('cash', days * s['money']); self.add('unused_loan', days * (s['max_loan'] - s['loan']))
-        self.add('train_days', days * len(T)); seen = {}
+        self.pace(tick); T = [v for v in V if v['primary']]; self.add('days', days); self.add('cash', days * s['money']); self.add('unused_loan', days * (s['max_loan'] - s['loan']))
+        self.add('train_days', days * len(T)); seen, now = {}, {}
         for v in T:
             i = str(v['id']); old = m['seen'].get(i); since = tick
             what = 'crashed' if v['crashed'] else 'stopped' if v['stopped'] else 'loading' if v['loading'] else 'moving' if v['speed'] else 'waiting'
@@ -78,12 +80,24 @@ class Recorder:
             if what == 'waiting' and old and old['tile'] == v['tile']:
                 since = old['since']
                 if tick - since >= 30 * DAY > old['still']: self.add('stalls', 1)
-            seen[i] = {'tile': v['tile'], 'load': v['load'], 'since': since, 'still': tick - since}
-            n = self.line_of(v, known)
+            same = old and v['load'] and not v['loading'] and (old['load'], old['at']) == (v['load'], v['last_station'])
+            seen[i] = {'tile': v['tile'], 'load': v['load'], 'since': since, 'still': tick - since, 'at': v['last_station'], 'full': old['full'] if same else tick, 'year': s['year'], 'profit': v['profit']}
+            n = self.line_of(v, known); lost, full = bool(v['lost']), tick - seen[i]['full'] >= FULL * DAY
+            made = v['profit'] - old['profit'] if old and old['year'] == s['year'] else v['profit'] + (v['profit_last'] - old['profit'] if old else 0)
+            t = now.setdefault(str(n), [0, 0, 0]); t[0] += 1; t[1] += lost; t[2] += full
+            earned = m.setdefault('earned', {}); earned[str(n)] = earned.get(str(n), 0) + made
             if n is None: continue
             r = m['lines'].setdefault(str(n), {})
             for k, x in (('train_days', days), (what, days), ('delivered', unloaded)): r[k] = r.get(k, 0) + x
-        m['seen'] = seen; at = {q['id']: q for q in S}
+        worst = m.setdefault('worst', [0, 0]); m['worst'] = [max(worst[k], sum(x[k + 1] for x in now.values())) for k in (0, 1)]
+        m['seen'] = seen; at = {q['id']: q for q in S}; self.month(ask, s, len(T), known, now); sizes = m.setdefault('sizes', {})
+        for q in S:
+            k, size = str(q['id']), [q['w'], q['h']]
+            if k in sizes and sizes[k] != size:
+                with open(self.d / 'rebuilt.jsonl', 'a') as f:
+                    f.write(json.dumps({'date': [s['year'], s['month'], s['day']], 'station': q['id'], 'from': sizes[k], 'to': size, 'loads_for': [x['id'] for x in known if x.get('stations') and x['stations'][0] == q['id']],
+                                        'unloads_for': [x['id'] for x in known if x.get('stations') and x['stations'][-1] == q['id']]}) + '\n')
+            sizes[k] = size
         for q in known:
             if not q.get('stations') or q['stations'][0] not in at or q.get('state') == 'given up': continue
             for g in at[q['stations'][0]]['cargo']:
@@ -95,7 +109,7 @@ class Recorder:
         self.gap = 0.0; self.flush(); (self.d / 'recorder.json').write_text(json.dumps(m))
         if s['year'] >= self.until: (self.d / 'finished').write_text('years'); os._exit(0)
 
-    def month(self, ask, s, trains, known):
+    def month(self, ask, s, trains, known, per_line):
         """One line in months.jsonl at the first look of every month: what was spent since the start, and how long the bot has worked for it."""
         m, now = self.m, [s['year'], s['month']]
         if m.get('month') == now: return
@@ -103,8 +117,10 @@ class Recorder:
         if m.get('books') != s['year']: m['before'] = m.get('before', 0) + (spent(y[1]) if m.get('books') and len(y) > 1 else 0); m['books'] = s['year']
         row = {'date': [*now, s['day']], 'spent': m['before'] + spent(y[0]), 'earned_this_year': y[0].get('train_income', 0) + y[0].get('train_running', 0), 'cash': s['money'], 'loan': s['loan'], 'trains': trains,
                'lines': sum(q.get('state') == 'running' for q in known), 'value': next(q['value'] for q in books['companies'] if q['ours']),
+               'lost': m['worst'][0], 'full_for_long': m['worst'][1], 'per_line': {k: [m['earned'].get(k, 0), *v] for k, v in per_line.items()},  # earned since the start, trains, lost, full
                'this_year': {'pauses': t.get('pauses', 0), 'pause_s': round(t.get('pause_s', 0)), 'longest': round(t.get('longest', 0), 1), 'busy_s': round(t.get('s_all', 0) - t.get('idle_s', 0))}}
         with open(self.d / 'months.jsonl', 'a') as f: f.write(json.dumps(row, separators=(',', ':')) + '\n')
+        m['worst'] = [0, 0]
 
     def pace(self, tick):
         """The game must pass as many days in a nap as it would at normal speed; and between naps the server must really reach normal speed."""
@@ -166,6 +182,8 @@ def bot(a):
     """The bot under test, with the recorder on its connection."""
     sys.path.insert(0, str(a.dir / 'code' / 'trainbot'))
     import bridge_client, strategy
+    for x in json.loads((a.dir / 'run.json').read_text()).get('define', []):  # another value for a constant of the bot
+        k, v = x.split('=', 1); name, key = k.split('.'); m = __import__(name); getattr(m, key); setattr(m, key, json.loads(v))
     Recorder(a.dir, a.until, a.dir / 'speed' if a.warp else None).patch(bridge_client); keep_estimates(a.dir, strategy)
     sys.argv = ['bot.py', 'play', '--build']
     runpy.run_path(str(a.dir / 'code' / 'trainbot' / 'bot.py'), run_name='__main__')
@@ -205,7 +223,7 @@ def run(a):
     with tarfile.open(fileobj=io.BytesIO(git('archive', '--format=tar', a.commit, 'trainbot'))) as z: z.extractall(d / 'code', filter='data')
     for x in a.add:  # a file that another branch has and this commit does not have yet
         rev, name = x.split(':', 1); (d / 'code' / 'trainbot' / name).write_bytes(git('show', f'{rev}:trainbot/{name}'))
-    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add}
+    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add, 'define': a.define}
     (d / 'run.json').write_text(json.dumps(info)); (d / 'speed').write_text('100')
     if not a.official: os.environ['OTTD_TEST_SPEED_FILE'] = str(d / 'speed')
     exe = a.server_exe or (r'C:\Program Files\OpenTTD\openttd.exe' if a.official else str(ROOT / 'build' / 'warp' / 'openttd.exe'))
@@ -249,7 +267,7 @@ def queue(a):
                 n = next((n for n in ports if n not in busy and not in_use(n) and not in_use(n + 44000)), None)
                 if n:
                     j = dict(jobs[0]); begun.add(j['dir']); x = [sys.executable, str(HERE), 'run', j.pop('dir'), '--port', str(n), '--bridge', str(n + 44000)]
-                    for k in ('set', 'add'):
+                    for k in ('set', 'add', 'define'):
                         for v in j.pop(k, []): x += ['--' + k, v]
                     if j.pop('official', False): x += ['--official']
                     for k, v in j.items(): x += ['--' + k, str(v)]
@@ -295,14 +313,28 @@ def lines(a):
         print(f"{year}, {n} lines {size}: price {price:,}, expected {hope:,}, earned {got:,} ({got / max(hope, 1):.0%} of estimate, {got / price:.0%} of price), left {left:,}")
 
 
+def rebuilt(a):
+    """What the lines of a rebuilt station earned in the twelve months before and after it."""
+    M = [json.loads(x) for x in (a.dir / 'months.jsonl').read_text().splitlines()]; f = a.dir / 'rebuilt.jsonl'; at = lambda d: d[0] * 12 + d[1]
+    print('worst month: lost trains', max(m['lost'] for m in M), '- trains full for very long', max(m['full_for_long'] for m in M))
+    for e in (json.loads(x) for x in f.read_text().splitlines()) if f.exists() else ():
+        for n in sorted(set(e['loads_for'] + e['unloads_for'])):
+            T = {at(m['date']): m['per_line'][str(n)] for m in M if str(n) in m['per_line']}; now = at(e['date'])
+            year = lambda x, y: T[y][0] - T[x][0] if x in T and y in T else None
+            after = [T[k] for k in range(now, now + 14) if k in T]
+            print(f"{e['date'][1]}-{e['date'][0]} station {e['station']} {e['from']} to {e['to']}, line {n} {'loads' if n in e['loads_for'] else 'unloads'} there: 12 months before {short(year(now - 12, now))}, after {short(year(now + 1, now + 13))}, "
+                  f"trains {after[0][1] if after else '-'} to {after[-1][1] if after else '-'}, most lost {max((q[2] for q in after), default='-')}, most full for long {max((q[3] for q in after), default='-')}")
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); q = p.add_subparsers(required=True)
-    x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[]); x.add_argument('--add', action='append', default=[])
+    x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[]); x.add_argument('--add', action='append', default=[]); x.add_argument('--define', action='append', default=[])
     for n, v in (('port', 4021), ('bridge', 48021), ('seed', 1), ('year', 1950), ('years', 5), ('map', 8), ('wait', 6), ('limit', 150)): x.add_argument('--' + n, type=int, default=v)
     x.add_argument('--official', action='store_true'); x.add_argument('--server-exe')
     x = q.add_parser('queue'); x.set_defaults(fn=queue); x.add_argument('jobs', type=Path)
     x = q.add_parser('compare'); x.set_defaults(fn=compare); x.add_argument('first', type=Path); x.add_argument('second', type=Path)
     x = q.add_parser('lines'); x.set_defaults(fn=lines); x.add_argument('dir', type=Path)
+    x = q.add_parser('rebuilt'); x.set_defaults(fn=rebuilt); x.add_argument('dir', type=Path)
     x = q.add_parser('stop'); x.set_defaults(fn=lambda a: world('stop', a.dir.resolve())); x.add_argument('dir', type=Path)
     x = q.add_parser('_bot'); x.set_defaults(fn=bot); x.add_argument('dir', type=Path); x.add_argument('--until', type=int, required=True); x.add_argument('--warp', action='store_true')
     a = p.parse_args(); a.fn(a)
