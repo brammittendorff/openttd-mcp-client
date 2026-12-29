@@ -207,6 +207,14 @@ class FirstLine(unittest.TestCase):
         finally: del sys.modules["hook"]; strategy.joining = near
         self.assertEqual(done, ["Mine B"])
 
+    def test_the_best_source_is_not_hooked_on_for_a_fraction_of_what_it_can_earn(self):
+        g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; w_ = world.World(g); src = next(i for i in w_.industries if i["id"] == 1)
+        far = max(strategy.apart(i, j) for q, i, j, a in w_.routes() if i["id"] == 1)
+        hook = lambda distance, room: type("H", (), {"cargo": 1, "src": src, "plan": {"railtype": 0, "cost": 20_000, "distance": distance, "fits": 5, "room": room, "summary": {"round_trip": 2.2 * distance}}})
+        g.money = 900_000; rich = world.World(g); self.assertEqual(strategy.better_alone(g, rich, [hook(far // 4, 1)], self.said.append), {1}); self.assertIn("is not hooked on", self.said[-1])
+        self.assertEqual(strategy.better_alone(g, rich, [hook(far, 6)]), set())  # the same distance with enough trains: the cheap hook-up wins
+        g.money = -290_000; self.assertEqual(strategy.better_alone(g, world.World(g), [hook(far // 4, 1)]), set())  # its own line cannot be paid soon
+
     def test_a_route_is_planned_once(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; real, n = planner.plan_route, []
         planner.plan_route = lambda *a, **k: n.append(1) or real(*a, **k)

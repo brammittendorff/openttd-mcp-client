@@ -81,7 +81,11 @@ def hooks(c, world, state, memory):
         for i in set(ids) - {o.src['id'] for o in found}: asked[q['id'], i] = day
         new = [Option('hook', f"{o.src['name']} onto the main line {q['a']} - {q['b']}: {o.reason}", o.capital, o.profit, o.offer.first, 'hook', {'option': o}) for o in found]
         kept.update({(q['id'], o.data['option'].src['id']): (day, o) for o in new}); out += new
-    return out
+    said = memory.setdefault('alone', set())
+    def say(text):
+        if (name := text.split(' is not')[0]) not in said: said.add(name); w.log(text)
+    own = ask(None, strategy.better_alone, c, world, [o.data['option'] for o in out], say, default=set())
+    return [o for o in out if o.data['option'].src['id'] not in own]
 
 
 def do(c, option, state):

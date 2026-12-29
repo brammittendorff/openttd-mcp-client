@@ -242,6 +242,29 @@ def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
     return first
 
 
+def better_alone(c, world, hooks, say=lambda text: None):
+    """The sources among these hook-ups that would earn clearly more on a line of their own, with all the trains each needs.
+
+    A hook-up is cheap for its first train, but it takes the source for good and shares the track. Only lines that can be paid soon count.
+    """
+    if not hooks: return set()
+    rich = copy.copy(world); rich.ahead = max(world.ahead, 10 * world.most_loan); soon = world.spendable + max(0, daily(world)) * SAVE; out = set()
+    grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); free = planner.masks(grid)[1]; prices = {}
+    top = lambda rows: max((o.worth for o in rows if o.score > -math.inf and o.net > 0), default=0)
+    for h in hooks:
+        s = h.plan; r = s['summary']; rt = s.get('railtype', world.railtypes()[0]); amount = max((a for g, i, j, a in world.routes() if g == h.cargo and i['id'] == h.src['id']), default=0) * (.5 if h.src['other_stations'] else 1)
+        joined = top(o for o in economy.offers(rich, rt, h.cargo, amount, s['distance'], r['round_trip'] / 2, lambda double: s['cost'] if double else 10 ** 9, s['fits'], s['room']) if o.double)
+        alone = 0
+        for t in world.railtypes():
+            if t not in prices: prices[t] = track_price(c, grid, free, t)
+            for g, i, j, a in world.routes():
+                if g != h.cargo or i['id'] != h.src['id'] or not sensible(world, far := apart(i, j)): continue
+                cost = lambda double: prices[t] * (1.1 * far * (2.6 if double else 1.35) + 90)
+                alone = max(alone, top(o for o in economy.offers(rich, t, g, amount, far, 1.1 * far, cost, full_length(world)) if o.need <= soon and o.payback < patience(world)))
+        if alone > options.SEPARATE * max(joined, 1): out.add(h.src['id']); say(f"{h.src['name']} is not hooked on: a line of its own would be worth about {alone:,.0f} a year, the hook-up {joined:,.0f}.")
+    return out
+
+
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     state = load(); full = set(map(str, state.get('full', {}))); out = []
