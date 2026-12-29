@@ -9,7 +9,8 @@ if (-not $set.OTTD_SERVER) { throw 'OTTD_SERVER is empty in .env' }
 if ($set.OTTD_COMPANY -notmatch '^\d+$') { throw 'OTTD_COMPANY must be the company number' }
 $port = if ($set.OTTD_BRIDGE_PORT) { $set.OTTD_BRIDGE_PORT } else { '47990' }
 $pidFile = Join-Path $data 'bot.pid'
-if (Test-Path $pidFile) { $old = Get-Process -Id (Get-Content $pidFile) -ErrorAction SilentlyContinue; if ($old -and $old.Path -eq $exe) { throw "The bot already runs (pid $($old.Id))." } }
+$old = Get-Process openttd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1   # also when bot.pid is gone
+if ($old) { throw "The bot already runs (pid $($old.Id))." }
 New-Item -ItemType Directory -Force "$data\client" | Out-Null
 
 $tokenFile = Join-Path $data 'bridge_token.txt'
