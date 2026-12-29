@@ -55,7 +55,7 @@ class Game:
 class Moving(unittest.TestCase):
     def setUp(self):
         for f in config.DATA.glob('*.json'): f.unlink()
-        self.broken = None; move._watch.clear(); g = self.g = Game(); self.option = types.SimpleNamespace(cargo=1, profit=90_000, capital=60_000, reason='near', plan={}, offer=types.SimpleNamespace(first=60))
+        self.broken = None; move._watch.clear(); g = self.g = Game(); self.option = types.SimpleNamespace(cargo=1, profit=90_000, capital=60_000, reason='near', plan={}, offer=types.SimpleNamespace(first=60, trains=2))
         (config.DATA / 'mainline_1.json').write_text(json.dumps({'built': ['out', 'back']}))
         class Closing:
             def __init__(self, c, S, *a, **k): self.S = S
@@ -75,6 +75,11 @@ class Moving(unittest.TestCase):
         self.option.plan['own'] = True; self.begin(); self.broken = 'budget'; self.g.trains[0]['load'] = 0; self.g.pass_days(3)
         with self.assertRaises(Halt): self.g.pass_days(6)
         self.assertEqual(self.phase(), 'parking'); self.broken = 'failed'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.trains[0]['stopped']), ('undone', 'running', False))
+
+    def test_a_move_needs_more_trains_and_the_payback_counts_the_idle_time(self):
+        o = move.options(self.g, self.g.state)[0]; self.assertAlmostEqual(o.payback, 60 / 70 + 60 / 365, places=3); self.assertIn('2 trains instead of 1', o.text)
+        self.option.plan['own'] = True; self.assertAlmostEqual(move.options(self.g, self.g.state)[0].payback, 60 / 70 + 60 / 365 * (1 + 20 / 70), places=3)
+        self.assertEqual(move.options(self.g, self.g.state, 1), []); self.g.day = 400; self.option.offer.trains = 1; self.assertEqual(move.options(self.g, self.g.state), [])
 
     def begin(self): o = move.options(self.g, self.g.state)[0]; self.assertEqual((o.gain, o.price), (70_000, 60_000)); move.do(self.g, o, self.g.state)
     def phase(self): return move.load()['moves'][-1]['phase']

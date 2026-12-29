@@ -30,7 +30,8 @@ import lines_base as w
 from builder import Halt
 from world import World
 
-MORE = .5          # a move must earn at least this much more than the old line earns now
+MORE = .5          # a move must earn at least this much more than the old line earns now. And it needs more trains than before: in the tests a longer
+                   # ride with nearly the same trains earned nothing extra (6 instead of 5 trains, 37% longer: 5% less income)
 TRIAL = 365        # days the new line must run well
 PATIENCE = 500     # days for a first delivery, and for the old trains to get to their depot
 ASK, AGAIN = 2, 360  # lines planned in one look; days before a refused one is looked at again
@@ -90,8 +91,14 @@ def options(c, state, years=4, say=lambda text: None):
             for o in [o for at in ([own, None] if own else [None]) for o in hook.hook_options(c, world, main, [q['src']], say, 1, {q['src']: at})]:
                 if o.cargo == q['cargo'] and (best is None or o.profit > best.profit): best = o
         gain = best.profit - now if best else 0
-        if best and gain >= MORE * max(now, 1) and best.capital / gain <= years:
-            out.append(plugs.Option('move', f"move {q['a']} - {q['b']}, which earns {now:,.0f} a year, onto the main line: {best.reason}", best.capital, gain, best.offer.first, 'move', {'old': q['id'], 'now': now, 'option': best}))
+        if best:
+            # The old line earns nothing between parking its trains and the first income of the new ones, when both use one station.
+            days = best.offer.first * (1 + now / gain) if best.plan.get('own') and gain > 0 else best.offer.first; f = config.DATA / f"line_{q['id']}.json"
+            far = json.loads(f.read_text(encoding='utf-8')).get('stats', {}).get('distance') if f.exists() else None; n, new = len(trains(world, q)), best.offer.trains
+            say(f"{q['a']}: {new} trains instead of {n}" + (f", paid for {best.plan['distance']} tiles instead of {far}" if far and 'distance' in best.plan else ''))
+            o = plugs.Option('move', '', best.capital, gain, days, 'move', {'old': q['id'], 'now': now, 'option': best})
+        if best and gain >= MORE * max(now, 1) and new > n and o.payback <= years:
+            o.text = (f"move {q['a']} - {q['b']}, which earns {now:,.0f} a year, onto the main line, with {new} trains instead of {n}: {best.reason}"); out.append(o)
         else:
             m['asked'][str(q['id'])] = strategy.day_of(world.status)
             say(f"{q['a']} - {q['b']} stays: it earns {now:,.0f} a year, " + (f'on the main line {best.profit:,.0f} for {best.capital:,.0f}' if best else 'and there is no good branch to the main line'))
