@@ -29,6 +29,7 @@ class Yard(Island):
         super().__init__(money=kw.pop("money", 1_000_000), **kw)
         self.info = {"town": "Plant", "tile": list(at), "axis": exit % 2, "platforms": 2, "length": length, "exit": exit, "houses": 1}
         place = self.place = st.Place(self.info)
+        self.info.update(depot=list(place.at(4, 2)), depot_dir=(exit + 3) % 4)
         self.st = [{"id": 7, "name": "Plant", "tile": list(at), "w": length if exit % 2 == 0 else 2, "h": 2 if exit % 2 == 0 else length}]
         for t in place.platform_tiles():
             self.row(*t)[:3] = [0x50, 1, 7]
@@ -275,6 +276,22 @@ class Rebuild(unittest.TestCase):
             st.finish(game, "7")
             self.assertEqual((st.unfinished(), st.proving()), ([], ["7"]))
             self.assertEqual(st.cut_off(game, json.loads((config.DATA / "line_1.json").read_text())["stations"][1]), [])
+
+    def test_new_trains_start_before_the_entry(self):
+        for exit in range(4):
+            game = Yard(exit)
+            d = (exit + 2) % 4
+            lane = [[*game.place.at(u, 0), d, d, 0] for u in range(40, -1, -1)]
+            for x, y, *_ in lane[:-7]:
+                game.apply("track", {"track": int(TRACK[d, d])}, (x, y))
+            game.plan["mainline"]["lanes"]["back"], game.plan["stations"] = lane, [game.info, game.info]
+            job = st.plan_stage(game, game.plan, 0, shape(-2, 1, 7), 0)
+            st.build_stage(crew(game), game.plan, job)
+            after = job["after"]
+            self.assertEqual(after["service"], game.info["depot"])
+            self.assertNotEqual(after["depot"], after["service"])
+            self.assertEqual(st.cut_off(game, after), [])
+            self.assertNotIn(tuple(after["depot"]), st.reserved(after))
 
     def test_the_price_known_beforehand_covers_what_is_spent(self):
         game = Yard()
