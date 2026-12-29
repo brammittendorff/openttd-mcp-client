@@ -1,0 +1,31 @@
+"""Settings from .env in the project folder. Real environment variables win over the file."""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def _read(path):
+    out = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                out[k.strip()] = v.strip().strip('"')
+    return out
+
+
+_env = {**_read(ROOT / ".env"), **os.environ}
+get = lambda name, default="": _env.get(name) or default
+
+SERVER = get("OTTD_SERVER")                          # numeric "ip:port": the game reports the address it is really connected to
+COMPANY = int(get("OTTD_COMPANY", "1")) - 1          # .env uses the number shown in the game, the code counts from 0
+PORT = int(get("OTTD_BRIDGE_PORT", "47990"))
+RAILTYPE = int(get("BOT_RAILTYPE", "0"))             # 0 rail, 1 electric, 2 monorail, 3 maglev
+BUDGET = int(get("BOT_LINE_BUDGET", "4000000"))      # most the bot may spend on one line
+RESERVE = int(get("BOT_RESERVE", "9000000"))         # cash that always stays in the company
+MAX_TRAINS = int(get("BOT_MAX_TRAINS", "985"))
+DATA = Path(get("BOT_DATA", str(ROOT / "data")))     # queue, plans, logs and token; never committed
+TOKEN_FILE = DATA / "bridge_token.txt"
+STOP = DATA / "STOP"                                 # create this file to halt the bot at once

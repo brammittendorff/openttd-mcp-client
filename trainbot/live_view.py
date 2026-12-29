@@ -1,0 +1,190 @@
+"""Live view of the train bot: python live_view.py, then open http://127.0.0.1:8765
+Read-only: reads the player's own game client and the bot's log files. Sends nothing to the game. Only reachable from this PC."""
+import glob, io, json, os, re, threading, time
+from collections import deque
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import numpy as np
+from PIL import Image
+import config
+
+HERE = Path(__file__).resolve().parent
+LIVE, SERVER, ME = config.DATA, config.SERVER, config.COMPANY
+PORT = int(config.get("LIVE_VIEW_PORT", "8765"))
+LABEL = {"track": "Laid track", "signal": "Placed signals", "bridge": "Built bridges", "station": "Built station parts", "depot": "Built a depot",
+         "clear": "Cleared tiles", "buy": "Bought engines and wagons", "attach": "Coupled wagons", "clone": "Bought trains", "start_stop": "Started trains",
+         "order_station": "Set orders", "remove_track": "Removed track", "statue": "Built a statue", "depot_order": "Sent trains to depot", "to_depot": "Sent trains to depot", "convert": "Converted track to maglev", "sell": "Sold old trains", "level": "Levelled land", "tree": "Planted trees"}
+state = {"ok": False, "error": "Starting"}
+png = b""
+builds, feed = deque(maxlen=4000), deque(maxlen=60)
+seq, lock = 0, threading.Lock()
+
+
+def tiles(args):
+    return [v for v in args.values() if isinstance(v, list) and len(v) == 2 and all(isinstance(i, int) for i in v)]
+
+
+def add_event(d, bot):
+    """One bot log row -> map flashes and a feed line."""
+    global seq
+    if d.get("event") == "reply":
+        if not d.get("ok"):
+            with lock:
+                feed.appendleft({"t": d["time"][11:19], "bot": bot, "text": "Refused: " + str(d.get("error"))[:120], "n": 1, "at": 0, "bad": True, "xy": None})
+        return
+    if d.get("server") != SERVER:
+        return
+    cmds = d.get("cmds") or ([d] if d.get("event") == "post" else [])
+    at = datetime.fromisoformat(d["time"]).timestamp()
+    with lock:
+        for c in cmds:
+            name, ts = c["name"], tiles(c.get("args") or {})
+            for x, y in ts:
+                seq += 1
+                builds.append((seq, x, y, name, at))
+            text = LABEL.get(name, name.replace("_", " ").capitalize())
+            old = next((f for f in list(feed)[:12] if f["text"] == text and f["bot"] == bot and at - f["at"] < 8), None)
+            if old:
+                old["n"] += 1; old["at"] = at; old["t"] = d["time"][11:19]; old["xy"] = ts[0] if ts else old["xy"]
+            else:
+                feed.appendleft({"t": d["time"][11:19], "bot": bot, "text": text, "n": 1, "at": at, "bad": False, "xy": ts[0] if ts else None})
+
+
+def follow_logs():
+    """Tail every bot log. Existing logs start near their end, new ones at the beginning."""
+    pos, first = {}, True
+    while True:
+        for f in glob.glob(str(LIVE / "build_log_*.jsonl")):
+            try:
+                size = os.path.getsize(f)
+                if f not in pos or size < pos[f]:
+                    pos[f] = max(0, size - 60_000) if first else 0
+                if size == pos[f]:
+                    continue
+                with open(f, "rb") as h:
+                    h.seek(pos[f]); raw = h.read()
+                end = raw.rfind(b"\n") + 1          # keep a half-written line for next time
+                pos[f] += end
+                bot = re.search(r"(\d+)\.jsonl$", f).group(1)
+                for line in raw[:end].splitlines():
+                    try:
+                        add_event(json.loads(line), bot)
+                    except (ValueError, KeyError, TypeError):
+                        pass                          # first line after a seek is usually cut in half
+            except OSError:
+                pass
+        first = False
+        time.sleep(.4)
+
+
+def current_lines():
+    """What each active bot is busy with, from its text output."""
+    out = []
+    for f in LIVE.glob("*.out"):
+        try:
+            if time.time() - f.stat().st_mtime > 600:
+                continue
+            rows = f.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]
+        except OSError:
+            continue
+        for r in reversed(rows):
+            if m := re.match(r"(\S+) == (.+?) (done|failed|trains failed|no route|PlanError)", r):
+                out.append({"line": m[2], "status": "Finished" if m[3] == "done" else "Failed", "t": m[1]}); break
+            if m := re.match(r"(\S+) (.+ - .+) try \d+ (\d+) tiles", r):
+                out.append({"line": m[2], "status": f"Building, {m[3]} tiles", "t": m[1]}); break
+            if m := re.match(r"(\S+) (CONVERT|grow|STATUES|GROW added) (.{0,90})", r):
+                out.append({"line": {"CONVERT": "Maglev conversion", "STATUES": "Statues"}.get(m[2], "Extra trains"), "status": f"{n[1]} trains bought for £{int(n[2]) / 1e6:.1f}M" if (n := re.match(r"(\d+) spent (\d+)", m[3])) else "Running", "t": m[1]}); break
+    return sorted(out, key=lambda x: x["t"], reverse=True)[:4]
+
+
+def draw_map(G):
+    global png
+    sx, sy = G.map_size(); base, = G.p.unpack("Q", G.tiles_addr)
+    raw = np.frombuffer(G.p.read(base, sx * sy * 8), np.uint8).reshape(sy, sx, 8)
+    t, owner = raw[..., 0] >> 4, raw[..., 4] & 31
+    img = np.empty((sy, sx, 3), np.uint8)
+    h = np.minimum(raw[..., 1], 15).astype(np.uint8)
+    img[...] = np.stack([27 + h, 31 + h, 28 + h], -1)
+    for k, col in ((2, (52, 52, 52)), (3, (96, 92, 84)), (4, (30, 40, 31)), (5, (74, 74, 74)), (6, (24, 36, 52)), (8, (84, 74, 58)), (1, (72, 72, 72))):
+        img[t == k] = col
+    img[(t == 1) & (owner == ME)] = (51, 140, 237)
+    for y, x in np.argwhere((t == 9) & (owner == ME)):       # our bridges: colour the whole span between both ends
+        img[y, x] = (51, 140, 237)
+        m5 = int(raw[y, x, 7]); dx, dy = ((-1, 0), (0, 1), (1, 0), (0, -1))[m5 & 3]
+        if m5 & 0x80 and (dx > 0 or dy > 0):
+            for n in range(1, 130):
+                xx, yy = x + dx * n, y + dy * n
+                if not (0 <= xx < sx and 0 <= yy < sy):
+                    break
+                img[yy, xx] = (51, 140, 237)
+                if t[yy, xx] == 9 and raw[yy, xx, 7] & 0x80 and (raw[yy, xx, 7] & 3) == (m5 & 3) ^ 2:
+                    break
+    img[(t == 5) & (owner == ME)] = (140, 194, 250)
+    b = io.BytesIO(); Image.fromarray(img).save(b, "PNG"); png = b.getvalue()
+
+
+def read_game():
+    global state
+    G, slow, map_at, extra, ver = None, 0, 0, {}, 0
+    while True:
+        start = time.time()
+        try:
+            if G is None:
+                from player_game import Game      # skips the bot's own copy of the game
+                G = Game()
+            if start - slow > 5:
+                comp = []
+                for c in G.companies():
+                    y, last, q = c["this_year"], c["last_year"], c["last_quarter"] or {}
+                    comp.append({"id": c["id"], "name": c["name"], "money": c["money"], "trains": c["vehicles"]["train"], "planes": c["vehicles"]["aircraft"],
+                                 "profit": sum(y.values()) - (y.get("construction") or 0) - (y.get("new_vehicles") or 0),
+                                 "last_profit": sum(last.values()) - (last.get("construction") or 0) - (last.get("new_vehicles") or 0),
+                                 "score": q.get("performance")})
+                extra = {"date": G.date(), "companies": comp, "bots": [c["name"] for c in G.clients() if c["company"] == ME and "bot" in (c["name"] or "").lower()],
+                         "towns": [[t["name"], t["location"]["x"], t["location"]["y"], t["population"]] for t in sorted(G.towns(), key=lambda t: -t["population"])[:45]]}
+                slow = start
+            if start - map_at > 12:
+                draw_map(G); map_at = start; ver += 1
+            tr = [[v["id"], v["location"]["x"], v["location"]["y"], v["speed_kmh"], sum(c["loaded"] for c in v["cargo"].values()), sum(c["capacity"] for c in v["cargo"].values()),
+                   v["profit_this_year"], v["order"].get("station") or "", v["order"]["type"]] for v in G.vehicles(ME, "train")]
+            state = {"ok": True, "map": ver, "trains": tr, "now": current_lines(), "stopped": (LIVE / "STOP").exists(), **extra}
+        except Exception as e:                      # game closed or restarted: keep the page up and try again
+            G = None; state = {"ok": False, "retry": True, "error": f"Can't read the game ({type(e).__name__}). Is OpenTTD open and in the session?"}
+            time.sleep(4)
+        time.sleep(max(.1, 1 - (time.time() - start)))
+
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.headers.get("Host") not in (f"127.0.0.1:{PORT}", f"localhost:{PORT}"):
+            return self.send_error(403)
+        path = self.path.split("?")[0]
+        if path == "/":
+            return self.reply((HERE / "live_view.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/map.png":
+            return self.reply(png, "image/png")
+        if path == "/state":
+            m = re.search(r"since=(\d+)", self.path); since = int(m[1]) if m else 0
+            with lock:
+                now = time.time(); new = [[s, x, y, n, round(now - at, 1)] for s, x, y, n, at in builds if s > since][-1500:]
+                body = {**state, "builds": new, "seq": seq, "feed": list(feed)}
+            return self.reply(json.dumps(body, ensure_ascii=False).encode(), "application/json; charset=utf-8")
+        self.send_error(404)
+
+    def reply(self, body, kind):
+        self.send_response(200)
+        for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")):
+            self.send_header(k, v)
+        self.end_headers(); self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+if __name__ == "__main__":
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Page)
+    for f in (follow_logs, read_game):
+        threading.Thread(target=f, daemon=True).start()
+    print(f"Live view: http://127.0.0.1:{PORT}  (Ctrl+C to stop)", flush=True)
+    srv.serve_forever()

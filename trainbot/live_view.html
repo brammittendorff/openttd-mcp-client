@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Train bot live</title>
+<style>
+:root{color-scheme:dark;--bg:#121212;--panel:#191919;--line:#2e2e2e;--ink:#efefef;--ink2:#9c9c9c;--track:#338ced;--bot:#e76624;--train:#00a888}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:grid;grid-template-columns:1fr 360px;background:var(--bg);color:var(--ink);font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+#view{position:relative;overflow:hidden;min-height:0}canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}canvas.drag{cursor:grabbing}
+#bar{position:absolute;left:12px;top:12px;display:flex;gap:8px}button{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:7px 12px;font:inherit;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--bot);box-shadow:inset 0 0 0 1px var(--bot)}button:focus-visible{outline:2px solid var(--track);outline-offset:2px}
+#key{position:absolute;left:12px;bottom:12px;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:7px 12px;display:flex;gap:16px;color:var(--ink2);font-size:13px}
+#key i{display:inline-block;width:10px;height:10px;margin-right:6px}#tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:8px 10px;font-size:13px;white-space:pre-line;display:none}
+aside{overflow:auto;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}section{padding:14px 16px;border-bottom:1px solid var(--line)}
+h2{margin:0 0 8px;font-size:13px;font-weight:600;color:var(--ink2)}#now b{display:block;font-size:20px;line-height:1.25;font-weight:600}#now span,.dim{color:var(--ink2)}#now div+div{margin-top:10px}#now div+div b{font-size:15px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:3px 0 3px 10px;text-align:right;font-weight:400}th{color:var(--ink2);font-size:12px}td:first-child,th:first-child{text-align:left;padding-left:0}tr.me td{font-weight:600}
+#feedbox{flex:1 0 180px;overflow:auto;border:0}#win b{display:block;font-size:20px;line-height:1.25;font-weight:600;margin-bottom:10px}#win ol{list-style:none;margin:0 0 10px;padding:0}#win li{display:grid;grid-template-columns:1fr auto;gap:2px 8px;padding:4px 0;font-variant-numeric:tabular-nums}#win li.me{font-weight:600}#win i{grid-column:1/-1;height:6px;border-radius:3px;background:var(--line);overflow:hidden}#win i s{display:block;height:100%;background:#7d7d7d}#win li.me s{background:var(--track)}#win p{margin:6px 0 0;color:var(--ink2)}#feed{list-style:none;margin:0;padding:0}#feed li{display:grid;grid-template-columns:62px 1fr auto;gap:8px;padding:4px 0;font-variant-numeric:tabular-nums}#feed li[data-xy]{cursor:pointer}#feed li[data-xy]:hover{background:#242424}
+#msg{position:absolute;inset:auto 0 60px;margin:auto;width:max-content;max-width:90%;background:var(--panel);border:1px solid #dc3c3d;border-radius:6px;padding:9px 14px;display:none}
+@media(max-width:800px){body{grid-template-columns:1fr;grid-template-rows:55vh 1fr;height:auto;min-height:100vh}aside{border-left:0}}
+</style></head><body>
+<div id="view"><canvas id="c"></canvas><div id="bar"><button id="follow" aria-pressed="true">Follow bot</button><button id="all">Whole map</button></div>
+<div id="key"><span><i style="background:var(--track)"></i>Your track</span><span><i style="background:var(--bot)"></i>Bot building</span><span><i style="background:var(--train);border-radius:50%;border:1.5px solid var(--ink)"></i>Your trains</span></div><div id="msg" role="status"></div><div id="tip"></div></div>
+<aside><section id="win" hidden><h2>Who is winning</h2><b id="winhead"></b><ol id="winlist"></ol><p id="winscore">League score last quarter, out of 1,000.</p><p id="wincash"></p></section>
+<section id="now"><h2>Working on</h2><div id="nowlist"></div></section>
+<section><h2 id="date">This year</h2><table><thead><tr><th>Company</th><th>Profit</th><th>Trains</th><th>Planes</th></tr></thead><tbody id="comp"></tbody></table><div class="dim" id="cash" style="margin-top:8px"></div></section>
+<section id="feedbox"><h2>Bot actions</h2><ul id="feed"></ul></section></aside>
+<script>
+const $=i=>document.getElementById(i),cv=$('c'),g=cv.getContext('2d'),img=new Image();let S=null,seq=0,flash=[],T=new Map(),ver=-1,z=1,ox=0,oy=0,follow=true,goal=null,mouse=null,ready=false,tPoll=0;
+const money=n=>(n<0?'-':'')+'£'+(Math.abs(n)>=1e9?(Math.abs(n)/1e9).toFixed(2)+'B':Math.abs(n)>=1e6?(Math.abs(n)/1e6).toFixed(1)+'M':Math.round(Math.abs(n)/1e3)+'K');
+const el=(t,x,c)=>{const e=document.createElement(t);if(x!=null)e.textContent=x;if(c)e.className=c;return e};
+function whole(){const r=cv.getBoundingClientRect();const w=img.naturalWidth||1024,h=img.naturalHeight||1024;z=Math.min(r.width/w,r.height/h);ox=(r.width-w*z)/2;oy=(r.height-h*z)/2}img.addEventListener('load',()=>whole(),{once:true});
+function setFollow(v){follow=v;$('follow').setAttribute('aria-pressed',v)}
+function resize(){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;cv.width=r.width*d;cv.height=r.height*d;if(!ready){whole();ready=true}}addEventListener('resize',resize);resize();
+$('follow').onclick=()=>{setFollow(!follow);if(follow&&z<2)zoomAt(3)};$('all').onclick=()=>{setFollow(false);whole()};
+function zoomAt(n,x,y){const r=cv.getBoundingClientRect();x??=r.width/2;y??=r.height/2;n=Math.max(.4,Math.min(24,n));ox=x-(x-ox)*n/z;oy=y-(y-oy)*n/z;z=n}
+cv.addEventListener('wheel',e=>{e.preventDefault();zoomAt(z*Math.exp(-e.deltaY*.0015),e.offsetX,e.offsetY)},{passive:false});
+let drag=null;cv.onpointerdown=e=>{drag=[e.clientX-ox,e.clientY-oy];cv.setPointerCapture(e.pointerId);cv.classList.add('drag')};cv.onpointerup=()=>{drag=null;cv.classList.remove('drag')};
+cv.onpointermove=e=>{mouse=[e.offsetX,e.offsetY];if(drag){ox=e.clientX-drag[0];oy=e.clientY-drag[1];setFollow(false)}};cv.onpointerleave=()=>mouse=null;
+function goTo(x,y){setFollow(false);z=Math.max(z,5);const r=cv.getBoundingClientRect();ox=r.width/2-x*z;oy=r.height/2-y*z}
+async function poll(){try{const r=await fetch('/state?since='+seq);const d=await r.json();S=d;const now=performance.now();
+ $('msg').style.display=d.ok&&!d.stopped?'none':'block';$('msg').textContent=d.ok?(d.stopped?'Bot halted by the STOP file':''):d.error;
+ for(const b of d.builds){flash.push([b[1],b[2],now-b[4]*1000]);goal=[b[1],b[2]]}seq=d.seq;
+ if(d.ok){if(d.map!==ver){ver=d.map;img.src='/map.png?'+ver}
+  const m=new Map();for(const t of d.trains){const o=T.get(t[0]);let fx=t[1],fy=t[2];if(o){const p=at(o,now);if(Math.hypot(p[0]-fx,p[1]-fy)<60)[fx,fy]=p}m.set(t[0],{d:t,fx,fy,s:now})}T=m;side(d)}feedList(d)}
+ catch(e){$('msg').style.display='block';$('msg').textContent='Live view program is not running'}setTimeout(poll,1000)}
+const at=(o,n)=>{const k=Math.min(1,(n-o.s)/1100);return[o.fx+(o.d[1]-o.fx)*k,o.fy+(o.d[2]-o.fy)*k]};
+const nth=n=>n+(['th','st','nd','rd'][n%100>10&&n%100<14?0:n%10]||'th');
+function win(d){const L=d.companies.filter(c=>c.score!=null&&c.score>=0).sort((a,b)=>b.score-a.score||(a.id===2)-(b.id===2)),me=L.find(c=>c.id===2);$('win').hidden=!me;if(!me)return;
+ const rank=c=>1+L.filter(o=>o.score>c.score).length,rest=L.filter(c=>c.id!==2),top=rest[0],gap=top?me.score-top.score:0,pts=n=>n+(n===1?' point':' points');
+ $('winhead').textContent=!top?'You are the only company':gap>0?'You are 1st, '+pts(gap)+' ahead':gap===0?'You share 1st place':'You are '+nth(rank(me))+', '+pts(-gap)+' behind 1st';
+ const u=$('winlist');u.replaceChildren();for(const c of L){const l=el('li',null,c.id===2?'me':''),bar=el('i'),f=el('s');f.style.width=Math.min(100,c.score/10)+'%';bar.append(f);l.append(el('span',nth(rank(c))+'  '+c.name+(c.id===2?' (you)':'')),el('span',c.score),bar);u.append(l)}
+ const q=new Date(d.date+'T00:00:00Z'),done=(q-Date.UTC(q.getUTCFullYear(),0,1))/31557600000,year=c=>c.profit+(c.last_profit||0)*(1-done),rich=rest.reduce((a,c)=>!a||c.money>a.money?c:a,null);
+ if(!rich){$('wincash').textContent='';return}const lead=me.money-rich.money,pace=year(me)-year(rich),yrs=Math.abs(lead)/Math.abs(pace);
+ const when=yrs<1?'within a year':'in about '+Math.round(yrs)+(Math.round(yrs)===1?' game year':' game years');
+ $('wincash').textContent=lead>=0?'You have the most cash, '+money(lead)+' more than '+rich.name+'.'+(pace<0?' At the current profit they pass you '+when+'.':''):rich.name+' has '+money(-lead)+' more cash. '+(pace>0?'At the current profit you pass them '+when+'.':'At the current profit you don\'t catch up.')}
+function side(d){win(d);const n=$('nowlist');n.replaceChildren();if(!d.now.length)n.append(el('span','No bot activity in the last 10 minutes'));for(const w of d.now){const x=el('div');x.append(el('b',w.line),el('span',w.status+' · '+w.t));n.append(x)}
+ $('date').textContent='This year, '+d.date;const b=$('comp');b.replaceChildren();for(const c of [...d.companies].sort((a,b)=>b.profit-a.profit)){const r=el('tr',null,c.id===2?'me':'');r.append(el('td',c.id===2?c.name+' (you)':c.name),el('td',money(c.profit)),el('td',c.trains),el('td',c.planes));b.append(r)}
+ const me=d.companies.find(c=>c.id===2);$('cash').textContent=(me?money(me.money)+' cash · ':'')+d.bots.length+(d.bots.length===1?' bot':' bots')+' connected'}
+function feedList(d){const u=$('feed'),top=$('feedbox').scrollTop;u.replaceChildren();for(const f of d.feed){const l=el('li');l.append(el('span',f.t,'dim'),el('span',(f.bad?'⚠ ':'')+f.text),el('span',f.n>1?'× '+f.n:'','dim'));if(f.xy){l.dataset.xy=1;l.title='Show on map';l.onclick=()=>goTo(...f.xy)}u.append(l)}$('feedbox').scrollTop=top}
+function draw(){const n=performance.now(),r=cv.getBoundingClientRect(),d=devicePixelRatio||1;if(follow&&goal){if(z<3)z+=(3-z)*.05;ox+=(r.width/2-goal[0]*z-ox)*.06;oy+=(r.height/2-goal[1]*z-oy)*.06}
+ g.setTransform(d,0,0,d,0,0);g.fillStyle='#121212';g.fillRect(0,0,r.width,r.height);g.imageSmoothingEnabled=z<1;if(img.complete&&img.naturalWidth)g.drawImage(img,ox,oy,img.naturalWidth*z,img.naturalHeight*z);
+ flash=flash.filter(f=>n-f[2]<45000);g.fillStyle='#e76624';for(const f of flash){g.globalAlpha=Math.max(.15,1-(n-f[2])/45000);const s=Math.max(3,z);g.fillRect(ox+(f[0]+.5)*z-s/2,oy+(f[1]+.5)*z-s/2,s,s)}g.globalAlpha=1;
+ let hit=null,hd=12;const R=Math.max(3.5,Math.min(8,z*1.4));for(const o of T.values()){const p=at(o,n),x=ox+(p[0]+.5)*z,y=oy+(p[1]+.5)*z;if(x<-9||y<-9||x>r.width+9||y>r.height+9)continue;g.beginPath();g.arc(x,y,R,0,7);g.fillStyle='#00a888';g.fill();g.lineWidth=1.5;g.strokeStyle='#efefef';g.stroke();if(mouse){const q=Math.hypot(x-mouse[0],y-mouse[1]);if(q<hd){hd=q;hit=o}}}
+ if(S&&S.towns){g.font='12px Segoe UI,system-ui,sans-serif';g.textAlign='center';g.lineWidth=3;const used=[];for(const t of S.towns){const x=ox+t[1]*z,y=oy+t[2]*z-8,w=g.measureText(t[0]).width/2+4;if(x<0||y<0||x>r.width||y>r.height||used.some(u=>Math.abs(u[0]-x)<u[2]+w&&Math.abs(u[1]-y)<16))continue;used.push([x,y,w]);g.strokeStyle='#121212';g.strokeText(t[0],x,y);g.fillStyle='#efefef';g.fillText(t[0],x,y)}}
+ const tip=$('tip');if(hit&&!drag){const t=hit.d;tip.style.display='block';tip.textContent='Train to '+(t[7]||'(no station)')+'\n'+(t[8]==='loading'?'Loading':t[3]+' km/h')+' · '+t[4]+' of '+t[5]+' on board\n'+money(t[6])+' this year';tip.style.left=Math.min(mouse[0]+14,r.width-tip.offsetWidth-8)+'px';tip.style.top=Math.min(mouse[1]+14,r.height-tip.offsetHeight-8)+'px'}else tip.style.display='none';
+ requestAnimationFrame(draw)}poll();draw();
+</script></body></html>

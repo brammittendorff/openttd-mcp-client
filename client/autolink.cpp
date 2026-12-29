@@ -1,0 +1,495 @@
+/**
+ * @file autolink.cpp Local automation link.
+ *
+ * Disabled unless both OTTD_BRIDGE_PORT and OTTD_BRIDGE_TOKEN are set. Listens on 127.0.0.1 only.
+ * Every action goes through Command<>::Post, exactly like a click in the GUI, so the server validates it.
+ */
+
+#include "stdafx.h"
+#include "autolink.h"
+#include "openttd.h"
+#include "command_func.h"
+#include "company_base.h"
+#include "company_func.h"
+#include "core/backup_type.hpp"
+#include "settings_type.h"
+#include "network/network.h"
+#include "network/network_func.h"
+#include "network/network_client.h"
+#include "network/network_base.h"
+#include "rail_cmd.h"
+#include "station_cmd.h"
+#include "tree_cmd.h"
+#include "tree_map.h"
+#include "landscape_cmd.h"
+#include "terraform_cmd.h"
+#include "tunnelbridge_cmd.h"
+#include "train_cmd.h"
+#include "vehicle_cmd.h"
+#include "order_cmd.h"
+#include "timetable_cmd.h"
+#include "depot_map.h"
+#include "bridge_map.h"
+#include "tile_map.h"
+#include "strings_func.h"
+#include "station_base.h"
+#include "newgrf_station.h"
+#include "engine_func.h"
+#include "vehicle_base.h"
+#include "engine_base.h"
+#include "train.h"
+#include "depot_base.h"
+#include "timer/timer_game_calendar.h"
+#include "timer/timer_game_tick.h"
+#include "landscape.h"
+#include "town.h"
+#include "town_cmd.h"
+#include "vehiclelist.h"
+#include "rail_map.h"
+#include "town_map.h"
+#include "house.h"
+#include "3rdparty/nlohmann/json.hpp"
+#include "table/strings.h"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <charconv>
+#include <cstdlib>
+#include <fstream>
+
+#include "safeguards.h"
+
+using json = nlohmann::json;
+
+static SOCKET _bridge_listen = INVALID_SOCKET;
+static SOCKET _bridge_client = INVALID_SOCKET;
+static std::string _bridge_token;
+static std::string _bridge_in;
+static bool _bridge_authed = false;
+static bool _bridge_off = false;
+
+static constexpr size_t MAX_REQUEST = 1 << 20; ///< Longest accepted request line.
+
+static void BridgeDrop()
+{
+	if (_bridge_client != INVALID_SOCKET) closesocket(_bridge_client);
+	_bridge_client = INVALID_SOCKET;
+	_bridge_in.clear();
+	_bridge_authed = false;
+}
+
+static void BridgeSend(const json &j)
+{
+	std::string s = j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
+	size_t done = 0;
+	int stalls = 0;
+	while (done < s.size()) {
+		int n = send(_bridge_client, s.data() + done, static_cast<int>(s.size() - done), 0);
+		if (n > 0) {
+			done += n;
+			stalls = 0;
+		} else if (WSAGetLastError() == WSAEWOULDBLOCK && ++stalls < 1000) {
+			Sleep(1);
+		} else {
+			BridgeDrop();
+			return;
+		}
+	}
+}
+
+static TileIndex ArgTile(const json &a, const char *key = "tile")
+{
+	const json &t = a.at(key);
+	uint x = t.at(0).get<uint>();
+	uint y = t.at(1).get<uint>();
+	if (x >= Map::SizeX() || y >= Map::SizeY()) throw std::runtime_error("tile outside map");
+	return TileXY(x, y);
+}
+
+/**
+ * Test a command, and post it when the test succeeds and it is not a dry run.
+ * @tparam Tcmd The command.
+ * @param test Only estimate.
+ * @param args Arguments of the command.
+ * @return Result with ok, cost and error.
+ */
+template <Commands Tcmd, typename... Targs>
+static json Run(bool test, Targs... args)
+{
+	json out;
+	CommandCost cost;
+	{
+		Backup<CompanyID> cur_company(_current_company, _local_company);
+		cost = ExtractCommandCost(Command<Tcmd>::Do(CommandFlagsToDCFlags(GetCommandFlags<Tcmd>()), args...));
+		cur_company.Restore();
+	}
+	out["ok"] = cost.Succeeded();
+	out["cost"] = static_cast<int64_t>(cost.GetCost());
+	if (cost.Failed()) {
+		out["error"] = cost.GetErrorMessage() == INVALID_STRING_ID ? std::string("unknown") : GetString(cost.GetErrorMessage());
+		return out;
+	}
+	if (!test) {
+		const Company *c = Company::Get(_local_company);
+		if (cost.GetCost() > 0 && cost.GetCost() > c->money) {
+			out["ok"] = false;
+			out["error"] = "not enough money";
+			return out;
+		}
+		if constexpr (GetCommandFlags<Tcmd>().Test(CommandFlag::Location)) {
+			out["posted"] = Command<Tcmd>::Post(TileIndex{}, args...);
+		} else {
+			out["posted"] = Command<Tcmd>::Post(args...);
+		}
+	}
+	return out;
+}
+
+static json DoCommandRequest(const std::string &name, const json &a, bool test)
+{
+	auto rt = [&]() { return static_cast<RailType>(a.at("railtype").get<uint8_t>()); };
+	auto trk = [&]() {
+		uint8_t t = a.at("track").get<uint8_t>();
+		if (t >= to_underlying(Track::End)) throw std::runtime_error("bad track");
+		return static_cast<Track>(t);
+	};
+	auto veh = [&](const char *key = "vehicle") { return VehicleID{a.at(key).get<uint32_t>()}; };
+
+	if (name == "track") return Run<Commands::BuildRail>(test, ArgTile(a), rt(), trk(), false);
+	if (name == "remove_track") return Run<Commands::RemoveRail>(test, ArgTile(a), trk());
+	if (name == "track_line") return Run<Commands::BuildRailLong>(test, ArgTile(a, "end"), ArgTile(a), rt(), trk(), false, true);
+	if (name == "clear") return Run<Commands::LandscapeClear>(test, ArgTile(a));
+	if (name == "level") return Run<Commands::LevelLand>(test, ArgTile(a, "end"), ArgTile(a), false, LevelMode::Level);
+	if (name == "trees") return Run<Commands::PlantTree>(test, ArgTile(a, "end"), ArgTile(a), static_cast<uint8_t>(TREE_INVALID), false);
+	if (name == "depot") return Run<Commands::BuildRailDepot>(test, ArgTile(a), rt(), static_cast<DiagDirection>(a.at("dir").get<uint8_t>() & 3));
+	if (name == "signal") {
+		return Run<Commands::BuildSignal>(test, ArgTile(a), trk(), SignalType::PathOneWay, SignalVariant::Electric, false, false, false,
+				SignalType::PathOneWay, SignalType::PathOneWay, static_cast<uint8_t>(a.value("cycles", 0)), static_cast<uint8_t>(0));
+	}
+	if (name == "station") {
+		return Run<Commands::BuildRailStation>(test, ArgTile(a), rt(), a.at("axis").get<uint8_t>() != 0 ? Axis::Y : Axis::X,
+				a.at("platforms").get<uint8_t>(), a.at("length").get<uint8_t>(), STAT_CLASS_DFLT, static_cast<uint16_t>(0),
+				a.contains("join") ? StationID{a.at("join").get<uint16_t>()} : NEW_STATION, a.contains("join"));
+	}
+	if (name == "bridge") {
+		return Run<Commands::BuildBridge>(test, ArgTile(a, "end"), ArgTile(a), TransportType::Rail, static_cast<BridgeType>(a.at("bridge").get<uint8_t>()), rt(), INVALID_ROADTYPE);
+	}
+	if (name == "tunnel") return Run<Commands::BuildTunnel>(test, ArgTile(a), TransportType::Rail, rt(), INVALID_ROADTYPE);
+	/* The only town action offered on purpose: no bribes, no exclusive rights. */
+	if (name == "fund") return Run<Commands::TownAction>(test, TownID{a.at("town").get<uint16_t>()}, TownAction::FundBuildings);
+	if (name == "statue") return Run<Commands::TownAction>(test, TownID{a.at("town").get<uint16_t>()}, TownAction::BuildStatue);
+	if (name == "convert") return Run<Commands::ConvertRail>(test, ArgTile(a, "end"), ArgTile(a), rt(), false);
+	if (name == "to_depot") {
+		return Run<Commands::SendVehicleToDepot>(test, veh(), DepotCommandFlags{DepotCommandFlag::DontCancel}, VehicleListIdentifier{});
+	}
+	if (name == "buy") {
+		return Run<Commands::BuildVehicle>(test, ArgTile(a), EngineID{a.at("engine").get<uint16_t>()}, false, INVALID_CARGO, ClientID::Invalid);
+	}
+	if (name == "clone") return Run<Commands::CloneVehicle>(test, ArgTile(a), veh(), a.value("share", true));
+	if (name == "sell") return Run<Commands::SellVehicle>(test, veh(), true, false, ClientID::Invalid);
+	if (name == "attach") return Run<Commands::MoveRailVehicle>(test, veh(), veh("to"), false);
+	if (name == "start_stop") return Run<Commands::StartStopVehicle>(test, veh(), false);
+	if (name == "order_station") {
+		Order o;
+		o.MakeGoToStation(StationID{a.at("station").get<uint16_t>()});
+		o.SetNonStopType(OrderNonStopFlag::NonStop);
+		o.SetStopLocation(OrderStopLocation::FarEnd);
+		if (a.value("full_load", false)) o.SetLoadType(OrderLoadType::FullLoadAny);
+		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
+	}
+	if (name == "timetable") {
+		/* One order's wait or travel time in ticks; 0 clears it. */
+		return Run<Commands::ChangeTimetable>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()),
+				a.at("what").get<std::string>() == "wait" ? MTF_WAIT_TIME : MTF_TRAVEL_TIME, a.at("ticks").get<uint16_t>());
+	}
+	if (name == "timetable_start") {
+		return Run<Commands::SetTimetableStart>(test, veh(), a.value("all", false), TimerGameTick::counter + a.at("in").get<uint16_t>());
+	}
+	if (name == "order_unbunch") {
+		TileIndex t = ArgTile(a);
+		if (!IsRailDepotTile(t) || !IsTileOwner(t, _local_company)) throw std::runtime_error("no depot of ours there");
+		Order o;
+		o.MakeGoToDepot(GetDepotIndex(t), OrderDepotTypeFlag::PartOfOrders, OrderNonStopFlag::NonStop, OrderDepotActionFlag::Unbunch);
+		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
+	}
+	if (name == "order_delete_depot") {
+		/* Only ever removes depot orders, never a station. */
+		const Vehicle *v = Vehicle::GetIfValid(veh());
+		VehicleOrderID n = static_cast<VehicleOrderID>(a.at("position").get<uint8_t>());
+		if (v == nullptr || v->GetOrder(n) == nullptr || !v->GetOrder(n)->IsType(OT_GOTO_DEPOT)) throw std::runtime_error("not a depot order");
+		return Run<Commands::DeleteOrder>(test, veh(), n);
+	}
+	throw std::runtime_error("unknown command");
+}
+
+static json BridgeStatus()
+{
+	/* As a network client the server decides which company we are in; _local_company may still hold the requested one. */
+	CompanyID company = _local_company;
+	if (_networking && !_network_server) {
+		const NetworkClientInfo *ci = NetworkClientInfo::GetByClientID(_network_own_client_id);
+		company = ci == nullptr ? COMPANY_SPECTATOR : ci->client_playas;
+	}
+	json out{{"ok", true}, {"in_game", _game_mode == GameMode::Normal}, {"networking", _networking}, {"server", _network_server},
+			{"company", company.base()}, {"tick", TimerGameTick::counter}};
+	if (_networking && !_network_server) {
+		if (std::string peer = ClientNetworkGameSocketHandler::GetServerPeerName(); !peer.empty()) out["server_address"] = peer;
+	}
+	/* The public half of our key: a company or server host needs it to allow this client. */
+	out["public_key"] = _settings_client.network.client_public_key;
+	if (_game_mode != GameMode::Normal) return out;
+	out["map"] = {Map::SizeX(), Map::SizeY()};
+	out["year"] = TimerGameCalendar::year.base();
+	if (const Company *c = Company::GetIfValid(_local_company); c != nullptr) {
+		out["money"] = static_cast<int64_t>(c->money);
+		out["railtypes"] = c->avail_railtypes.base();
+	}
+	return out;
+}
+
+static json TileRow(TileIndex index)
+{
+	Tile t(index);
+	auto [slope, z] = GetTileSlopeZ(index);
+	return {t.type(), t.height(), t.m2(), t.m1(), t.m3(), t.m4(), t.m5(), to_underlying(slope), z};
+}
+
+/** Raw rows, as in BridgeTiles, of a list of tiles. */
+static json BridgeTilesAt(const json &a)
+{
+	const json &list = a.at("list");
+	if (list.size() > 4096) throw std::runtime_error("too many tiles");
+	json rows = json::array();
+	for (const json &t : list) rows.push_back(TileRow(ArgTile(json{{"tile", t}})));
+	return {{"ok", true}, {"tiles", std::move(rows)}};
+}
+
+/** [own, rail type] of a list of tiles, or null where there is no rail. */
+static json BridgeRailTypes(const json &a)
+{
+	json rows = json::array();
+	for (const json &t : a.at("list")) {
+		TileIndex tile = ArgTile(json{{"tile", t}});
+		RailType rt = GetTileRailType(tile);
+		if (rt == INVALID_RAILTYPE) rows.push_back(nullptr);
+		else rows.push_back({GetTileOwner(tile) == _local_company, to_underlying(rt)});
+	}
+	return {{"ok", true}, {"types", std::move(rows)}};
+}
+
+/** Houses in a rectangle: [x, y, population, town, rating lost by removal, single tile] per tile. */
+static json BridgeHouses(const json &a)
+{
+	uint x = a.at("x").get<uint>(), y = a.at("y").get<uint>(), w = a.at("w").get<uint>(), h = a.at("h").get<uint>();
+	if (w > 256 || h > 256) throw std::runtime_error("bad rectangle");
+	json rows = json::array();
+	for (uint j = y; j < std::min(y + h, Map::SizeY()); j++) {
+		for (uint i = x; i < std::min(x + w, Map::SizeX()); i++) {
+			TileIndex t = TileXY(i, j);
+			if (!IsTileType(t, TileType::House)) continue;
+			const HouseSpec *hs = HouseSpec::Get(GetHouseType(t));
+			rows.push_back({i, j, hs->population, Town::GetByTile(t)->index.base(), hs->remove_rating_decrease,
+					hs->building_flags.Test(BuildingFlag::Size1x1)});
+		}
+	}
+	return {{"ok", true}, {"houses", std::move(rows)}};
+}
+
+static json BridgeTowns()
+{
+	json rows = json::array();
+	for (const Town *t : Town::Iterate()) {
+		rows.push_back({{"id", t->index.base()}, {"name", GetString(STR_TOWN_NAME, t->index)}, {"population", t->cache.population},
+				{"tile", {TileX(t->xy), TileY(t->xy)}}, {"rating", Company::IsValidID(_local_company) ? t->ratings[_local_company] : 0}, {"fund_months", t->fund_buildings_months}, {"growth_rate", t->growth_rate},
+				{"statue", Company::IsValidID(_local_company) && t->statues.Test(_local_company)}});
+	}
+	return {{"ok", true}, {"towns", std::move(rows)}};
+}
+
+/** Raw tiles of a rectangle: [type byte, height, m2, m1, m3, m4, m5, slope, z] per tile. */
+static json BridgeTiles(const json &a)
+{
+	uint x = a.at("x").get<uint>(), y = a.at("y").get<uint>(), w = a.at("w").get<uint>(), h = a.at("h").get<uint>();
+	if (w == 0 || h == 0 || x >= Map::SizeX() || y >= Map::SizeY() || w > Map::SizeX() - x || h > Map::SizeY() - y || w * h > 65536) {
+		throw std::runtime_error("bad rectangle");
+	}
+	json rows = json::array();
+	for (uint j = y; j < y + h; j++) {
+		for (uint i = x; i < x + w; i++) {
+			Tile t(TileXY(i, j));
+			auto [slope, z] = GetTileSlopeZ(TileXY(i, j));
+			rows.push_back({t.type(), t.height(), t.m2(), t.m1(), t.m3(), t.m4(), t.m5(), to_underlying(slope), z});
+		}
+	}
+	return {{"ok", true}, {"tiles", std::move(rows)}};
+}
+
+static json BridgeVehicles()
+{
+	json rows = json::array();
+	for (const Vehicle *v : Vehicle::Iterate()) {
+		if (v->owner != _local_company || v->type != VehicleType::Train || v->Previous() != nullptr) continue;
+		uint length = 0;
+		for (const Vehicle *u = v; u != nullptr; u = u->Next()) length++;
+		rows.push_back({{"id", v->index.base()}, {"tile", {TileX(v->tile), TileY(v->tile)}}, {"engine", v->engine_type.base()},
+				{"primary", v->IsPrimaryVehicle()}, {"parts", length}, {"in_depot", v->IsStoppedInDepot()}, {"to_depot", v->current_order.IsType(OT_GOTO_DEPOT)}, {"stopped", v->vehstatus.Test(VehState::Stopped)},
+				{"crashed", v->vehstatus.Test(VehState::Crashed)}, {"speed", v->cur_speed}, {"orders", v->GetNumOrders()},
+				{"last_station", v->last_station_visited.base()}, {"loading", v->current_order.IsType(OT_LOADING)}, {"late", v->lateness_counter}, {"timetabled", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)}, {"order", v->cur_real_order_index}, {"shared", v->FirstShared()->index.base()}, {"profit", static_cast<int64_t>(v->GetDisplayProfitThisYear())}});
+	}
+	return {{"ok", true}, {"vehicles", std::move(rows)}};
+}
+
+static json BridgeEngines()
+{
+	json rows = json::array();
+	for (const Engine *e : Engine::IterateType(VehicleType::Train)) {
+		if (!e->company_avail.Test(_local_company)) continue;
+		const RailVehicleInfo &rvi = e->VehInfo<RailVehicleInfo>();
+		rows.push_back({{"id", e->index.base()}, {"name", GetString(STR_ENGINE_NAME, PackEngineNameDParam(e->index, EngineNameContext::PurchaseList))},
+				{"wagon", rvi.railveh_type == RailVehicleType::Wagon}, {"railtypes", rvi.railtypes.base()}, {"cargo", to_underlying(e->GetDefaultCargoType())},
+				{"speed", e->GetDisplayMaxSpeed()}, {"capacity", e->GetDisplayDefaultCapacity()}, {"cost", static_cast<int64_t>(e->GetCost())}});
+	}
+	return {{"ok", true}, {"engines", std::move(rows)}};
+}
+
+static json BridgeStations()
+{
+	json rows = json::array();
+	for (const Station *st : Station::Iterate()) {
+		if (st->owner != _local_company) continue;
+		rows.push_back({{"id", st->index.base()}, {"name", GetString(STR_STATION_NAME, st->index)},
+				{"tile", {TileX(st->train_station.tile), TileY(st->train_station.tile)}}, {"w", st->train_station.w}, {"h", st->train_station.h}});
+	}
+	return {{"ok", true}, {"stations", std::move(rows)}};
+}
+
+static json BridgeHandle(const json &req)
+{
+	const std::string op = req.at("op").get<std::string>();
+	if (op == "status") return BridgeStatus();
+	if (_game_mode != GameMode::Normal) return {{"ok", false}, {"error", "not in a game"}};
+	if (op == "tiles") return BridgeTiles(req);
+	if (op == "tiles_at") return BridgeTilesAt(req);
+	if (op == "railtypes") return BridgeRailTypes(req);
+	if (op == "houses") return BridgeHouses(req);
+	if (op == "towns") return BridgeTowns();
+	if (op == "vehicles") return BridgeVehicles();
+	if (op == "stations") return BridgeStations();
+	if (!Company::IsValidID(_local_company)) return {{"ok", false}, {"error", "not in a company"}};
+	if (op == "engines") return BridgeEngines();
+	if (op == "cmd") return DoCommandRequest(req.at("name").get<std::string>(), req.at("args"), req.value("test", true));
+	/* Many dry runs in one round trip. */
+	if (op == "test_many") {
+		json res = json::array();
+		for (const json &c : req.at("cmds")) res.push_back(DoCommandRequest(c.at("name").get<std::string>(), c.at("args"), true));
+		return {{"ok", true}, {"results", std::move(res)}};
+	}
+	/* A small batch of real commands; stays below the server's default queue of 16 per client. */
+	if (op == "post_many") {
+		if (req.at("cmds").size() > 12) throw std::runtime_error("batch too large");
+		json res = json::array();
+		for (const json &c : req.at("cmds")) res.push_back(DoCommandRequest(c.at("name").get<std::string>(), c.at("args"), false));
+		return {{"ok", true}, {"results", std::move(res)}};
+	}
+	throw std::runtime_error("unknown op");
+}
+
+static void BridgeStart()
+{
+	const char *port = std::getenv("OTTD_BRIDGE_PORT");
+	const char *token = std::getenv("OTTD_BRIDGE_TOKEN");
+	uint port_number = 0;
+	if (port != nullptr) std::from_chars(port, port + std::string_view(port).size(), port_number);
+	_bridge_off = true;
+	if (port_number < 1024 || port_number > 65535 || token == nullptr || std::string_view(token).size() < 16) return;
+	_bridge_token = token;
+
+	WSADATA wsa;
+	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
+	SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	if (s == INVALID_SOCKET) return;
+	sockaddr_in addr{};
+	addr.sin_family = AF_INET;
+	addr.sin_port = htons(static_cast<u_short>(port_number));
+	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	BOOL exclusive = TRUE;
+	setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof(exclusive));
+	u_long nonblocking = 1;
+	if (bind(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 || listen(s, 1) != 0 || ioctlsocket(s, FIONBIO, &nonblocking) != 0) {
+		closesocket(s);
+		return;
+	}
+	_bridge_listen = s;
+	_bridge_off = false;
+}
+
+/**
+ * Server password from the file named by OTTD_ENV_FILE, so it never appears on a command line.
+ * @return The value of OTTD_SERVER_PASSWORD, or empty.
+ */
+std::string BridgeServerPassword()
+{
+	static constexpr std::string_view KEY = "OTTD_SERVER_PASSWORD=";
+	const char *path = std::getenv("OTTD_ENV_FILE");
+	if (path == nullptr) return {};
+	std::ifstream file(path);
+	for (std::string line; std::getline(file, line);) {
+		if (!line.starts_with(KEY)) continue;
+		line.erase(0, KEY.size());
+		while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+		if (line.size() >= 2 && line.front() == '"' && line.back() == '"') line = line.substr(1, line.size() - 2);
+		return line;
+	}
+	return {};
+}
+
+void BridgeLoop()
+{
+	static bool started = false;
+	if (!started) {
+		started = true;
+		BridgeStart();
+	}
+	if (_bridge_off) return;
+
+	if (_bridge_client == INVALID_SOCKET) {
+		_bridge_client = accept(_bridge_listen, nullptr, nullptr);
+		if (_bridge_client == INVALID_SOCKET) return;
+		u_long nonblocking = 1;
+		ioctlsocket(_bridge_client, FIONBIO, &nonblocking);
+	}
+
+	char buf[16384];
+	for (;;) {
+		int n = recv(_bridge_client, buf, sizeof(buf), 0);
+		if (n > 0) {
+			_bridge_in.append(buf, n);
+			if (_bridge_in.size() > MAX_REQUEST) return BridgeDrop();
+			continue;
+		}
+		if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) return BridgeDrop();
+		break;
+	}
+
+	/* One request per loop keeps us well below the server's command rate limit. */
+	size_t eol = _bridge_in.find('\n');
+	if (eol == std::string::npos) return;
+	std::string line = _bridge_in.substr(0, eol);
+	_bridge_in.erase(0, eol + 1);
+
+	json reply;
+	try {
+		json req = json::parse(line);
+		if (!_bridge_authed) {
+			if (req.value("token", std::string{}) != _bridge_token) return BridgeDrop();
+			_bridge_authed = true;
+			reply = {{"ok", true}};
+		} else {
+			reply = BridgeHandle(req);
+		}
+	} catch (const std::exception &e) {
+		if (!_bridge_authed) return BridgeDrop();
+		reply = {{"ok", false}, {"error", e.what()}};
+	}
+	BridgeSend(reply);
+}

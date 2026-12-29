@@ -1,0 +1,141 @@
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -354,6 +354,8 @@
+     object_gui.cpp
+     object_map.h
+     object_type.h
++    autolink.cpp
++    autolink.h
+     openttd.cpp
+     openttd.h
+     order_backup.cpp
+--- a/src/fileio.cpp
++++ b/src/fileio.cpp
+@@ -996,6 +996,8 @@
+ 	_private_file = config_dir + "private.cfg";
+ 	extern std::string _secrets_file;
+ 	_secrets_file = config_dir + "secrets.cfg";
++	/* Automated client: use the identity of an existing player. Only read; run with -x so it is never written. */
++	if (const char *identity = std::getenv("OTTD_IDENTITY_FILE"); identity != nullptr) _secrets_file = identity;
+ 	extern std::string _favs_file;
+ 	_favs_file = config_dir + "favs.cfg";
+ 
+--- a/src/network/network_client.cpp
++++ b/src/network/network_client.cpp
+@@ -521,6 +521,19 @@
+ 	return my_client != nullptr && my_client->status == ServerStatus::Active;
+ }
+ 
++/**
++ * Get the address of the server as seen by the connected socket.
++ * @return "ip:port" of the actual peer, or empty when it cannot be determined.
++ */
++/* static */ std::string ClientNetworkGameSocketHandler::GetServerPeerName()
++{
++	if (my_client == nullptr || my_client->sock == INVALID_SOCKET) return {};
++	sockaddr_storage addr{};
++	socklen_t len = sizeof(addr);
++	if (getpeername(my_client->sock, reinterpret_cast<sockaddr *>(&addr), &len) != 0) return {};
++	return NetworkAddress(addr, len).GetAddressAsString(false);
++}
++
+ 
+ /***********
+  * Receiving functions
+@@ -659,10 +672,14 @@
+ 	Debug(Facility::Net, Severity::Trace3, "Client::ReceiveServerError(): error={}", error);
+ 
+ 	StringID err = GetLongNetworkErrorString(error);
++	Debug(Facility::Net, Severity::Critical, "Server error {}: {}{}", to_underlying(error), GetString(err),
++			error == NetworkErrorCode::Kicked && p.CanReadFromPacket(1) ? " (with kick message)" : "");
+ 	/* In case of kicking a client, we assume there is a kick message in the packet if we can read one byte */
+ 	if (error == NetworkErrorCode::Kicked && p.CanReadFromPacket(1)) {
++		std::string kick_reason = p.Recv_string(NETWORK_CHAT_LENGTH);
++		Debug(Facility::Net, Severity::Critical, "Kick message: {}", kick_reason);
+ 		ShowErrorMessage(GetEncodedString(err),
+-			GetEncodedString(STR_NETWORK_ERROR_KICK_MESSAGE, p.Recv_string(NETWORK_CHAT_LENGTH)),
++			GetEncodedString(STR_NETWORK_ERROR_KICK_MESSAGE, kick_reason),
+ 			WarningLevel::Critical);
+ 	} else {
+ 		ShowErrorMessage(GetEncodedString(err), {}, WarningLevel::Critical);
+--- a/src/network/network_client.h
++++ b/src/network/network_client.h
+@@ -94,6 +94,7 @@
+ 	static NetworkRecvStatus SendMove(CompanyID company);
+ 
+ 	static bool IsConnected();
++	static std::string GetServerPeerName();
+ 
+ 	static void Send();
+ 	static bool Receive();
+--- a/src/openttd.cpp
++++ b/src/openttd.cpp
+@@ -8,6 +8,7 @@
+ /** @file openttd.cpp Functions related to starting OpenTTD. */
+ 
+ #include "stdafx.h"
++#include "autolink.h"
+ 
+ #include "blitter/factory.hpp"
+ #include "sound/sound_driver.hpp"
+@@ -427,6 +428,7 @@
+ 			LoadIntroGame();
+ 			_switch_mode = SwitchMode::None;
+ 
++			if (join_server_password.empty()) join_server_password = BridgeServerPassword();
+ 			NetworkClientConnectGame(connection_string, COMPANY_NEW_COMPANY, join_server_password);
+ 		}
+ 
+@@ -1374,6 +1376,8 @@
+ 		StateGameLoop();
+ 	}
+ 
++	BridgeLoop();
++
+ 	if (_pause_mode.None() && _display_opt.Test(DisplayOption::FullAnimation)) DoPaletteAnimations();
+ 
+ 	SoundDriver::GetInstance()->MainLoop();
+--- a/src/os/windows/win32.cpp
++++ b/src/os/windows/win32.cpp
+@@ -114,6 +114,8 @@
+ 	CONSOLE_SCREEN_BUFFER_INFO coninfo;
+ 
+ 	if (_has_console) return;
++	/* Automated clients log to the redirected standard streams instead of a console window. */
++	if (std::getenv("OTTD_BRIDGE_PORT") != nullptr) return;
+ 	_has_console = true;
+ 
+ 	if (!AllocConsole()) return;
+--- a/src/video/null_v.cpp
++++ b/src/video/null_v.cpp
+@@ -14,6 +14,10 @@
+ #include "../window_func.h"
+ #include "null_v.h"
+ 
++#include "../openttd.h"
++#include "../gfx_type.h"
++#include <thread>
++
+ #include "../safeguards.h"
+ 
+ /** Factory for the null video driver. */
+@@ -48,6 +52,19 @@
+ 
+ void VideoDriver_Null::MainLoop()
+ {
++	/* ticks=0: keep running at normal game speed, for a headless network client. */
++	if (this->ticks == 0) {
++		auto next = std::chrono::steady_clock::now();
++		while (!_exit_game) {
++			::GameLoop();
++			::InputLoop();
++			::UpdateWindows();
++			next = std::max(next + std::chrono::milliseconds(MILLISECONDS_PER_TICK), std::chrono::steady_clock::now());
++			std::this_thread::sleep_until(next);
++		}
++		return;
++	}
++
+ 	uint i;
+ 
+ 	for (i = 0; i < this->ticks; i++) {

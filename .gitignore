@@ -1,0 +1,17 @@
+*.bak
+.env
+.env.*
+!.env.example
+data/
+build/
+__pycache__/
+*.pyc
+*.sav
+*.log
+*.out
+*token*.txt
+secrets.cfg
+private.cfg
+openttd.cfg
+.mcp.json
+.venv/
