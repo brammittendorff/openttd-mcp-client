@@ -498,9 +498,9 @@ class Worker:
             elif self._tiles([s]).has(s):
                 for q in sorted(step_tiles(s)) if s['name'] == 'station' else [t]: self.b._post({'name': 'clear', 'args': {'tile': list(q)}})
                 self.b._wait(lambda: not self._tiles([s]).has(s))
-        T = self._tiles(left); still = [s['args']['tile'] for s in left if T.has(s)]
+        T = self._tiles(left); still = [s['args']['tile'] for s in left if T.has(s) and s['args']['tile'] not in skipped]
         if still: raise Halt('failed', f'{len(still)} pieces are still there; run drop again', tile=still[0])
-        self._save(state='dropped', built=[], trying=[]); return {'status': 'done', 'removed': len(left), 'left_alone': skipped}
+        self._save(state='dropped', built=[key(s) for s in kept] + [key(s) for s in left if T.has(s)], trying=[])  # what was left alone is still ours; return {'status': 'done', 'removed': len(left), 'left_alone': skipped}
 
     # -- watching
     def guests(self, vehicles, known=None): return tracks.trains_of(*self.S['stations'], vehicles, self.S['hubs'], known)

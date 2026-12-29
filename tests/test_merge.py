@@ -272,6 +272,10 @@ class Merge(unittest.TestCase):
         try: self.assertEqual(self.work(False).drop()['removes'], 0); self.work().drop(); self.assertTrue((self.g.m == there).all())
         finally: f.unlink()
 
+    def test_a_tile_shared_with_other_track_is_left_alone_and_the_rest_goes(self):
+        self.work().reserve(); q = [q for q in self.S['steps'] if q['name'] == 'track' and self.S['host'] and q['args']['track'] < 2][4]; x, y = q['args']['tile']; self.g.rail(x, y, 1 - q['args']['track'])
+        r = self.work().drop(); self.assertEqual((r['left_alone'], self.state()), ([[x, y]], 'dropped')); self.assertEqual(self.g.m[y, x][6] & 3, 3)
+
     def test_a_piece_that_became_part_of_another_line_is_never_removed(self):
         self.work().reserve(); T = [q for q in self.S['steps'] if q['name'] == 'track'][2:9]; f = Path(TMP.name) / 'line_8.json'; f.write_text(json.dumps({'steps': T}))
         try: r = self.work().drop()
