@@ -491,7 +491,7 @@ class Worker:
 
 class Watch:
     """Judges trains from what the bridge shows. Lost means: the game says so (newer clients tell), away from its track, or no station call for long."""
-    STAND = 15   # days on one tile outside a station
+    STAND = 30   # days on one tile outside a station. A branch train that waited 22 days behind a breakdown on the main line drove on by itself in a test; a real jam stays
     ASTRAY = 5   # days seen away from the known track
 
     def __init__(self, near, longest, speed, stations=None, main=()):

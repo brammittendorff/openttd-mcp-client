@@ -344,7 +344,7 @@ class Watching(unittest.TestCase):
 
     def test_good_train(self): W = self.run_days(400); self.assertEqual(W.wrong, []); self.assertAlmostEqual(W.facts()['calls_per_train_year']['guest'], 365 / 40, delta=1)
     def test_crash(self): self.assertIn('crashed', self.run_days(3, lambda d, v: v.update(crashed=True)).wrong[0])
-    def test_stands(self): self.assertIn('stands still', self.run_days(20, lambda d, v: v.update(tile=[5, 5])).wrong[0])
+    def test_stands(self): self.assertIn('stands still', self.run_days(40, lambda d, v: v.update(tile=[5, 5])).wrong[0]); self.assertEqual(self.run_days(25, lambda d, v: v.update(tile=[5, 5])).wrong, [])
     def test_loading_is_no_standstill(self): self.assertEqual(self.run_days(200, lambda d, v: v.update(tile=[5, 5], loading=True)).wrong, [])
     def test_astray(self): self.assertIn('lost', self.run_days(9, lambda d, v: v.update(tile=[90 + d, 5])).wrong[0])
     def test_no_call(self): self.assertIn('no station call', self.run_days(160, lambda d, v: v.update(last_station=1)).wrong[0])
