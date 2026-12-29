@@ -129,6 +129,32 @@ reserve for running costs and interest, and repays once a full year has brought 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it.
 `tests/private_world.py` starts a private test world on your own PC.
 
+## More sources on one main line
+
+A new mine does not need its own line. `hook.py` gives it a station and a short branch that joins and leaves a double line that is already there:
+
+```
+python trainbot/merge.py find                    # lines with their ids, and pairs that could share track
+python trainbot/hook.py options LINE             # which sources could join, with price, trains and yearly profit
+python trainbot/hook.py plan SOURCE LINE
+python trainbot/merge.py reserve ID --build      # station and branch; the main line cannot be left yet
+python trainbot/merge.py switch ID --build       # opens the branch and buys the trains
+python trainbot/merge.py watch ID 150 --build    # goes back by itself when a train is lost, crashed or stuck
+python trainbot/merge.py back ID --build         # sends the trains to a depot and closes the branch
+```
+
+Without `--build` nothing is changed. All prices and profits are estimates. As much as possible goes to the shared end station; another destination is
+chosen only when it earns clearly more. Branches cross the other lane, roads and rail on bridges, and are laid out for trains of 7 tiles.
+
+`merge.py plan GUEST HOST` lets a finished line use part of another line's track where that way is shorter. Its old track stays, as the way back. In
+our test this ran without trouble, but the shorter way did not bring measurably more income, so do not count on a gain.
+
+How many trains: measured with `tests/capacity.py` on two maps, one run each, at 112 km/h, with two platforms at the shared end. Trains of 3 tiles
+came to at most about 62 to 65 arrivals a year there, trains of 7 tiles to about 30 to 38. How many trains that is depends on the distance: with round
+trips of about 440 tiles 18 trains of 3 tiles ran freely, with 250 tiles only 12. Beyond that they stand and wait, up to weeks. The bot plans for
+three quarters of the lowest figure and refuses more. It counts the real number of platforms; that more platforms carry more trains is assumed, not
+measured.
+
 ## Tests
 
 `python tests\test_builder.py`, `python tests\test_watch.py` and `python tests\test_live_control.py` need no game. `tests\check_planner.py` checks planned routes against a running game.

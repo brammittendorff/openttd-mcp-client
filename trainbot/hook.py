@@ -198,7 +198,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
     for cargo, i, j, amount in world.routes():
         if i['id'] in want if want is not None else not i['own_stations']: made.setdefault((cargo, i['id']), (amount, []))[1].append(j)
     ends = {s: serves(c, s, world.stations) for s in (M.a, M.b)}; out = []; speed = slowest(world, M)
-    busy = merge.load_of(world.engines, M, tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1])
+    busy = merge.load_of(world.engines, M, tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1], grid, world.stations)
     span = min(20, max((b[3] for b in world.bridges), default=1))
     mid = lambda q: (q['tile'][0] + q['w'] // 2, q['tile'][1] + q['h'] // 2); xy = np.array([p['tile'] for w in M.ways.values() for p in w])
     near = lambda q: tuple(map(int, xy[np.abs(xy - mid(q)).sum(1).argmin()])); off = lambda q: int(np.abs(xy - mid(q)).sum(1).min())
@@ -210,7 +210,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
             return got
         return f
 
-    space = {e: platform(grid, next(s for s in world.stations if s['id'] == e)) for e in (M.a, M.b)}; tile = strategy.track_price(c, grid, planner.masks(grid)[1], rt)
+    space = {e: merge.platforms(grid, next(s for s in world.stations if s['id'] == e))[1] for e in (M.a, M.b)}; tile = strategy.track_price(c, grid, planner.masks(grid)[1], rt)
     spot = {e: next(s['tile'] for s in world.stations if s['id'] == e) for e in (M.a, M.b)}; todo = []
 
     def guess(cargo, i, amount, to, n, shared, room=9):
@@ -236,7 +236,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
         for _, shared, to_b, j, end, L in jobs:
             name = f"{i['name']} - {j['name']}"; S = plan_line(c, grid, world.status, M, rt, sites(i, cargo, True), to_b, end, span, L)
             if isinstance(S, str): say(f'{name}: {S}'); continue
-            r = S['summary']; far = distance(S, world.stations); S['fits'] = L = min(r['length'], L); S['room'] = room = min(r['room'], busy.room(r, speed, L, shared))
+            r = S['summary']; far = distance(S, world.stations); S['fits'] = L = min(r['length'], L); S['room'] = room = min(r['room'], busy.room(r, speed, L, (M.b if to_b else M.a) if shared else None))
             if room < 1: say(f'{name}: {busy.full}'); continue
             o = Option(cargo, i, j, S, [o for o in economy.offers(world, rt, cargo, amount, far, r['round_trip'] / 2, lambda double: S['cost'] if double else 10 ** 9, L, room)
                                         if o.double and o.engine['speed'] >= speed], shared)
@@ -254,11 +254,6 @@ def words(o, off):
                                f"paid for {o.plan['distance']} tiles, expected to earn {o.profit:,.0f} a year ({o.rate:.0%})")
     if o.other: t += f"; to {o.other.dst['name']} instead {o.other.profit:,.0f} a year"
     return t + ('' if o.shared else ', clearly less' if o.other else '; the shared end station is no choice for this')
-
-
-def platform(grid, station):
-    """Length of the platforms, as they lie on the map."""
-    x, y = station['tile']; return station['h'] if grid['m5'][y, x] & 1 else station['w']
 
 
 def serves(c, sid, stations):
@@ -397,8 +392,8 @@ def town(c, place, line, end, trains=3):
         return got
     S = plan_line(c, grid, s, M, rt, sites, want[0] == M.b, short=merge.train_length(M) if M.trains else 3)
     if isinstance(S, str): sys.exit(f'{name}: {S}')
-    kinds = c.engines(); speed = {q['id']: q['speed'] for q in kinds}; busy = merge.load_of(kinds, M, L)
-    S['room'] = min(S['summary']['room'], busy.room(S['summary'], min((speed.get(v['engine']) or 100 for v in M.trains), default=100), merge.train_length(M) if M.trains else 3, True))
+    kinds = c.engines(); speed = {q['id']: q['speed'] for q in kinds}; busy = merge.load_of(kinds, M, L, grid, c.stations())
+    S['room'] = min(S['summary']['room'], busy.room(S['summary'], min((speed.get(v['engine']) or 100 for v in M.trains), default=100), merge.train_length(M) if M.trains else 3, want[0]))
     if S['room'] < 1: sys.exit(busy.full)
     if trains > S['room']: print(f"Only {S['room']} trains: more could block the main line.")
     S['want'] = min(trains, S['room']); return S.save()
