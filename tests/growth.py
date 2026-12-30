@@ -318,7 +318,7 @@ def queue(a):
                         for v in j.pop(k, []): x += ['--' + k, v]
                     if j.pop('official', False): x += ['--official']
                     for k, v in j.items(): x += ['--' + k, str(v)]
-                    print(time.strftime('%H:%M:%S'), *x[3:], flush=True); busy[n] = subprocess.Popen(x, **HIDDEN); time.sleep(20)  # starting one costs the most
+                    print(time.strftime('%H:%M:%S'), *x[3:], flush=True); busy[n] = subprocess.Popen(x, creationflags=0x08004000); time.sleep(20)  # no window, and below normal priority: the user's own game goes first; starting one costs the most
             time.sleep(5)
     finally:
         for p in busy.values(): p.wait()
