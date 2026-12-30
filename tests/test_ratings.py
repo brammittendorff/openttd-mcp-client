@@ -191,6 +191,17 @@ class Remedies(Base):
         state["lines"][0]["no_double"] = True; self.assertEqual(self.trains(g, state), [])
 
 
+class House(Base):
+    def test_no_statue_that_takes_a_house_a_station_needs(self):
+        class Game:
+            ground, slope, takes = 3, 0, 9
+            def tiles(self, x, y, w, h): return [[(self.ground if k == 7 else 3) << 4, 0, 0, 0, 0, 0, 0, self.slope, 0] for k in range(w * h)]
+            def call(self, op, **a): return {"areas": [{"accepts": {"5": self.takes}} for _ in a["list"]]}
+        w_ = type("W", (), {"status": {"map": [256, 256]}, "stations": [{"name": "Shops", "tile": [55, 50], "w": 2, "h": 5, "cargo": [[5, 0, 0, True]]}]}); town = {"tile": [50, 50]}; g = Game()
+        self.assertEqual(r.costs_house(g, w_, town), "Shops"); g.takes = 16; self.assertIsNone(r.costs_house(g, w_, town)); g.takes, g.ground = 9, 0; self.assertIsNone(r.costs_house(g, w_, town))
+        g.slope = 23; self.assertEqual(r.costs_house(g, w_, town), "Shops"); w_.stations[0]["cargo"][0][3] = False; self.assertIsNone(r.costs_house(g, w_, town))
+
+
 class Watching(Base):
     def at(self, g, state, day, rating, heap=None):
         g.today = [1950 + day // 360, day % 360 // 30 + 1, day % 30 + 1]; g.goods[7][2] = rating; g.goods[7][1] = g.goods[7][1] if heap is None else heap; return r.look(g, state)
