@@ -160,7 +160,8 @@ in the way, let a train leave with the load it has, lay a missing piece of track
 sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
 sold, and return when there is work. Trains of one line that run
 in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
-and says where somebody has to look. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
+and says where somebody has to look. A train that is lost first gets missing track repaired, then goes to the other end of its line when it can
+reach that, and after 60 days to a depot, where it is sold if it is worn out. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
 **Station ratings** (`trainbot/ratings.py`): the rating is the part of the production a station gets, and above 60% and 80% an industry also grows more
 often than it shrinks. A line where a 112 km/h train always loads stops at 69%: the rest comes from a statue in the town the station is named after (10%),

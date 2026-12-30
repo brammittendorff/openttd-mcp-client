@@ -11,6 +11,7 @@ os.environ |= {"OTTD_SERVER": "127.0.0.1:3999", "OTTD_COMPANY": "3", "BOT_UPKEEP
 sys.path[:0] = [str(Path(__file__).resolve().parent.parent / "trainbot"), str(Path(__file__).resolve().parent)]
 import config
 import link
+import routes
 import upkeep
 import watch
 from bridge_client import BridgeError
@@ -237,6 +238,10 @@ class UpkeepRuns(unittest.TestCase):
         status = self.g.status
         self.g.status = lambda: status() | {"tick": self.day * DAY, "year": 2050, "map": [64, 64]}
         self.g.veh = {1: train(1, stopped=True, speed=0, in_depot=True)}
+        self.way = True
+        p = mock.patch.object(routes, "wake", lambda c, b, v: self.way and (b._start(v["id"]) or True))
+        p.start()
+        self.addCleanup(p.stop)
 
     def run_at(self, day, fix=True):
         self.day = day

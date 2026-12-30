@@ -7,6 +7,7 @@ from test_strategy import Island, engine, industry, wagon
 
 import config
 import renewal
+import routes
 import strategy
 import world
 from builder import Halt
@@ -20,6 +21,14 @@ def quick(c, budget, reserve):  # the fake game answers at once
 
 
 renewal._crew = quick
+
+
+class Land:
+    """A map on which every depot leads to every station, or to the given ones only."""
+    ends = property(lambda s: s.only if s.only is not None else set(range(99)))
+    def __init__(self, only=None): self.only = only
+    def from_depot(self, tile): return self.ends
+    def nearest_depot(self, tiles): return tuple(tiles[0])
 
 
 class Yard(Island):
@@ -59,7 +68,7 @@ class Yard(Island):
             if a["railtype"] != 1 and any(u["tile"] == list(t) for t in hit for u in self.veh.values()): return no("train in the way")
             if not hit: return no("no rails")
             self.prices["convert"] = 500 * sum(max(1, bin(self.row(*t)[6] & 63).count("1")) if self.row(*t)[0] == 16 and self.row(*t)[6] < 128 else 1 for t in hit)
-        self.prices |= {"group": 0, "order_depot": 0, "skip_order": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0}
+        self.prices |= {"group": 0, "order_depot": 0, "skip_order": 0, "skip_to": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0}
         costs = {e["id"]: e["cost"] for e in self.catalogue()}
         if name == "buy": self.prices["buy"] = costs[a["engine"]]
         if name == "clone": self.prices["clone"] = sum(costs[u[0]] for u in v["units"])
@@ -106,7 +115,7 @@ class Yard(Island):
         elif name == "group": self.groups.add(a.get("group", 501)); v["group"] = a.get("group", 501)
         elif name == "replace_engine": self.rules.pop((a["group"], a["old"]), None); self.rules |= {(a["group"], a["old"]): (a["new"], a.get("when_old", False))} if "new" in a else {}
         elif name == "renew": setattr(self, {"engine_renew": "auto", "engine_renew_months": "months", "engine_renew_money": "limit"}[a["what"]], a["value"])
-        elif name == "skip_order": v["order"] = a["position"]
+        elif name in ("skip_order", "skip_to"): v["order"] = a["position"]
         elif name == "order_depot": self.halt = a["stop"]
         elif name == "sell": self.sold.append(v); del self.veh[v["id"]]
         elif name == "share_orders": v["stops"], v["orders"] = list(self.veh[a["from"]]["stops"]), self.veh[a["from"]]["orders"]
@@ -120,6 +129,7 @@ class Yard(Island):
         s = strategy_line(); (dx, dy), (x, y) = renewal.DIRS[s["exit"]], s["depot"]; return {"tile": [x - 2 * dx, y - 2 * dy], "loading": False, "last_station": v["stops"][0] if v["stops"] else None, "load": 100}
 
     def call(self, op, **a):
+        if op == "traffic": return {"traffic": [{"id": i, "tiles": [self.veh[i]["tile"]]} for i in a["list"]]}
         if op == "engines": return {"engines": self.catalogue() if a.get("all") else self.engines()}
         if op == "railtypes": self._tick(); return {"types": [[True, self.types.get(tuple(t), 0)] if self.rail(tuple(t)) else None for t in a["list"]]}
         return super().call(op, **a)
@@ -130,7 +140,7 @@ def strategy_line(): return json.loads((config.DATA / "line_1.json").read_text()
 
 class Renewal(unittest.TestCase):
     def setUp(self):
-        base.FirstLine.setUp(self)
+        base.FirstLine.setUp(self); self.land = Land(); self.addCleanup(setattr, routes, 'look', routes.look); routes.look = lambda c: self.land
         self.g = g = Yard(industries=[industry(0, "Mine", (20, 20), [(1, 400, 0)]), industry(1, "Plant", (120, 100), takes=[1])])
         base.FirstLine.start(self, g); g.money = 3_000_000; g.posts.clear()
         for v in g.veh.values(): v.update(profit_last=30_000, age=2000)
@@ -221,6 +231,11 @@ class Renewal(unittest.TestCase):
         self.play(rounds=1); self.old(); v = next(iter(self.g.veh.values())); i = v["id"]
         renewal._send(renewal._crew(self.g, 0, 0), dict(v), 1, renewal.load(), 1000); self.g.status(); self.assertNotEqual(v["id"], i); self.assertTrue(v["stopped"])
         self.play(rounds=6); self.assertFalse(v["stopped"])
+
+    def test_a_train_is_not_started_in_a_depot_without_a_way_on(self):
+        import jams
+        v = next(iter(self.g.veh.values())); b = renewal._crew(self.g, 0, 0); renewal._send(b, dict(v), 1, renewal.load(), 1000); self.g.status(); self.land.only = set()
+        self.play(rounds=6); self.assertTrue(v["stopped"]); self.assertEqual(renewal.load()["sent"], {}); self.assertIn(v["id"], jams.parked())
 
     def test_a_train_that_someone_else_stopped_stays(self):
         v = next(iter(self.g.veh.values())); v.update(stopped=True, in_depot=True); self.play(rounds=9); self.assertTrue(v["stopped"])
