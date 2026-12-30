@@ -35,6 +35,7 @@ A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows, 
 | `trainbot/watch.py` | `bot.cmd watch`: keeps the bot in the game. `autostart.cmd` runs it at sign-in. `Rejoin` does the same for `play --build` |
 | Command queue | A server throws out a player with 16 commands waiting. `bridge_client.py` lets at most 12 wait, for every module. A halt with status `slow` means: try again at the next look, it is no failure |
 | `trainbot/jams.py` | Part of `play`: finds and clears traffic jams, says which lines get no more trains |
+| `trainbot/workless.py` | Trains that rest in a depot: back to work, to another line, or sold. Ask `queued()` before buying a train |
 | `trainbot/gather.py` | Part of `play`: brings all lines of one cargo to one destination over one main line |
 | `trainbot/routes.py` | Reads from the map which stations and depots a train can reach; asked before a train is sent to a depot or started there |
 | `trainbot/ratings.py` | Part of `play`: why a source has a low rating; statues and trains where they pay |

@@ -325,6 +325,19 @@ class FirstLine(unittest.TestCase):
         try: self.assertIsNone(strategy.again(g, world.World(g), d, False))
         finally: strategy.reserved = real
 
+    def test_no_line_is_begun_where_the_council_refuses_a_station(self):
+        self.apart(); self.addCleanup(strategy.ANGRY.clear)
+        g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; d = strategy.choose(g, world.World(g), self.said.append)[0][0]; keep, dry = g.cmd, strategy.lines.Pipe.estimate
+        x, y = d.plan["stations"][0]["tile"]; town = {"id": 3, "name": "Town", "population": 2000, "tile": [x, y], "supply": [], "rating": -910}; g.places = [town]; room = [98]; planted = []
+        strategy.lines.Pipe.estimate = lambda *a: {"failures": [], "cost": 1000, "unpriced": 0}; self.addCleanup(setattr, strategy.lines.Pipe, "estimate", dry)
+        def plant(c, w_, t, crew): n, room[0] = room[0], 0; planted.append(n); town["rating"] += 7 * n; return n
+        plant, accept.plant = accept.plant, plant; self.addCleanup(setattr, accept, "plant", plant)
+        g.cmd = lambda name, a, test=True: {"ok": False, "error": "local authority refuses to allow this"} if name == "station" and town["rating"] <= -200 else keep(name, a, test)
+        ask = lambda: strategy.again(g, world.World(g), d); had = len(g.posts); real, strategy.w.log = strategy.w.log, lambda *a: said.append(" ".join(map(str, a))); said = []; self.addCleanup(setattr, strategy.w, "log", real)
+        self.assertIsNone(ask()); self.assertIsNone(ask()); self.assertEqual((planted, sum("council" in s for s in said), len(g.posts)), ([98, 0], 1, had))  # trees once, said once, nothing built
+        town["rating"] = -190; self.assertIsNotNone(ask()); strategy.ANGRY.clear()
+        town["rating"], room[0] = -300, 20; self.assertIsNotNone(ask()); self.assertEqual(planted[2:], [20])  # here the trees were enough
+
     def test_a_kept_route_is_dropped_when_we_built_there_since(self):
         self.apart()
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; pick = lambda: strategy.choose(g, world.World(g), self.said.append)[0][0]
@@ -485,16 +498,75 @@ class FirstLine(unittest.TestCase):
         finally: economy.offers = real
         self.assertFalse(strategy.load()["lines"][0]["double"]); return g
 
+    def owned(self, g):
+        """Give the station tiles their owner and number, so that routes can be followed on this map."""
+        plan = json.loads((config.DATA / "line_1.json").read_text())
+        for s, p in zip(g.st, plan["stations"]):
+            for x in range(s["tile"][0], s["tile"][0] + s["w"]):
+                for y in range(s["tile"][1], s["tile"][1] + s["h"]): r = g.row(x, y); r[0], r[2], r[3], r[6] = 0x50, s["id"], 2, p["axis"]
+
     def away(self, g, id_):
         """The trains there are now are halfway their line."""
         lane = json.loads((config.DATA / f"mainline_{id_}.json").read_text())["lanes"]["out"]; mid = list(lane[len(lane) // 2][:2])
         for v in g.veh.values(): v["tile"], v["stopped"] = mid, False
 
+    def test_passing_places_let_more_trains_use_a_single_line(self):
+        import passing, planner
+        g = self.single_line(); self.owned(g); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); w_ = world.World(g); had = len(g.veh)
+        cost, where, todo = (found := passing.offer(g, w_, q))[1]; self.assertGreater(cost, 0); self.assertTrue(all(s["line"] == "loop" for s in todo)); (i, j), = where
+        self.assertEqual([s["name"] for s in todo[-2:]], ["signal", "signal"])  # until the very last one the old train can drive on in both directions
+        lane = json.loads((config.DATA / "line_1.json").read_text())["mainline"]["lanes"]["out"]; self.assertGreaterEqual(sum(passing.size(p) for p in lane[i + 1:j]), 16 * 5)
+        step, at, d = planner.step, tuple(lane[i][:2]), None  # the second track leads from the first point to the last one
+        track = {tuple(s["args"]["tile"]): s["args"]["track"] for s in todo if s["name"] == "track"}; self.assertIn(at, track); self.assertIn(tuple(lane[j][:2]), track)
+        for v in g.veh.values(): v["tile"], v["stopped"] = list(lane[1][:2]), False
+        self.assertTrue(passing.lay(g, q, state, where, todo, 2)); q = strategy.load()["lines"][0]; self.assertEqual((q["double"], q["loops"], q["settle"]["more"]), (False, [[i, j]], 2)); plan = json.loads((config.DATA / "line_1.json").read_text())
+        b = strategy.crew(g, 0, 0); b.use(plan); self.assertEqual([s for s in strategy.single(plan) if s["name"] in ("track", "signal") and not b.exists(s)], [])  # repairs know them too
+        state = strategy.load(); strategy.settle(g, state); self.assertEqual(len(g.veh), had)  # the old train holds no path yet
+        for v in g.veh.values(): v["tile"] = list(lane[i][:2])
+        strategy.settle(g, state); self.assertEqual(len(g.veh), had)  # in the middle of it is not through it
+        for v in g.veh.values(): v["tile"] = list(lane[-2][:2])
+        strategy.settle(g, state); self.assertGreater(len([v for v in g.veh.values() if v["primary"]]), 1); self.assertNotIn("settle", strategy.load()["lines"][0])
+        # One place more goes into the longest part that is left, and with no new trains nothing has to be waited for.
+        state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); had = passing.widest(lane, q["loops"]); _, extra, todo = passing.offer(g, world.World(g), q)[1]; (u, v), = extra; n = len(g.veh)
+        self.assertTrue(v < i or u > j); self.assertLess(passing.widest(lane, [*q["loops"], *extra]), had + 1e-9)
+        for t in g.veh.values(): t["tile"] = list(lane[1][:2])
+        self.assertTrue(passing.lay(g, q, state, extra, todo, 0)); q = strategy.load()["lines"][0]; self.assertEqual(q["loops"], sorted([[i, j], [u, v]])); self.assertNotIn("settle", q); self.assertEqual(len(g.veh), n)
+
+    def test_a_passing_place_without_a_way_through_is_taken_away(self):
+        import passing
+        self.assertTrue(passing.smooth([(0, 0), (0, 1), (1, 0)])); self.assertFalse(passing.smooth([(0, 3), (3, 0), (0, 1)])); self.assertFalse(passing.smooth([(0, 1), (1, 2)]))  # the game knows no corners of 90 degrees
+        g = self.single_line(); self.owned(g); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); w_ = world.World(g); _, where, todo = passing.offer(g, w_, q)[1]; plan = json.loads((config.DATA / "line_1.json").read_text())
+        self.assertEqual(passing.groups([*todo, *todo]), [todo, todo]); self.assertTrue(passing.through(g, q, plan, [])); self.assertFalse(passing.through(g, q, plan, todo[-1:]))  # one-way without the other side
+        lane = plan["mainline"]["lanes"]["out"]
+        for v in g.veh.values(): v["tile"], v["stopped"] = list(lane[1][:2]), False
+        old = passing.through; passing.through = lambda *a: False; sent = len(g.posts)
+        try: self.assertFalse(passing.lay(g, q, state, where, todo, 2))
+        finally: passing.through = old
+        self.assertFalse(any(n == "signal" and a["tile"] == todo[-1]["args"]["tile"] for n, a in g.posts[sent:]))  # the old side never became one-way
+        q = strategy.load()["lines"][0]; self.assertNotIn("loops", q); self.assertEqual(passing.offer(g, w_, q), {})  # and it is not tried again at once
+
+    def test_a_passing_place_that_fails_leaves_the_line_as_it_was(self):
+        import passing
+        g = self.single_line(); self.owned(g); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); _, where, todo = passing.offer(g, world.World(g), q)[1]
+        lane = json.loads((config.DATA / "line_1.json").read_text())["mainline"]["lanes"]["out"]
+        for v in g.veh.values(): v["tile"], v["stopped"] = list(lane[1][:2]), False
+        bad, first = todo[-1]["args"]["tile"], todo[0]["args"]["tile"]; old = g.cmd
+        def cmd(n, a, test=True):
+            if n == "signal" and a["tile"] == bad and g.row(*first)[0] >> 4 == 1: return {"ok": False, "cost": 0, "error": "no"}
+            if n != "remove_track": return old(n, a, test)
+            if not test: r = g.row(*a["tile"]); r[6] &= 63 & ~(1 << a["track"]); r[0] = r[0] if r[6] else 0
+            return {"ok": True, "cost": 0}
+        g.cmd = cmd
+        self.assertFalse(passing.lay(g, q, state, where, todo, 2)); q = strategy.load()["lines"][0]; self.assertNotIn("loops", q); self.assertNotIn("settle", q)
+        g.cmd = old; plan = json.loads((config.DATA / "line_1.json").read_text()); b = strategy.crew(g, 0, 0); b.use(plan | {"steps": plan["steps"] + todo})
+        self.assertFalse(any(b.exists(s) for s in todo if s["name"] == "track")); self.assertEqual([s for s in strategy.single(plan) if s["name"] == "track" and not b.exists(s)], [])
+
     def test_no_more_trains_when_one_waits_behind_two_that_load(self):
-        at = lambda **k: {"loading": False, "last_station": 8, "speed": 0, "stopped": False, "load": 0, "order": 0} | k; line = {"stations": [7, 8]}; two = [at(loading=True, last_station=7)] * 2
-        self.assertTrue(strategy.queue(line, [*two, at()]))
-        for other in (at(speed=40), at(load=20, order=2), at(stopped=True)): self.assertFalse(strategy.queue(line, [*two, other]))
-        self.assertFalse(strategy.queue(line, [two[0], at()]))
+        at = lambda **k: {"loading": False, "last_station": 8, "speed": 0, "stopped": False, "load": 0, "room": 60, "order": 0, "stops": [7, 8]} | k; line = {"id": 1, "src": 3, "cargo": 1, "stations": [7, 8]}; two = [at(loading=True, last_station=7)] * 2
+        ask = lambda *trains: strategy.workless.queued(line, trains, [{"id": 7, "cargo": [[1, 0, 80, 0]]}], {})
+        self.assertTrue(ask(*two, at()))
+        for other in (at(speed=40), at(load=20, order=2), at(stopped=True)): self.assertFalse(ask(*two, other))
+        self.assertFalse(ask(two[0], at()))
 
     def test_a_hook_up_without_a_destination_takes_that_of_the_line_it_ends_with(self):
         g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; other = json.loads(json.dumps(q)) | {"id": 99, "dst": None, "b": "Some Station"}; state["lines"].append(other)
@@ -522,7 +594,9 @@ class FirstLine(unittest.TestCase):
         g.wants = [5]; g.places[0]["rating"] = -400; line["dst"] = "t3"; real = g.cmd
         g.cmd = lambda name, a, test=True: {"ok": False, "error": "local authority refuses to allow this"} if name == "station" and g.places[0]["rating"] < -200 else {"ok": True, "cost": 20, "posted": True} if name == "trees" and not g.posts.append((name, a)) else real(name, a, test)
         self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 3000)); trees = [a["tile"] for n, a in g.posts if n == "trees"]; self.assertEqual(len({tuple(t) for t in trees}), 36)
-        g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001))
+        line["shut"] = g.status()["tick"] - 100 * accept.DAY; accept.widen(g, world.World(g), line, strategy.crew, 3000 + accept.WAIT); self.assertFalse(line["refused"])  # new trees may still help
+        line["shut"] -= 100 * accept.DAY; accept.widen(g, world.World(g), line, strategy.crew, 3000 + 2 * accept.WAIT); self.assertTrue(line["refused"])  # half a year is enough
+        g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001 + 2 * accept.WAIT))
         # The tile beside an industry, refused after the track cost trees: trees, and at once again.
         g.places[0]["rating"] = -300; keep = g.cmd; g.cmd = lambda name, a, test=True: (g.places[0].update(rating=-150) if name == "trees" else None) or keep(name, a, test)
         strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]}); self.assertEqual(g.posts[-1][1]["join"], 8)
@@ -539,6 +613,12 @@ class FirstLine(unittest.TestCase):
         g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; g.works[0]["produces"] = [[1, 160, 150]]; left = lambda: next((r[3] for r in world.World(g).routes() if r[1]["id"] == 0), 0); self.assertEqual(left(), 10)
         q.update(trouble="Plant does not accept Coal any more", refused=True); strategy.save(state); self.assertEqual(left(), 160); self.assertEqual(world.stranded(state["lines"]), {(0, 1)})
         state["lines"].append(q | {"id": 2, "trouble": "", "refused": False}); strategy.save(state); self.assertEqual(left(), 10)  # it has one
+
+    def test_the_day_since_which_nobody_takes_the_cargo_is_written_down(self):
+        g = self.two_mines(); real, no = accept.missing, [True]; accept.missing = lambda *a: no[0]; self.addCleanup(setattr, accept, "missing", real); self.addCleanup(setattr, accept, "widen", accept.widen); accept.widen = lambda *a: False
+        def look(**k): state = strategy.load(); q = state["lines"][0]; q.update(k); strategy.watch(g, state, None); return q.get("shut")
+        now = g.status()["tick"]; self.assertEqual(look(), now); self.assertEqual(look(shut=5), 5); no[0] = False; self.assertIsNone(look()); no[0] = True
+        self.assertEqual(look(trouble="Plant does not accept Coal any more", paid=strategy.day_of(g.status()) - 100), now - 100 * accept.DAY)  # noticed by an older version
 
     def test_a_rich_company_plans_its_routes_in_the_background(self):
         g = Island(); w_ = world.World(g); now = strategy._survey(g, w_, 9, self.said.append); self.assertTrue(now); strategy.PLANS.clear()
@@ -615,12 +695,33 @@ class FirstLine(unittest.TestCase):
         plan = json.loads((config.DATA / "line_1.json").read_text()); b = strategy.crew(g, 0, 0); b.use(plan)
         self.assertEqual([s for s in plan["steps"] if s["name"] == "track" and not b.exists(s)], [])
 
+    def test_a_line_that_moves_gets_no_trains_or_second_lane(self):
+        import move
+        g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; state = strategy.load()
+        self.assertTrue(strategy.train_options(world.World(g), state)); old = move.busy; move.busy = lambda: {state["lines"][0]["id"]}; self.addCleanup(setattr, move, "busy", old); self.assertEqual(strategy.train_options(world.World(g), state), [])
+
+    def test_nothing_that_ratings_offer_is_done_to_a_line_that_moves(self):
+        import move, options
+        g = self.single_line(); g.money = 300_000; state = strategy.load(); n = state["lines"][0]["id"]; tried = []
+        def swap(at, name, new): self.addCleanup(setattr, at, name, getattr(at, name)); setattr(at, name, new)
+        swap(options, "offered", lambda *a: [options.Option("trains", "2 more", 10_000, 9_000, 1, "ratings", {"line": n})]); swap(strategy, "attempt", lambda c, o, *a: tried.append(o.data["line"]) or True)
+        for busy, want in ({n}, []), (set(), [n]): tried.clear(); swap(move, "busy", lambda busy=busy: busy); strategy.grow(g, state, {}); self.assertEqual([x for x in tried if x == n][:1], want)
+
     def test_no_room_for_the_second_lane_keeps_the_single_line(self):
         g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         x, y = json.loads((config.DATA / "mainline_1.json").read_text())["lanes"]["back"][20][:2]; g.row(x, y)[0] = 0x30  # a house
+        near, strategy.planner.second_lane = strategy.planner.second_lane, lambda *a, **k: None; self.addCleanup(setattr, strategy.planner, "second_lane", near)
         old = g.cmd; g.cmd = lambda n, a, test=True: {"ok": False, "cost": 0, "error": "house in the way"} if [x, y] in (list(a.get("tile", ())), list(a.get("end", ()))) else old(n, a, test)
         strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
-        self.assertEqual((q["state"], q["double"], q["trains"], q["no_double"]), ("running", False, 1, True))
+        self.assertEqual((q["state"], q["double"], q["trains"], q["no_double"]), ("running", False, 1, strategy.day_of(world.World(g).status))); self.assertTrue(strategy.no_lane(world.World(g), q))
+
+    def test_the_second_lane_goes_around_a_house(self):
+        g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
+        x, y = json.loads((config.DATA / "mainline_1.json").read_text())["lanes"]["back"][20][:2]; g.row(x, y)[0] = 0x30
+        old = g.cmd; g.cmd = lambda n, a, test=True: {"ok": False, "cost": 0, "error": "house in the way"} if [x, y] in (list(a.get("tile", ())), list(a.get("end", ()))) else old(n, a, test)
+        strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]; self.assertEqual((q["state"], q["double"], "no_double" in q), ("running", True, False))
+        main, plan = (json.loads((config.DATA / f"{k}_1.json").read_text()) for k in ("mainline", "line")); self.assertNotIn([x, y], [p[:2] for p in main["lanes"]["back"]]); self.assertEqual(main["lanes"]["back"], plan["mainline"]["lanes"]["back"])
+        b = strategy.crew(g, 0, 0); b.use(plan); self.assertEqual([s for s in plan["steps"] if s["name"] == "track" and not b.exists(s)], [])
 
     def test_saves_a_little_for_a_much_better_line(self):
         g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)]), industry(5, "Bad mine", (100, 140), [(1, 30, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
@@ -668,6 +769,18 @@ class FirstLine(unittest.TestCase):
         rows = [((1, 0, mine, far, 100, offer(1000)), 0), ((1, 0, mine, near, 100, offer(900)), 0)]; strategy.save({'lines': [], 'goals': {'0': [3]}}); self.addCleanup(strategy.PLANS.clear)
         self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3])
         strategy.PLANS[0, 0, 1, 3] = (0, 'no flat free land'); self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3, 2])
+
+    def test_a_rich_company_goes_on_to_the_next_destination_when_the_best_ones_are_impossible(self):
+        g = Island(); g.money = 5_000_000; w_ = world.World(g); mine = {'id': 1, 'name': 'Mine'}; ends = [{'id': n, 'name': f'Place {n}'} for n in range(2, 7)]; offer = lambda net: argparse.Namespace(net=net)
+        rows = [(1000 - 200 * n, 0, mine, j, 100, offer(1000 - 200 * n)) for n, j in enumerate(ends)]; asked = []; old = strategy.rough, strategy.priced, strategy.PLACES; self.addCleanup(strategy.PLANS.clear); strategy.PLANS.clear()
+        def priced(c, world, grid, t, cargo, i, j, *_): asked.append(j['id']); strategy.PLANS[t, cargo, i['id'], j['id']] = 0, 'no flat free land'; return 'no flat free land'
+        def looks(goals, n):
+            strategy.save({'lines': [], 'goals': goals}); strategy.PLANS.clear(); out = []
+            for _ in range(n): asked.clear(); strategy.survey(g, w_, 9, self.said.append); out.append(max(asked))
+            return out
+        strategy.rough, strategy.priced, strategy.PLACES = lambda *a: rows, priced, 2
+        try: self.assertEqual(looks({}, 3), [3, 5, 6]); self.assertEqual(looks({'0': [5]}, 3), [3, 6, 5])  # and to the shared one when nothing clearly better is left
+        finally: strategy.rough, strategy.priced, strategy.PLACES = old
 
     def test_a_full_destination_gets_a_second_one(self):
         g = self.two_mines(); state = strategy.load(); w_ = world.World(g); memory = {}

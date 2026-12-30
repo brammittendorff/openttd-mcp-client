@@ -7,6 +7,8 @@ A council that is angry about felled trees refuses that. New trees make up for i
 import lines_base as w
 
 WAIT = 60      # days until the next try
+DAY = 74       # ticks
+LOST = 180     # days without acceptance after which the source may get another line, also when only an angry council is in the way
 ENOUGH = 8     # eighths: what the game asks for
 MOST = 20_000  # the price of one tile, also when the land is dear
 SPARE = 12     # below this a town station is made stronger before it is too late
@@ -86,7 +88,7 @@ def widen(c, world, line, crew, today, source=False):
         b = crew(c, MOST, world.reserve); b._buy({'name': 'station', 'args': args}, lambda: b._tile(tile)[0] >> 4 == 5)
         w.log(f"{line['a']} - {line['b']}: the station has one more tile at {tile} for {test['cost']:,}, so {does}"); line['paid'] = today; return True
     town = next((t for t in world.towns if 't%s' % t.get('id') == line.get('dst') and not source), None)
-    if not source: line['refused'] = not angry  # then the factory may get a line to another town
+    if not source: line['refused'] = not angry or world.status['tick'] - line.get('shut', world.status['tick']) >= LOST * DAY  # then the factory may get a line to another town
     if angry and not town: town = min(world.towns, key=lambda t: abs(t['tile'][0] - s['tile'][0]) + abs(t['tile'][1] - s['tile'][1]), default=None)
     if angry and town and (n := plant(c, world, town, crew)):
         line['widened'] = today - WAIT; w.log(f"{line['a']} - {line['b']}: the council of {town['name']} refuses another station tile ({town['rating']}), so {n} trees were planted there"); return False

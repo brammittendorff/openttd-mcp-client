@@ -186,7 +186,7 @@ reserve for running costs and interest, and repays once a full year has brought 
 
 **Stations without room.** When there is no land for platforms beside a busy factory, the station stands farther away and gets one joined tile beside
 it. A town whose houses changed may stop taking goods; then the station there also gets one more tile, after planting trees when the council refuses.
-The bot never pays a council. When nothing helps, the trains of that line rest in a depot and the factory may get a line to another town. A line whose
+The bot never pays a council. When nothing helps, the trains of that line rest in a depot and the factory may get a line to another town, after half a year at the latest. After a year those trains go to another line with the same cargo, or are sold when no line needs them and they are empty. A line whose
 trains are not paid for more than two round trips gets no more trains.
 
 **Renewal** (`trainbot/renewal.py`) is the plug-in of the growth loop that keeps the trains modern. Only one system replaces trains: the game itself.
@@ -198,6 +198,9 @@ number, and the bot would lose track of it.
 The bot adds the choices the game cannot make. It names a follower for an engine that is no longer sold, and lets the game swap engines or wagons of one line
 for better ones when that pays back. Only to make trains longer, it stops them in their depot, a third of the line at most; one that is left there
 is started again after a few days and reported in the log.
+
+`OTTD_LONGER=0` in `.env` stops the bot from making the platforms of running lines longer, `OTTD_ELECTRIC=0` from putting them under the wire. Trains are sold as
+too many only when the others can take all that is made, every rating of the line is 75% or more, no train load waits and none was bought within a year.
 
 Rails: for electric rail the track goes first, the old trains keep running on it. For monorail and maglev all trains of all lines that share the rails
 first gather in the depots. If the money for track and trains together is not there by then, they simply drive on. Otherwise the track is converted and
@@ -216,9 +219,11 @@ separate way in and out, and where the land or the town does not allow it. The l
 **Traffic jams** (`trainbot/jams.py`): the growth loop also looks every two game days for trains that block each other. Waiting for cargo, a
 platform or a breakdown is normal. For a real jam it takes one mild step at a time and looks at the result: start a stopped train that stands
 in the way, let a train leave with the load it has, lay a missing piece of track again, turn a train round, or pass a red signal when the client
-sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
-sold, and return when there is work. Trains of one line that run
-in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
+sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot.
+A train that rests goes back when cargo waits or the rating is low and nobody loads. Otherwise it goes to another line with the same cargo that can
+use and reach it, and after 90 days it is sold, also when its line was moved. Nothing is sold while cargo waits or below a rating of 75%, or with
+`OTTD_RENEW=0`. A train that you stopped yourself stays where it is. An engine
+that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
 and says where somebody has to look. A train that is lost first gets missing track repaired, then goes to the other end of its line when it can
 reach that, and after 60 days to a depot, where it is sold if it is worn out. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
@@ -226,12 +231,16 @@ reach that, and after 60 days to a depot, where it is sold if it is worn out. On
 often than it shrinks. A line where a 112 km/h train always loads stops at 69%: the rest comes from a statue in the town the station is named after (10%),
 a faster engine, or a train of less than three years old. The bot keeps an average of every source, says once a year why one stays under 75%, and buys
 a statue when the extra cargo of all its stations in that town pays it back. Where none loads for long or a heap lies it
-first makes the trains as long as the platforms allow, and adds trains when both stations can handle more; a line with one train then gets its second lane. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%.
+first makes the trains as long as the platforms allow, and adds trains when both stations can handle more; a line with one train then gets its second lane. Where that has no room it gets one to four passing places, so that three to nine trains fit on the single track. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%.
 Between towns trains normally leave with whoever is there; where a train fills before the next ones come, it gets the order to wait for a full load,
 so that one is loading most of the time (this needs a client built from the present source).
 It looks on every round: a rating that falls 8 points within 45 days, or a heap below 50% where nobody loads, sounds an alarm in the log and the line
 is checked for jams at once. Half a year after a remedy the log says what was expected and what came of it; one that did too little is not repeated there.
 Once a year one line sums up all sources. The aim is 80%, where industries grow most. `data/ratings.json` is its memory.
+
+A statue is bought only without a loan, with idle money, and when it should pay back within six years. A rich company may buy several in one year, and
+that year's result then drops by their price (about 140,000 each in the 1950s). In a test on one map, two games with statues and two without, 8 or 9 of them
+had earned their price back in just under four years.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.

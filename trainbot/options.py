@@ -105,10 +105,11 @@ def offered(c, world, state, memory, years=4):
     out = hooks(c, world, state, memory)
     import strategy
     for name in PROVIDERS:
-        if name == 'renewal' and not strategy.renews(state): continue
+        if name == 'renewal' and not strategy.renews(state) or name == 'longer' and not config.LONGER: continue
         if m := module(name, 'options', 'do'):
             for o in ask(name, 'options', c, state, *([years] if len(inspect.signature(m.options).parameters) > 2 else []), default=()):
                 if o.data.get('kind') == 'rail' and o.data['railtype'] != 1: continue  # under the wire the old trains run on; monorail and maglev cost half a year of income
+                if o.data.get('kind') == 'rail' and not config.ELECTRIC: continue
                 o.maker = name; out.append(o)
     return out
 

@@ -56,7 +56,7 @@ class PipeMixin:
         out['failures'].sort(key=lambda f: f['step']); return out
     def _batch(self, start, groups):
         """Post up to BATCH independent runs. Every tile is checked before and after; leftovers go one by one."""
-        self._check_stop(); steps = [s for g in groups for s in g]; done = set()
+        self._check_stop(); self._late(); steps = [s for g in groups for s in g]; done = set()
         try:
             self._load(steps)
             for i, s in enumerate(steps):
@@ -88,13 +88,16 @@ class PipeMixin:
             if id(s) in old: self.count['existing'] += 1
             elif id(s) in done: self.count['built'] += 1
             else: self.count[self._build_step(start + i, s)] += 1
+    def _late(self):
+        """Pieces of a halted look may still be on their way. Sent twice, the first ones would pass for the second."""
+        if getattr(getattr(self.c, 'queue', None), 'late', False): self.cache = None; self._through()
     def _through(self):
         try: settle(self.c)
         except Slow as e: raise Halt('slow', str(e)) from e
     def undo_batch(self, steps):
         """Remove our own open-line pieces of an abandoned plan."""
         for i in range(0, len(steps), BATCH):
-            part = steps[i:i + BATCH]; self._check_stop(); self._load(part); there = [s for s in part if self.exists(s)]; self.cache = None
+            part = steps[i:i + BATCH]; self._check_stop(); self._late(); self._load(part); there = [s for s in part if self.exists(s)]; self.cache = None
             cmds = [{'name': 'remove_track', 'args': {'tile': s['args']['tile'], 'track': s['args']['track']}} if s['name'] == 'track' else {'name': 'clear', 'args': {'tile': s['args']['tile']}} for s in there]
             if not cmds: continue
             st = self._guard(); self._log(event='post_many', cmds=cmds, cost=0, company=st['company'], server=st.get('server_address'))

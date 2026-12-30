@@ -26,7 +26,7 @@ The caller holds data/link.lock, like for every use of the link.
 import json, time
 from dataclasses import dataclass
 
-import builder, config, economy, jams, merge, planner, routes, stations
+import builder, config, economy, jams, merge, planner, routes, stations, workless
 import lines_base as w
 from bridge_client import Slow, seen
 from builder import DIRS, Halt, off
@@ -43,6 +43,8 @@ SLOW = 20         # seconds to wait for a batch of commands
 CROWD = .5        # what one more train on the track costs the others, as a part of its running costs
 FILL = 25         # days in which a longer train must fill
 MORE = 1.7        # so many times as long at once, or one wagon more
+GOOD = 75         # percent: with a lower rating at a station of the line no train is one too many
+LATELY = 365      # days after an extra train in which none is sold
 SPARE = 1.25      # fewer trains must be able to carry this much more than there is
 FEWER = .5        # smallest part of the trains of a line that longer ones may replace all of them with, at once
 DEPOT_ORDER = 1   # every line: load, pass the depot, unload
@@ -77,19 +79,31 @@ def worn(v):
 def usable(e, railtype): return bool(e['railtypes'] & (1 << railtype | (1 if railtype == ELECTRIC else 0)))  # the old trains also run under the wire
 
 
-def yearly(world, cargo, e, wagon, n, k, distance, made, pace=1):
-    """(income, running costs) a year of k equal trains on a line, with the same assumptions as economy.offers. pace: how many of the calculated trips they really make."""
+def rides(world, cargo, e, wagon, n, distance):
+    """(days for a round, days loaded) of a train with n wagons; None when it cannot get up the hills."""
     heads = 2 if e['dual'] else 1; load = wagon['capacity']; weigh = e['weight'] * heads
     full = wagon['weight'] + load * cargo['weight'] / 16 * (world.limits.get('freight_weight', 1) if cargo['freight'] else 1)
     e = dict(e, speed=min(e['speed'], wagon['speed'] or e['speed'])); slope = world.limits['slope']; tonnes = weigh + n * full
     up, flat = economy.speed_on(e, tonnes, min(tonnes, weigh + full), slope), economy.speed_on(e, tonnes, 0, slope)
-    if up < min(20, e['speed'] / 3): return 0, k * (e['running'] + n * wagon['running'])
+    if up < min(20, e['speed'] / 3): return None
     tiles = distance * 1.1; there = tiles / (economy.TILES_A_DAY * (.85 * flat + .15 * up) * .9); back = tiles / (economy.TILES_A_DAY * e['speed'] * .9)
     if world.limits['breakdowns']: slow = 1 + (100 - e['reliability']) / 400; there *= slow; back *= slow
-    trip = there + back + 8; away = max(0, trip / k - 4)
+    return there + back + 8, there
+
+
+def takes(world, cargo, e, wagon, n, k, distance):
+    """Units a year that k such trains can carry."""
+    r = rides(world, cargo, e, wagon, n, distance); return k * n * wagon['capacity'] * 365 / r[0] if r else 0
+
+
+def yearly(world, cargo, e, wagon, n, k, distance, made, pace=1):
+    """(income, running costs) a year of k equal trains on a line, with the same assumptions as economy.offers. pace: how many of the calculated trips they really make."""
+    costs = k * (e['running'] + n * wagon['running']); r = rides(world, cargo, e, wagon, n, distance)
+    if not r: return 0, costs
+    trip, there = r; e = dict(e, speed=min(e['speed'], wagon['speed'] or e['speed'])); away = max(0, trip / k - 4)
     rating = min(.95, max(.25, .75 - .0045 * away) + min(43, max(0, e['speed'] - 85) / 4) / 255)
-    carried = min(k * n * load * 365 / trip * pace, made * 12 * rating)
-    return economy.income(cargo, carried, distance, there + 4), k * (e['running'] + n * wagon['running'])
+    carried = min(k * n * wagon['capacity'] * 365 / trip * pace, made * 12 * rating)
+    return economy.income(cargo, carried, distance, there + 4), costs
 
 
 def speeds(world, cargo, e, g, n):
@@ -98,12 +112,28 @@ def speeds(world, cargo, e, g, n):
     return economy.speed_on(e, tonnes, 0, world.limits['slope']), economy.speed_on(e, tonnes, own + (n + 1) // 2 * full, world.limits['slope'])
 
 
-def fills(trains, n0, n, load, a_day, heap, before, after):
+def fills(trains, n0, n, load, a_day, heap, before, after, meets=0):
     """Is a longer train sure enough to do good? In 1951 one steam train with 12 instead of 4 oil wagons brought a rating of 68 down to 35%, where paper
     promised 89 (of 46 such cases 36 became worse, from 64 to 49% on average): it takes months to fill, crawls up the hills and is away all that time. So
     only for a line with more trains, a step at a time, only what fills soon at the rating of today (a_day; None: it does not wait for a full load) or
-    from a heap that lies there, and only when the engine is as fast with it. before, after: speeds(). ratings.py asks this too."""
-    return trains > 1 and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
+    from a heap that lies there, and only when the engine is as fast with it. before, after: speeds(). ratings.py asks this too, and knows meets: units that gather until the next train comes. When
+    that is more than the longer train takes, it finds its load there and waits for nothing, so then a line with one train may have it as well."""
+    there = meets and (load <= .8 * meets or load <= heap)
+    return (trains > 1 or there) and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load or there) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
+
+
+def loads(q, stations):
+    """[cargo, waiting, rating, ...] at each station where the line loads: between towns that is at both ends."""
+    return [g for i in q['stations'][:1 + isinstance(q['src'], str)] for s in stations if s['id'] == i for g in s.get('cargo', ()) if g[0] == q['cargo']]
+
+
+def tight(q, rows, trains, status):
+    """Why none of its trains is one too many, whatever paper says, or None. rows: loads()."""
+    if not rows: return 'nothing known about its cargo'
+    if (low := min(g[2] for g in rows)) < GOOD: return f'a rating of {low}%'
+    if (heap := max(g[1] for g in rows)) >= max((v['room'] for v in trains), default=1): return f'{heap} waiting'
+    if status['year'] * 365 + status['month'] * 30 + status['day'] - max([q.get('added', -10 ** 9), *q.get('adds', [])]) < LATELY: return 'a train bought in the last year'
+    return None
 
 
 class Line:
@@ -112,11 +142,14 @@ class Line:
         self.q, self.world, self.specs, self.railtype, self.plan = q, world, specs, railtype, _plan(q)
         rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
         self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = self.plan['stations'][0]['length'] * 16
-        lies, self.rating = next(((g[1], g[2] or 50) for s in world.stations if s['id'] == q['stations'][0] for g in s.get('cargo', ()) if g[0] == q['cargo']), (0, 50)); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
+        rows = loads(q, world.stations); self.tight = tight(q, rows, self.trains, world.status); self.queued = workless.queued(q, world.trains, world.stations)
+        lies, self.rating = max((g[1] for g in rows), default=0), min((g[2] or 50 for g in rows), default=50); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
         self.most = q.get('most', 99)  # ratings.py found that longer trains did harm here
         self.paces, self.short = {}, lies if lies >= 3 * full > 0 else None
         src = next((i for i in world.industries if i['id'] == q['src']), None)
         self.made = next((p[1] for p in src['produces'] if p[0] == q['cargo']), 0) if src else 0
+        if isinstance(q['src'], str):  # between towns: both ends load, so every trip is paid twice. Without this the cheapest and fewest trains always won
+            self.made = self.plan.get('supply') or 0; self.cargo = self.cargo | {'payment': 2 * self.cargo['payment']}
         if src and src.get('turns'): self.made = usual(src, q['cargo'])  # a factory works in batches: one good month says nothing
 
     def make(self, v):
@@ -169,7 +202,7 @@ class Line:
     def fresh(self, railtype, real, years=PAYBACK, rebuild=False):
         """The best other train for this line: (extra profit, price, engine, wagon, wagons, trains), or None. rebuild: nothing of the old train can stay."""
         e0, g0, n0 = self.usual
-        if g0 is None or not self.trains: return None
+        if g0 is None or not self.trains or not self.made: return None  # without cargo every plan is only cheaper than the last
         now, k0, best = self.net(e0, g0, n0, real), len(self.trains), None; ks = [k0] if rebuild else counts(k0)
         keep = [g0] if usable(g0, railtype) and g0['for_sale'] else []; new = self.cars(railtype)
         for g in keep + ([new] if new and new is not g0 else []):
@@ -208,12 +241,14 @@ class Line:
         """May k trains get this many wagons? See fills()."""
         e0, g0, n0 = self.usual
         if n <= n0: return True
+        if k >= len(self.trains) and self.queued: return False  # they wait for cargo already, so more room brings nothing
         waits = not isinstance(self.q['src'], str) or self.q['stations'][0] in self.q.get('waits', [])
         return fills(k, n0, n, n * g['capacity'], self.made * self.rating / 100 / 30.4 if waits else None, self.heap, speeds(self.world, self.cargo, e0, g0, n0), speeds(self.world, self.cargo, e, g, n))
 
     def enough(self, e, g, n, k):
         """Can k such trains do with fewer what all of them do now, with room to spare? Without it no train waits at the source, its rating falls and with it the cargo."""
         if k >= len(self.trains): return True
+        if self.tight or not self.made or economy.cover(takes(self.world, self.cargo, e, g, n, k, self.distance), self.made, 1) < 1: return False
         can = lambda *t: yearly(self.world, self.cargo, *t, self.distance, 10 ** 9)[0]; now = can(*self.usual, len(self.trains))
         return can(e, g, n, k) >= min(now, SPARE * yearly(self.world, self.cargo, e, g, n, k, self.distance, self.made)[0]) if self.short is None else can(e, g, n, k) >= now
 
@@ -235,6 +270,13 @@ def look(c, world, state):
     specs = {e['id']: e for e in c.call('engines', all=True)['engines']}
     types = c.call('railtypes', list=[q_plan['stations'][0]['tile'] for q_plan in map(_plan, qs)])['types']
     found = [Line(world, q, specs, t[1]) for q, t in zip(qs, types) if t and t[0] and q['cargo'] in world.cargos]
+    if any(isinstance(a.q['src'], str) for a in found):  # what the towns really gave says more than the guess from the year the line was built
+        import ratings
+        near = {}
+        for s in ratings.sources(c, world, state):
+            if s.made: near.setdefault(s.line['id'], []).append(s.made)
+        for a in found:
+            if isinstance(a.q['src'], str) and a.q['id'] in near: a.made = sum(near[a.q['id']]) / len(near[a.q['id']])
     long = {}  # the platforms at both ends count: a hooked line ends at the station of another line
     for q in qs:
         for i, p in zip(q['stations'], _plan(q)['stations'][:1 if q.get('hook') else 2]): long[i] = min(long.get(i, 99), p['length'])
@@ -264,7 +306,7 @@ def options(c, state, years=PAYBACK):
             gain, price, e, g, n, k = best
             out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {k} x {e['name']} with {n} {g['name']} instead of {len(a.trains)} x {e0['name']} with {n0}", price, gain, a.days,
                               data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n, 'trains': k}}}))
-        wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL)]
+        wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL) and (t != ELECTRIC or config.ELECTRIC)]
     save(memory); wired = rails(c, world, lines, wanted, busy, memory['real'], years, state, memory['refused'], {o.data['lines'][0]: o for o in out})
     under = {i for o in wired if o.data['railtype'] == ELECTRIC for i in o.data['lines']}  # these get their new trains together with the wire
     return [o for o in out if o.data['lines'][0] not in under] + wired
@@ -291,7 +333,8 @@ def network(c, grid, start):
     """Follow our own rails from a tile. grid: planner.grid_from_bridge."""
     h, width = grid['type'].shape; kind, m5, z = grid['type'] >> 4, grid['m5'], grid['z']; me = c.status()['company']
     def at(x, y): return 0 <= x < width and 0 <= y < h
-    def ours(x, y): return kind[y, x] in (builder.TILE_RAIL, builder.TILE_STATION, builder.TILE_BRIDGE) and grid['m1'][y, x] & 31 == me
+    def crosses(x, y): return kind[y, x] == builder.TILE_ROAD and m5[y, x] >> 6 == 1  # a town may lay a road over our track; it stays our track
+    def ours(x, y): return (kind[y, x] in (builder.TILE_RAIL, builder.TILE_STATION, builder.TILE_BRIDGE) or crosses(x, y)) and grid['m1'][y, x] & 31 == me
     def far(x, y, d):  # the other end of a bridge or tunnel, and the tiles in between
         bridge = m5[y, x] & 128; i, j, n = x + DIRS[d][0], y + DIRS[d][1], 0
         while at(i, j):
@@ -300,13 +343,14 @@ def network(c, grid, start):
     def shape(x, y):
         """(kind, pieces, edges, other end)"""
         k, m = kind[y, x], int(m5[y, x])
+        if k == builder.TILE_ROAD: return 'crossing', 1, EDGES[1 - (m & 1)], None  # the rails run across the road
         if k == builder.TILE_STATION: return 'station', 1, EDGES[m & 1], None
         if k == builder.TILE_BRIDGE:
             if m >> 2 & 3: return None
             end = far(x, y, m & 3); return end and ('bridge', (end[1] + 2) / 2, ((m & 3) + 2 & 3,), end[0])
         if m >> 6 == 3: return 'depot', 1, (m & 3,), None
         bits = [t for t in range(6) if m >> t & 1]; return 'track', len(bits), {e for t in bits for e in EDGES[t]}, None
-    seen, todo, crossing = {}, [tuple(start)], False
+    seen, todo = {}, [tuple(start)]
     while todo:
         t = todo.pop()
         if t in seen or not at(*t) or not ours(*t) or not (q := shape(*t)): continue
@@ -315,7 +359,6 @@ def network(c, grid, start):
         for d in q[2]:
             n = t[0] + DIRS[d][0], t[1] + DIRS[d][1]
             if not at(*n): continue
-            if kind[n[1], n[0]] == builder.TILE_ROAD and m5[n[1], n[0]] >> 6 == 1: crossing = True
             if ours(*n) and (s := shape(*n)) and (d + 2) % 4 in s[2]: todo.append(n)
     tiles = sorted(seen); types = {}
     for i in range(0, len(tiles), 4000):
@@ -323,7 +366,7 @@ def network(c, grid, start):
             if r and r[0]: types[t] = r[1]
     seen = {t: q for t, q in seen.items() if t in types}  # a station tile without rail, or not ours
     inside = lambda s: any((x, y) in seen for x in range(s['tile'][0], s['tile'][0] + s['w']) for y in range(s['tile'][1], s['tile'][1] + s['h']))
-    return Net(seen, types, [s['id'] for s in c.stations() if inside(s)], crossing)
+    return Net(seen, types, [s['id'] for s in c.stations() if inside(s)], any(q[0] == 'crossing' for q in seen.values()))
 
 
 def piece_price(c, net, target, busy=()):
@@ -646,6 +689,13 @@ def _surplus(c, b, q, mine, ready, job, memory, tick):
     i = str(q['id']); t = job['todo'][i]; gone = job.setdefault('gone', {}); sent = memory['sent']
     more = max(0, len(mine) - job['count'].get(i, len(mine)) + gone.get(i, 0)) if 'trains' in t else 0; goal = t.get('trains', len(mine)) + more; over = len(mine) - goal
     if over <= 0 or len(ready) < goal: return False
+    if why := tight(q, loads(q, c.stations()), mine, c.status()):  # looked at again now: the plan may be years old
+        kind = why.strip('0123456789% ')
+        if t.get('kept') != kind: t['kept'] = kind; w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many on paper, but there is {why}, so none is sold")
+        _follow(mine, memory); held = [v for v in ready if str(v['id']) in sent]
+        for v in held:
+            if v['stopped'] and v['in_depot']: _go(b, v['id'], memory)
+        return bool(held) and len(ready) == len(mine)  # one may still be on its way to the depot
     since = t.setdefault('ready', tick)
     if tick - since > 365 * DAY:
         t['trains'] = len(mine) - more; save(memory); w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they stay"); return False
@@ -811,12 +861,10 @@ def _successors(c, b, q, m, park, depot, job, memory):
             _post(b, 'sell', vehicle=v['id']); memory['sent'].pop(str(v['id']), None); job['sold'] = job.get('sold', 0) + v['value']
             if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'an old train was sold but is still there')
         if len(done) >= goal: return
-        before = {v['id'] for v in c.vehicles()}
-        def bought(): return next((v['id'] for v in c.vehicles() if v['id'] not in before and v['primary'] and v['tile'] == depot), None)
-        if done: b._buy({'name': 'clone', 'args': {'tile': depot, 'vehicle': done[0]['id'], 'share': True}}, bought); continue
+        if done: b._buy({'name': 'clone', 'args': {'tile': depot, 'vehicle': done[0]['id'], 'share': True}}, b._arrival(depot, like=done[0]['id'])); continue
         # An unfinished one from before an interruption is used again.
         vid = next((v['id'] for v in c.vehicles() if v['primary'] and v['tile'] == depot and v['stopped'] and v['engine'] == m['engine'] and not v['stops']), None)
-        if vid is None: vid = b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': m['engine']}}, bought)
+        if vid is None: vid = b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': m['engine']}}, b._arrival(depot, m['engine']))
         while sum(u[0] == m['wagon'] for u in b._vehicle(vid)['units']) < m['wagons']: _hang(c, b, vid, m['wagon'], q['cargo'])
         if not old: raise Halt('uncertain', 'no old train is left to take the orders from')
         _post(b, 'share_orders', vehicle=vid, **{'from': old[0]['id']})

@@ -19,7 +19,7 @@ OLD, NEW, HOST = [10, 11], [12, 2], [1, 2]
 class Game:
     """Old line 2 with one train, main line 1, and the hooked line 3 as soon as it is built."""
     def __init__(self):
-        self.day, self.posts, self.closed = 0, [], 0
+        self.day, self.posts, self.closed, self.far = 0, [], 0, set()  # far: trains that are not near a depot
         self.trains = [self.train(1, OLD, profit_last=20_000), self.train(9, HOST)]
         self.state = {'main': 1, 'lines': [{'id': 1, 'state': 'running', 'double': True, 'src': 5, 'dst': 6, 'cargo': 1, 'stations': HOST, 'a': 'M', 'b': 'P', 'expected': 1},
                                            {'id': 2, 'state': 'running', 'double': False, 'src': 7, 'dst': 8, 'cargo': 1, 'stations': OLD, 'a': 'Old mine', 'b': 'Q', 'expected': 30_000}]}
@@ -33,7 +33,9 @@ class Game:
         return types.SimpleNamespace(trains=[dict(v) for v in self.trains], status=self.status(), engines=[{'id': 1, 'speed': 100}], industries=[{'id': 7, 'produces': [[1, 100, 60]]}],
                                      stations=[{'id': i, 'tile': [0, 0], 'w': 1, 'h': 1} for i in (1, 2, 10, 11, 12)])
     def _post(self, cmd):
-        self.posts.append(cmd['name']); v = next(v for v in self.trains if v['id'] == cmd['args']['vehicle']); v['to_depot'] = not v['to_depot']
+        v = next(v for v in self.trains if v['id'] == cmd['args']['vehicle'])
+        if v['id'] in self.far: return {'ok': False, 'error': 'unable to find route to local depot'}
+        self.posts.append(cmd['name']); v['to_depot'] = not v['to_depot']; return {'ok': True}
     def _start(self, i): self.posts.append('start'); next(v for v in self.trains if v['id'] == i).update(stopped=False, in_depot=False, to_depot=False)
 
     def build(self, c, option, state, wait=False):
@@ -77,6 +79,20 @@ class Moving(unittest.TestCase):
         with self.assertRaises(Halt): self.g.pass_days(6)
         self.assertEqual(self.phase(), 'parking'); self.broken = 'failed'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.trains[0]['stopped']), ('undone', 'running', False))
 
+    def test_a_line_with_new_trains_is_not_judged_yet(self):
+        self.assertEqual(len(move.options(self.g, self.g.state)), 1); self.setUp(); self.g.trains.append(dict(self.g.trains[0], id=5, age=200, profit_last=0)); self.assertEqual(move.options(self.g, self.g.state), [])
+
+    def test_a_second_move_at_the_same_look_does_not_stop_the_other_work(self):
+        from builder import off
+        o = move.options(self.g, self.g.state)[0]; self.begin(); n = len(move.load()['moves'])
+        with self.assertRaises(Halt) as h: move.do(self.g, o, self.g.state)
+        self.assertFalse(off(h.exception, self.g)); self.assertEqual(len(move.load()['moves']), n)
+
+    def test_a_move_under_way_is_finished_although_no_new_one_may_begin(self):
+        self.addCleanup(setattr, move, 'MOVES', move.MOVES); self.begin(); move.MOVES = False; self.assertEqual(move.options(self.g, self.g.state), []); self.g.trains[0]['load'] = 0
+        self.g.pass_days(120); self.assertEqual(self.phase(), "trial"); self.g.pass_days(400, 80_000); self.assertEqual((self.phase(), self.old()), ('done', 'moved'))
+        self.setUp(); self.assertEqual(move.options(self.g, self.g.state), [])  # not a single one from the start
+
     def test_a_move_needs_more_trains_and_the_payback_counts_the_idle_time(self):
         o = move.options(self.g, self.g.state)[0]; self.assertAlmostEqual(o.payback, 60 / 70 + 60 / 365, places=3); self.assertIn('2 trains instead of 1', o.text)
         self.option.plan['own'] = True; self.assertAlmostEqual(move.options(self.g, self.g.state)[0].payback, 60 / 70 + 60 / 365 * (1 + 20 / 70), places=3)
@@ -106,6 +122,14 @@ class Moving(unittest.TestCase):
         guests[0].update(load=0, last_station=NEW[1]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.old()), (2, 'running'))  # the second new one has not had its load yet
         guests[1].update(load=50, last_station=OLD[0]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.phase()), (4, 'trial')); self.g.pass_days(150); self.assertEqual((self.phase(), self.old()), ('done', 'moved'))
 
+    def test_old_trains_far_from_a_depot_do_not_keep_the_cargo_for_ever(self):
+        self.begin(); m = move.load(); m['moves'][-1]['whole'] = True; move.save(m); new = move.line(self.g.state, 3); new['stations'] = [OLD[0], NEW[1]]
+        guests = [v for v in self.g.trains if v['stops'] == NEW]
+        for v in guests: v.update(stops=new['stations'], load=0, last_station=65535)
+        old = self.g.trains[0]; old['load'] = 0; self.g.trains.append(dict(old, id=100, loading=True, load=10, room=300)); self.g.far = {1}  # the empty one is refused, the one that has just begun to load goes
+        guests[0].update(load=0, last_station=NEW[1]); self.g.pass_days(30); self.assertTrue(self.g.trains[-1]['stopped']); self.assertFalse(old['stopped']); self.assertEqual(self.old(), 'running')
+        self.g.pass_days(move.HANDOVER); self.assertEqual(self.old(), 'moving'); self.g.far = set(); self.g.pass_days(30); self.assertEqual(self.phase(), 'trial')  # the second new one never had a load
+
     def test_a_train_that_is_never_seen_empty_goes_with_its_load(self):
         self.begin(); self.g.pass_days(120); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
 
@@ -120,8 +144,8 @@ class Moving(unittest.TestCase):
     def is_back(self): self.assertEqual((self.phase(), self.old(), self.g.closed, self.g.trains[0]['stopped'], self.g.state['lines'][2]['state']), ('undone', 'running', 1, False, 'parked'))
 
     def test_back_when_it_earns_less(self): self.trial(); self.g.pass_days(400, 10_000); self.is_back(); self.assertIn('earned', move.load()['moves'][0]['why'])
-    def test_back_when_a_train_stands(self): self.trial(); self.g.pass_days(60, 80_000, stand=(20,)); self.is_back(); self.assertIn('stands still', move.load()['moves'][0]['why'])
-    def test_a_standing_train_of_the_main_line_is_no_reason(self): self.trial(); self.g.pass_days(60, 80_000, stand=(9,)); self.assertEqual(self.phase(), 'trial')
+    def test_back_when_a_train_stands(self): self.trial(); self.g.pass_days(60, 80_000, stand=(20,)); self.assertEqual(self.phase(), 'trial'); self.g.pass_days(move.JAMMED, 80_000, stand=(20,)); self.is_back(); self.assertIn('stands still', move.load()['moves'][0]['why'])
+    def test_a_standing_train_of_the_main_line_is_no_reason(self): self.trial(); self.g.pass_days(180, 80_000, stand=(9,)); self.assertEqual(self.phase(), 'trial')
 
     def test_a_restart_during_the_trial_keeps_what_was_earned(self):
         self.trial(); self.g.pass_days(200, 80_000); move._watch.clear(); self.g.pass_days(200, 80_000); self.assertAlmostEqual(move.load()['moves'][0]['made'], 80_000, delta=4_000)
@@ -131,8 +155,8 @@ class Moving(unittest.TestCase):
         class Broken(real):
             def back(self): raise Halt('stopped', 'STOP')
         hook.Hook = Broken
-        with self.assertRaises(Halt): self.g.pass_days(60, stand=(20,))
-        self.assertEqual((self.phase(), self.old()), ('undoing', 'running')); hook.Hook = real; self.g.pass_days(3); self.is_back()
+        with self.assertRaises(Halt): self.g.pass_days(150, stand=(20,))
+        self.assertEqual((self.phase(), self.old()), ('undoing', 'running')); self.assertEqual(move.busy(), {2, 3}); hook.Hook = real; self.g.pass_days(3); self.is_back()
 
     def test_a_branch_that_cannot_be_built_changes_nothing(self):
         self.begin(); self.g.state['lines'][2]['state'] = 'given up'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.posts), ('undone', 'running', []))

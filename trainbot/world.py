@@ -51,7 +51,7 @@ class World:
         self.cargos = {q['id']: q for q in c.call('cargos')['cargos']}
         self.industries, self.towns = c.call('industries')['industries'], c.call('towns')['towns']
         self.bridges = c.call('bridges')['bridges']
-        r = c.call('companies'); self.companies, self.years = r['companies'], r['years']
+        r = c.call('companies'); self.companies, self.years, self.delivered = r['companies'], r['years'], r.get('delivered')
         self.limits, self.money, self.loan = s['limits'], s['money'], s['loan']
         # What the houses in the middle of each town take: enough of them must stand together before a station there accepts a cargo.
         middle = [[max(1, x - 1), max(1, y - 1), 3, 3] for x, y in (t['tile'] for t in self.towns)]
@@ -59,6 +59,7 @@ class World:
         self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
         f = config.DATA / 'renewal.json'; jobs = json.loads(f.read_text(encoding='utf-8')).get('jobs', []) if f.exists() else []
         self.renewing = {i for j in jobs for i in j['lines']}; self.wishes = {int(i): t for j in jobs for i, t in j.get('todo', {}).items()}  # what their trains become
+        self.midway = {i for j in jobs if s['tick'] - j.get('from', 0) < 365 * 74 for i in j['lines']}  # so new that their trains are still being changed or counted
         self.held = sum(max(0, j['price'] - j['spent']) for j in jobs)  # money that open renewals still need
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
 

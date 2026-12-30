@@ -13,6 +13,7 @@ os.environ.update(BOT_ENV=str(Path(BOX.name) / "none"), BOT_DATA=BOX.name, OTTD_
 import config
 import jams
 import options
+import economy
 import ratings as r
 import world
 from builder import Halt
@@ -142,7 +143,7 @@ class Remedies(Base):
         try: self.assertEqual(see(world.World(g), why), []); self.assertIn("a statue costs 100,000 for", why[7][0])
         finally: r.STATUE_YEARS = old
 
-    def trains(self, g, state): w_ = world.World(g); return r.more_trains(w_, state, r.sources(g, w_, state), {})
+    def trains(self, g, state): w_ = world.World(g); return r.more_trains(g, w_, state, r.sources(g, w_, state), {})
 
     def test_trains_where_a_heap_lies(self):
         g, state = Valley(trains=3, heap=1400, rating=41, made=300), self.line(); self.watched(g, state)
@@ -156,6 +157,14 @@ class Remedies(Base):
         try: self.assertEqual(self.trains(g, state), [])
         finally: jams.advice = old
         g = Valley(trains=12, heap=100, rating=35, made=100); self.watched(g, state); self.assertEqual(self.trains(g, state), [])  # a bunch
+
+    def test_trains_that_are_being_replaced_only_wait_when_there_is_room_enough(self):
+        g, state = Valley(trains=2, heap=1400, rating=41, made=300), self.line(); self.small(g, 1); self.watched(g, state); w_ = world.World(g); found = r.sources(g, w_, state); see = lambda why: r.more_trains(g, w_, state, found, why)
+        self.assertLess(economy.cover(found[0].capacity(), found[0].made), r.SHORT); o = see({})[0].data["offer"]; w_.renewing = w_.midway = {1}; why = {}
+        self.assertEqual(see(why), []); self.assertIn("its trains are being replaced first", why[7])  # other rails: nobody knows yet which train it becomes
+        w_.wishes = {1: {"engine": o.engine["id"], "wagon": o.wagon["id"], "wagons": 1}}; self.assertEqual(len(see({})), 1); short, r.SHORT = r.SHORT, 0
+        try: self.assertEqual(see({}), []); w_.midway = set(); self.assertEqual(len(see({})), 1)  # it takes more than a year: no reason to wait any longer
+        finally: r.SHORT = short
 
     def small(self, g, wagons):
         for v in g.fleet: v.update(room=30 * wagons, units=[[2, 1, 0]] + [[5, 1, 30]] * wagons)
@@ -206,7 +215,20 @@ class Remedies(Base):
     def test_a_second_train_brings_the_second_lane_with_it(self):
         g, state = Valley(trains=1, heap=60, rating=35, made=100), self.line(double=False, track_cost=30_000); self.watched(g, state); (o,) = self.trains(g, state)
         self.assertEqual(o.price, 30_000 + o.data["offer"].trains * o.data["offer"].train_cost); self.assertIn("second lane", o.text)
-        state["lines"][0]["no_double"] = True; self.assertEqual(self.trains(g, state), [])
+        import strategy as s_; state["lines"][0]["no_double"] = s_.day_of(world.World(g).status) - 100; self.assertEqual(self.trains(g, state), [])
+        state["lines"][0]["no_double"] = True; self.assertEqual(len(self.trains(g, state)), 1)  # an older note: something else may be possible by now
+        old, s_.add_trains = s_.add_trains, lambda *a: 0
+        try: r.do(g, o, state)
+        finally: s_.add_trains = old
+        self.assertFalse(r.notes().get("tried"))  # no lane, no train: there is nothing to judge
+
+    def test_far_too_few_trains_need_no_half_year_of_waiting(self):
+        s = Explain.source(self, trains=1, made=300, rating=30); today = 1000; n = {"today": today, "tried": [{"station": s.station, "kind": "trains", "day": today - int(s.trip) - 5}], "failed": {f"{s.station} trains": 900}}
+        self.assertLess(s.capacity(), .4 * 300 * 12); self.assertTrue(r.open_to(n, s, "trains")); n["tried"][0]["day"] = today - 5; self.assertFalse(r.open_to(n, s, "trains"))
+        s.made = 20; n["tried"][0]["day"] = today - 100; self.assertFalse(r.open_to(n, s, "trains"))
+
+    def test_one_train_gets_longer_only_when_its_load_lies_ready(self):
+        import renewal as m; ok = lambda **k: m.fills(1, 3, 5, 100, 2, 60, (60, 40), (60, 40), **k); self.assertFalse(ok()); self.assertFalse(ok(meets=110)); self.assertTrue(ok(meets=150))
 
 
 class Waiting(Base):
@@ -284,6 +306,18 @@ class Watching(Base):
         r.keep(r.notes() | {"tried": [{"station": 7, "cargo": 1, "line": 1, "kind": "better trains", "day": 0, "before": 40, "expected": 70}]}); self.assertFalse(r.open_to(r.notes(), s, "trains"))
         r.judge([s], 200); self.assertIn("something else comes next", self.said[-1]); n = r.notes(); self.assertFalse(r.open_to(n, s, "better trains")); self.assertTrue(r.open_to(n, s, "trains"))
         r.judge([s], 200 + r.REST); self.assertTrue(r.open_to(r.notes(), s, "better trains"))
+
+    def test_the_longest_single_part_sets_how_many_trains_help(self):
+        import passing
+        lane = [[x, 0, 0, 0, 0] for x in range(169)]; two = [[50, 57], [95, 105]]; self.assertAlmostEqual(passing.widest(lane, two), 64 / 169)
+        self.assertEqual(passing.longer(1, 1), 1); self.assertEqual(passing.longer(2, .38), passing.SLOWER); self.assertTrue(1.6 < passing.longer(4, 64 / 169) < 1.75)  # measured: 219 to 227 days instead of 135
+        self.assertAlmostEqual(4 / passing.longer(4, .4), 5 / passing.longer(5, .4))  # it is full: a fifth train carries nothing more
+
+    def test_new_trains_are_judged_from_the_day_they_came(self):
+        g, state = Valley(rating=41, heap=1400, trains=3), self.line(); self.watched(g, state); s = self.only(g, state); s.rating, s.seen = 45, 100; s.line = s.line | {"settle": {"more": 3}}
+        r.keep(r.notes() | {"tried": [{"station": 7, "cargo": s.cargo, "line": 1, "kind": "trains", "day": 0, "before": 40, "expected": 80}]}); r.judge([s], 400); self.assertEqual((len(r.notes()["tried"]), r.notes()["failed"]), (1, {}))
+        s.line = {k: v for k, v in s.line.items() if k != "settle"} | {"added": 410}; r.judge([s], 400 + r.CHECK); self.assertEqual(len(r.notes()["tried"]), 1)
+        r.judge([s], 411 + r.CHECK); self.assertEqual((r.notes()["tried"], list(r.notes()["failed"])), ([], ["7 trains"]))
 
     def test_why_nothing_is_done_and_the_line_of_the_year(self):
         g, state = Valley(rating=68, made=6), self.line(); g.loads = True; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])

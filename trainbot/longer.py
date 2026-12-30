@@ -60,7 +60,7 @@ def stretch(c, info, sid, longest, spread, kept=()):
 def further(c, world, state, info, sid, rt, most, spread, kept):
     """front.plan() for as many tiles as fit, or NoRoom. most: what is missing after the piece behind the platforms."""
     qs = [q for q in state['lines'] if sid in (q.get('stations') or ())]
-    if any(q['state'] != 'running' or q['id'] in world.renewing or q.get('trouble') or q.get('settle') for q in qs): return NoRoom('a line there is not running normally')
+    if any(q['state'] != 'running' or q['id'] in world.renewing or q.get('trouble') or q.get('settle') or q.get('loops') for q in qs): return NoRoom('a line there is not running normally')
     if any(v['stops'] not in [q['stations'] for q in qs] or v['orders'] != 3 for v in world.trains if sid in v['stops']): return NoRoom('other trains call there too')
     if 'job' in stations.notes().get(str(sid), {}): return NoRoom('it is being rebuilt')
     why = None
@@ -132,7 +132,9 @@ def do(c, option, state):
         info, _ = ends(state)[job['station']]; place = stations.Place(info)
         if info['length'] >= job['length']: continue  # done for another line that ends here too
         b.railtype = job['railtype']; r = b.build({'steps': job['steps']})
-        if r['status'] != 'done': raise Halt(r['status'], f"platforms at {info['town']}: {r.get('reason')}", tile=r.get('avoid'))
+        if r['status'] != 'done':
+            if r['status'] == 'failed': LATER.update({q: world.status['tick'] for q in option.data['lines']})  # the same plan would fail again next month
+            raise Halt(r['status'], f"platforms at {info['town']}: {r.get('reason')}", tile=r.get('avoid'))
         after = info | {'length': job['length'], 'tile': [int(k) for k in place.corner(range(-job['length'], 0), range(min(place.rows), max(place.rows) + 1))]}
         stations.record({'before': info, 'after': after}); n = stations.notes(); note = n.setdefault(str(job['station']), {})
         for k in ('land', 'shape', 'no_room'): note.pop(k, None)  # worked out for the old size
