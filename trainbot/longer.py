@@ -5,16 +5,23 @@ platforms. No train notices it, nothing is taken away, and a piece that is half 
 levelled by one step; whatever anybody else has built there stays. Both ends of a line must have the new length before it counts, because a
 train that sticks out over the points cannot leave again. The longer trains follow by themselves: renewal.py picks the best train for the platforms.
 
+Where something stands behind the platforms they grow towards the line instead, see front.py. That stops the trains there for a while, so it is
+done for few lines at a time, and only when longer trains earn it back or the money lies idle anyway.
+
 Stations with a separate way in and out are as long as they can be when they are built, see stations.py.
 """
 import json
 
-import builder, config, planner, renewal, stations
+import builder, config, front, planner, renewal, stations
 import lines_base as w
 from builder import Halt
 from options import Option
 from stations import NoRoom
 
+SMALL = .01   # part of the cash that a change without a calculated profit may cost, lost income included
+ATONCE = 3    # jobs that keep the trains of a line in their depots
+AGAIN = 180   # days before a line without room is looked at again
+LATER = {}    # {line: tick of the last refusal}
 SAID = set()  # reasons that are in the log already
 
 
@@ -50,36 +57,68 @@ def stretch(c, info, sid, longest, spread, kept=()):
     raise why or NoRoom('the platforms have their full length already')
 
 
+def further(c, world, state, info, sid, rt, most, spread, kept):
+    """front.plan() for as many tiles as fit, or NoRoom. most: what is missing after the piece behind the platforms."""
+    qs = [q for q in state['lines'] if sid in (q.get('stations') or ())]
+    if any(q['state'] != 'running' or q['id'] in world.renewing or q.get('trouble') or q.get('settle') for q in qs): return NoRoom('a line there is not running normally')
+    if any(v['stops'] not in [q['stations'] for q in qs] or v['orders'] != 3 for v in world.trains if sid in v['stops']): return NoRoom('other trains call there too')
+    if 'job' in stations.notes().get(str(sid), {}): return NoRoom('it is being rebuilt')
+    why = None
+    for k in range(min(front.MOST, most), 0, -1):
+        try: return front.plan(c, info, sid, rt, k, spread, kept)
+        except NoRoom as e: why = why or e
+    return why
+
+
 def options(c, state, years=4):
     import strategy
     from world import World
     if not strategy.renews(state): return []
-    world = World(c); memory = renewal.load(); at, longest, out, known = ends(state), strategy.full_length(world), [], {}; kept = strategy.reserved(world)
-    for a in renewal.look(c, world, state):
+    world = World(c); memory = renewal.load(); at, longest, out, known, moved = ends(state), strategy.full_length(world), [], {}, {}; kept = strategy.reserved(world)
+    spread = world.limits['station_spread']; waiting = sum(j['kind'] == 'front' for j in memory['jobs']) >= ATONCE; lines = renewal.look(c, world, state)
+    for a in lines:
         q = a.q; now = a.room // 16
-        if q['id'] in world.renewing or q.get('trouble') or now >= longest or any(s not in at for s in q['stations']): continue
+        if q['id'] in world.renewing or q.get('trouble') or now >= longest or any(s not in at for s in q['stations']) or world.status['tick'] - LATER.get(q['id'], -10 ** 9) < AGAIN * renewal.DAY: continue
         real = memory['real'].get(str(q['id']), .8); old = a.top(a.railtype, real); a.room = longest * 16; new = a.top(a.railtype, real)
         rich = strategy.swims(world)  # then they are made as long as they can be: a source that is served well grows, and the trains with it
         if not old or not new or new[0] <= old[0] and not (rich and a.made > 0): continue
-        jobs, room, cost, why = [], longest, 0, None
-        for sid in q['stations']:
-            info, rt = at[sid]
-            if info['length'] >= longest: continue
-            if sid not in known:
-                try:
-                    n, steps = stretch(c, info | {'railtype': rt}, sid, longest, world.limits['station_spread'], kept - set(map(tuple, stations.notes().get(str(sid), {}).get('land', ()))))
-                    known[sid] = n, steps, stations.price(c, steps, stations.unit_prices(c, stations.Land(c, stations.Place(info), 15), rt))
-                except NoRoom as e: known[sid] = e
-            if isinstance(known[sid], NoRoom): why = f"{info['town']}: {known[sid]}"; break
-            n, steps, p = known[sid]; jobs.append({'station': sid, 'length': n, 'steps': steps, 'railtype': rt}); room = min(room, n); cost += p
-        if why or room <= now:
+        best = None
+        for ahead in (False,) if waiting else (False, True):  # behind the platforms first; towards the line only when that gives more
+            jobs, fronts, room, cost, why = [], [], longest, 0, None
+            for sid in q['stations']:
+                info, rt = at[sid]; n = info['length']
+                if n >= longest: continue
+                own = kept - set(map(tuple, stations.notes().get(str(sid), {}).get('land', ())))
+                if sid not in known:
+                    try:
+                        m, steps = stretch(c, info | {'railtype': rt}, sid, longest, spread, own)
+                        known[sid] = m, steps, stations.price(c, steps, stations.unit_prices(c, stations.Land(c, stations.Place(info), 15), rt))
+                    except NoRoom as e: known[sid] = e
+                if isinstance(known[sid], NoRoom): why = why or f"{info['town']}: {known[sid]}"
+                else: n, steps, p = known[sid]; jobs.append({'station': sid, 'length': n, 'steps': steps, 'railtype': rt}); cost += p
+                if ahead and n < longest:
+                    if sid not in moved: moved[sid] = further(c, world, state, info, sid, rt, longest - n, spread, own)
+                    if isinstance(moved[sid], NoRoom): why = f"{why or info['town'] + ': one end stays short'}; {moved[sid]}"
+                    else: fronts.append(moved[sid]); cost += moved[sid]['price']; n += moved[sid]['k']
+                room = min(room, n)
+            if room > now and (best is None or room > best[2]): best = jobs, fronts, room, cost
+        if not best and waiting: continue  # towards the line was not looked at
+        if not best:
+            LATER[q['id']] = world.status['tick']
             text = f"longer platforms for {q['a']} - {q['b']}: no, {why or 'one end stays as short as it is'}"
             if text not in SAID: SAID.add(text); w.log(text)
             continue
-        a.room = room * 16; new = a.top(a.railtype, real)
-        if not new or (gain := new[0] - old[0]) <= 0 and not rich: continue
-        out.append(Option('longer platforms', f"{q['a']} - {q['b']}: platforms of {room} tiles instead of {now}, best with {new[4]} x {new[1]['name']} and {new[3]} {new[2]['name']}",
-                          cost, max(0, gain), a.days, 'longer', {'lines': [q['id']], 'jobs': jobs}, must=rich))
+        jobs, fronts, room, cost = best; a.room = room * 16; new = a.top(a.railtype, real)
+        if not new or (gain := new[0] - old[0]) <= 0 and not rich: LATER[q['id']] = world.status['tick']; continue
+        text = f"{q['a']} - {q['b']}: platforms of {room} tiles instead of {now}, best with {new[4]} x {new[1]['name']} and {new[3]} {new[2]['name']}"; data = {'lines': [q['id']], 'jobs': jobs}; must = rich
+        if fronts:
+            sids = {f['station'] for f in fronts}; there = [b for b in lines if sids & set(b.q['stations'])]
+            idle = sum(max(0, b.net(*b.usual, memory['real'].get(str(b.q['id']), .8))) * (1.5 * b.days + 30) / 365 for b in there)  # until the last train is in
+            must = rich and room >= now + 2 and cost + idle <= SMALL * world.money  # nobody stops trains for a single tile
+            if not must and gain * years <= cost + idle: LATER[q['id']] = world.status['tick']; continue
+            waiting = True  # one new one at a look
+            data |= {'kind': 'front', 'lines': [b.q['id'] for b in there], 'todo': {}, 'fronts': fronts}; text += f"; the trains of {len(there)} lines wait meanwhile, which costs about {idle:,.0f}"
+        out.append(Option('longer platforms', text, cost, max(0, gain), a.days, 'longer', data, must=must))
     return out
 
 
@@ -98,4 +137,9 @@ def do(c, option, state):
         stations.record({'before': info, 'after': after}); n = stations.notes(); note = n.setdefault(str(job['station']), {})
         for k in ('land', 'shape', 'no_room'): note.pop(k, None)  # worked out for the old size
         stations.keep(n); w.log(f"{info['town']}: platforms of {job['length']} tiles instead of {info['length']}")
+    if option.data.get('fronts'):  # behind the platforms is done; the rest is a job of its own, because it takes months
+        for f in option.data['fronts']:  # the station may just have grown at its other end
+            info = ends(state)[f['station']][0]; more = info['length'] - f['before']['length']; tile = stations.Place(info).corner(range(-info['length'], f['k']), (0, 1))
+            f['before'] = info; f['after'] = f['after'] | {'length': f['after']['length'] + more, 'tile': [int(t) for t in tile]}
+        renewal.do(c, Option(option.kind, option.text, sum(f['price'] for f in option.data['fronts']), option.gain, data={k: v for k, v in option.data.items() if k != 'jobs'}), state); return b.spent
     w.log(f'longer platforms done, spent {b.spent:,}'); return b.spent

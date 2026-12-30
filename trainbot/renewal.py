@@ -452,7 +452,7 @@ def _fleet(c, q): return [v for v in c.vehicles() if v['primary'] and v['stops']
 
 def _forgotten(c, memory):
     """The safety net: a train that we stopped and nobody works on any more drives again. True when there was one."""
-    held = {i for j in memory['jobs'] if j['kind'] == 'rail' and j.get('stage') != 'engines' for i in j['lines']}; done = False
+    held = {i for j in memory['jobs'] if j['kind'] == 'front' or j['kind'] == 'rail' and j.get('stage') != 'engines' for i in j['lines']}; done = False
     if not memory['sent']: return False
     tick, vs = c.status()['tick'], [v for v in c.vehicles() if v['primary']]; _follow(vs, memory)
     for i, r in list(memory['sent'].items()):
@@ -512,7 +512,8 @@ def _work(c, job, memory, state, reserve):
     left = job['price'] * 1.25 + 5_000 - job['spent']
     if left < 0 and job['kind'] == 'trains': job['from'] = -10 ** 9; left = 0  # it became dearer than planned: what is replaced stays, and the rules for the game are taken back
     b = _crew(c, left, reserve); b.job, b.memory = job, memory
-    try: status = {'trains': _trains, 'rail': _rail}[job['kind']](c, b, job, memory, state)
+    import front
+    try: status = {'trains': _trains, 'rail': _rail, 'front': front.work}[job['kind']](c, b, job, memory, state)
     except Halt as h:
         status = h.status
         if job.get('last') != h.reason: job['last'] = h.reason; w.log('renewal halted:', status, h.reason)
@@ -600,7 +601,11 @@ def _trains(c, b, job, memory, state):
 def _surplus(c, b, q, mine, job, memory, tick):
     """Longer trains need fewer engines: sell those too many first, the oldest, when they pass a depot empty. True while there are any left; after a year it is left at that."""
     t = job['todo'][str(q['id'])]; over = len(mine) - t.get('trains', len(mine)); sent = memory['sent']
-    if job['kind'] == 'rail' and job['railtype'] != ELECTRIC or over <= 0 or tick - job['from'] > 365 * DAY: return False
+    if job['kind'] == 'rail' and job['railtype'] != ELECTRIC or over <= 0: return False
+    if tick - job['from'] > 365 * DAY:  # the game now renews all that are left, so all of them have to be paid for; with a budget for half of them the last ones would stay short
+        kinds = _kinds(c); wish = _wish(t); each = lambda v: (v['engine'] != wish[0]) * kinds[wish[0]]['cost'] + wish[2] * kinds[wish[1]]['cost']
+        job['price'] += round(sum(sorted((each(v) for v in mine), reverse=True)[:over])); t['trains'] = len(mine); b.budget = job['price'] * 1.25 + 5_000 - job['spent']; save(memory)
+        w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they become longer too"); return False
     _follow(mine, memory)
     for v in [v for v in mine if v['stopped'] and v['in_depot'] and str(v['id']) in sent]:
         if over <= 0: _go(b, v['id'], memory); continue
@@ -609,9 +614,9 @@ def _surplus(c, b, q, mine, job, memory, tick):
         w.log(f"renewal: {q['a']} - {q['b']}: train {v['id']} is sold, {t['trains']} longer ones do the work of {job['count'][str(q['id'])]}")
     if over <= 0: return False
     free = min(over, max(1, len(mine) // 3)) - sum(r['line'] == q['id'] for r in sent.values()); plan = _plan(q)
-    for v in sorted(mine, key=lambda v: -v['age']):
+    for v in sorted(mine, key=lambda v: (not _passes_depot(v, plan), -v['age'])):  # it does not come back, so the way to the depot may be a long one
         if free <= 0: break
-        if str(v['id']) not in sent and not v['stopped'] and (not v['load'] or tick - job['from'] > 120 * DAY) and not v['loading'] and _passes_depot(v, plan): free -= _send(b, v, q['id'], memory, tick)
+        if str(v['id']) not in sent and not v['stopped'] and (not v['load'] or tick - job['from'] > 60 * DAY) and not v['loading'] and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
     return True
 
 
