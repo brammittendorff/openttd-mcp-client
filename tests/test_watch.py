@@ -184,7 +184,7 @@ class LookChecks(unittest.TestCase):
     def look(self, day, *trains, year=1):
         others = [train(100 + i, tile=[day, i], order=day % 2, last_station=day) for i in range(10)]
         go, notes = upkeep.look(self.state, {"tick": day * DAY, "year": year}, [*trains, *others], 90, 1000)
-        return go, [(k, i) for k, i, _ in notes if i < 100]
+        return go, [(k, i) for k, i, _ in notes if (i or 0) < 100]
 
     def test_stopped_long_enough(self):
         t = train(1, stopped=True, speed=0)

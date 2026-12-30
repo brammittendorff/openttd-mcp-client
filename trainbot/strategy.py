@@ -644,7 +644,8 @@ def build(c, line, state):
     if (missing := line['trains'] - len(ours)) > 0:
         # A template is copied and not counted as bought, so ask for exactly what is missing.
         t = b.trains(plan, missing, template=template(now, line, cap), stops=stops); w.log('trains', t['status'], t['trains'], t.get('reason', ''))
-        if t['status'] != 'done': raise Halt(t['status'], t.get('reason'))
+        if b.stuck: line['trains'] = len(trains_of(World(c), line)); w.log(f"{line['a']} - {line['b']} gets no more trains for now. The track stays, and the bot goes on with other work.")  # else it would halt here for ever
+        elif t['status'] != 'done': raise Halt(t['status'], t.get('reason'))
     line.pop('doubling', None); line.update(state='running', spent=line.get('spent', 0) + b.spent); save(state)
 
 
