@@ -1092,7 +1092,9 @@ def grow(c, state, memory):
                 if v['stopped'] and list(v['tile']) in [list(plan['stations'][0][k]) for k in ('depot', 'service') if plan['stations'][0].get(k)]: b._start(v['id'])
             q['adding'] = False; save(state)
     global MEANWHILE
-    def MEANWHILE(): more_trains(c, state, memory)
+    def MEANWHILE():
+        more_trains(c, state, memory)
+        if options.ask('ratings', 'look', c, state): memory.pop('looked', None)
     MEANWHILE(); s = c.status()
     if s['loan'] and s['money'] - s['loan'] > 2 * s['max_loan']: bank(crew(c, 0, 0), -s['loan']); s = c.status()  # the interest buys nothing any more
     money = s['money'] - s['loan']

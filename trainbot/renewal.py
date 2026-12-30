@@ -537,6 +537,7 @@ def _hang(c, b, vid, wagon, cargo):
 def _trains(c, b, job, memory, state):
     """Better trains on one line, or on every line under a new wire: first the game swaps the types, then we add the wagons that are missing."""
     kinds, tick, open_, left = _kinds(c), c.status()['tick'], False, []; over = tick - job['from'] > 3 * 365 * DAY or job.get('tries', 0) > 3
+    if job['kind'] == 'trains' and any(str(q['id']) in job['todo'] and q.get('trouble') and q.get('refused') for q in state['lines']): over = True  # nobody takes their cargo, so they never come empty past the depot
     for q in state['lines']:
         i = str(q['id'])
         if i not in job['todo']: continue

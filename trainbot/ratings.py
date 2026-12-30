@@ -131,14 +131,14 @@ def ends(q): return (0, 1) if isinstance(q['src'], str) else (0,)  # between tow
 
 def alarm(q, m, today, goods, mine, sid, renewing):
     """Has this source gone wrong just now? The averages would show it only months later."""
-    live = goods[2]; past = m['past'] = [p for p in m.get('past', []) if 0 <= today - p[0] <= WITHIN]; top = max([p[1] for p in past], default=live)
+    live = goods[2]; past = m['past'] = [p for p in m.get('past', [])[-1:] if today - p[0] >= 0] if m.get('past') and today - m['past'][-1][0] > WITHIN else [p for p in m.get('past', []) if 0 <= today - p[0] <= WITHIN]; top = max([p[1] for p in past], default=live)
     if not past or today - past[-1][0] >= 5: past.append([today, live])
     load = sum(v['room'] for v in mine) / len(mine) if mine else 0; poor = live < POOR and mine and goods[1] >= load and not any(v['loading'] and v['last_station'] == sid for v in mine)
     since = m['poor'] = m.get('poor') or today if poor else 0; fell = top - live >= FALL and live < AIM; stands = poor and today - since >= 10
     if m.get('alarm') and live >= max(m['alarm'][1] + FALL, POOR) and today - m['alarm'][0] >= 60: m.pop('alarm')  # it recovered, so the next fall is news
     if not (fell or stands) or m.get('alarm') and today - m['alarm'][0] < QUIET: return False
     m['alarm'] = [today, live]; m['days'] = min(m['days'], 20)  # what was before says little now
-    w.log(f"rating alarm {q['a']} - {q['b']}: " + (f'{live}% now, {top}% in the last {WITHIN} days' if fell else f'{live}%') + f', {goods[1]:,} waiting, {len(mine)} trains.' + (' Its trains are being replaced.' if q['id'] in renewing else ' Its trains are looked at now.'))
+    w.log(f"rating alarm {q['a']} - {q['b']}: " + (f'{live}% now, {top}% {today - min(p[0] for p in past if p[1] == top)} days ago' if fell else f'{live}%') + f', {goods[1]:,} waiting, {len(mine)} trains.' + (' Its trains are being replaced.' if q['id'] in renewing else ' Its trains are looked at now.'))
     return q['id'] not in renewing
 
 
