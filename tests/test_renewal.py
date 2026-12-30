@@ -413,6 +413,15 @@ class Renewal(unittest.TestCase):
         self.assertEqual(json.loads((config.DATA / "line_1.json").read_text())["railtype"], MONO)
         self.assertLessEqual(before - self.g.money, o.price); self.assertGreater(before - self.g.money, .8 * o.price)  # the price was known beforehand
 
+    def test_a_successor_or_its_wagon_may_have_number_0(self):
+        def posts(first, at):  # at: the bot dies at this command
+            self.setUp(); o = self.rails(MONO); self.g.next = first if first is not None else self.g.next
+            self.broken(at, o) if at else self.play(o); return [n for n, _ in self.g.posts]
+        buys = [i for i, n in enumerate(posts(None, 0)) if n == "buy"][:2]
+        for at in (0, buys[0] + 2, buys[1] + 2):
+            for first in (-1, -2):  # the engine or its first wagon
+                with self.subTest(first=first, at=at): self.assertEqual(posts(first, at), posts(None, at))
+
     def test_too_little_money_for_all_of_it_changes_nothing(self):
         o = self.rails(MONO); renewal.do(self.g, o, strategy.load()); self.g.money = int(o.price * .7); self.play()
         self.assertNotIn("convert", self.names()); self.assertFalse(self.g.halt); self.assertFalse(any(v["stopped"] for v in self.g.veh.values()))
