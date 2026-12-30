@@ -1,6 +1,6 @@
 # Working on this project
 
-A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows. `README.md` is the user's guide; read it first.
+A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows, Linux and macOS. `README.md` is the user's guide; read it first.
 
 ## Hard rules
 
@@ -31,15 +31,15 @@ file, or start it in the background.
 
 | Path | What |
 |---|---|
-| `client/` | Patch, `autolink.cpp` (the local link, 127.0.0.1 with a token) and the build scripts for the game client |
+| `client/` | Patch, `autolink.cpp` (the local link, 127.0.0.1 with a token), `linkview.cpp` (its read-only part) and the build scripts for the game client |
 | `trainbot/bot.py` | Command line. `planner.py` finds routes, `builder.py` and `lines*.py` build them, `bridge_client.py` talks to the client |
-| `trainbot/server.py` | MCP server. `player_game.py`, `game.py` and `ottd_mem.py` read the user's own game |
+| `trainbot/server.py` | MCP server. `player_game.py` picks the source: `game.py` and `ottd_mem.py` read the user's own game (Windows), `link_game.py` asks the bot's client. Both give the same answers: change them together |
 | `trainbot/live_view.*` | Live map |
 | `trainbot/watch.py` | `bot.cmd watch`: keeps the bot in the game. `autostart.cmd` runs it at sign-in |
 | `trainbot/jams.py` | Part of `play`: finds and clears traffic jams, says which lines get no more trains |
 | `trainbot/ratings.py` | Part of `play`: why a source has a low rating; statues and trains where they pay |
-| `start_bot.ps1`, `stop_bot.ps1` | Start and stop; the `.cmd` files call them and pick the bundled Python |
-| `package.ps1` | Makes the zip from `build\out`. `requirements-package.txt` pins the bundled libraries |
+| `trainbot/service.py` | Start and stop of the client. The `.cmd` and `.sh` files call the programs and pick the bundled Python |
+| `package.ps1`, `package.py` | Make the zip (Windows) or the archive (Linux, macOS) from `build/out`. `requirements-package.txt` pins the bundled libraries |
 | `data/`, `build/`, `.env` | Local only, ignored by Git |
 
 ## Test
@@ -51,6 +51,7 @@ client\build.ps1 -Vcpkg C:\vcpkg # only after a change in client\
 tests\smoke.ps1                  # server + bot from the zip on 127.0.0.1:3981; -GamePort and -LinkPort to change
 ```
 
-- `.github/workflows/build.yml` does all of this on a clean PC. A `v*` tag also makes a release, so only tag when the user asks.
+- Linux and macOS: `client/build.sh`, `package.py` and `tests/smoke.py`.
+- `.github/workflows/build.yml` does all of this on clean Windows, Linux and macOS computers. A `v*` tag also makes a release, so only tag when the user asks.
 - A hand-made `openttd.cfg` needs `[version]` with `ini_version = 8`, or the game ignores `private.cfg` and `secrets.cfg`.
 - After changing `requirements.txt`, update the exact versions in `requirements-package.txt`, including indirect ones.
