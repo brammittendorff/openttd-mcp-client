@@ -176,11 +176,6 @@ class Remedies(Base):
         g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.small(g, 5); self.watched(g, state); self.assertEqual(self.longer(g, state), [])
         g = Valley(trains=3, heap=20, rating=69, made=30); g.loads = True; self.watched(g, state); self.assertEqual(self.longer(g, state), [])
 
-    def test_no_longer_train_where_it_is_alone_fills_slowly_or_crawls(self):
-        s = Explain.source(self, trains=3, made=300, rating=68, heap=0); self.assertTrue(r.fits(s, 120, (60, 40), (60, 40)))
-        self.assertFalse(r.fits(s, 120, (60, 40), (60, 20))); self.assertFalse(r.fits(s, 120, (60, 40), (50, 40))); self.assertFalse(r.fits(s, 400, (60, 40), (60, 40)))
-        s.trains = 1; self.assertFalse(r.fits(s, 120, (60, 40), (60, 40)))  # 1951: one long steam train brought 68 down to 35%
-
     def test_the_old_length_again_where_longer_trains_did_harm(self):
         g, state = Valley(trains=3, heap=20, rating=35, made=100), self.line(); self.small(g, 4); self.watched(g, state); n = r.notes(); day = r.day_of(world.World(g).status)
         n["tried"] = [{"station": 7, "cargo": self.only(g, state).cargo, "line": 1, "kind": "better trains", "day": day - r.CHECK, "before": 68, "expected": 89, "was": [5, 2]}]; r.keep(n)

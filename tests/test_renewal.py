@@ -217,6 +217,16 @@ class Renewal(unittest.TestCase):
         with self.assertRaises(Halt) as h: renewal._convert(g, b, net, net.tiles, 2)
         self.assertEqual(h.exception.status, "waiting")
 
+    def test_no_longer_train_where_it_is_alone_fills_slowly_or_crawls(self):
+        ok = lambda trains=3, n=5, load=120, a_day=7, heap=0, after=(60, 40): renewal.fills(trains, 3, n, load, a_day, heap, (60, 40), after)
+        self.assertTrue(ok()); self.assertTrue(ok(load=400, heap=800)); self.assertTrue(ok(load=400, a_day=None))
+        for bad in ({"trains": 1}, {"n": 6}, {"load": 400}, {"after": (60, 20)}, {"after": (50, 40)}): self.assertFalse(ok(**bad), bad)
+        g = self.g; state = strategy.load(); q = state["lines"][0]; a = renewal.look(g, world.World(g), state)[0]; e, w_, n = a.usual; a.heap = 0
+        self.assertEqual((q["stations"][0] in q.get("waits", []) or not isinstance(q["src"], str)), True)
+        a.made, a.rating = 4000, 80; self.assertTrue(a.grows(e, w_, n + 1, 2)); self.assertFalse(a.grows(e, w_, n + 1, 1))
+        a.made = 5; self.assertFalse(a.grows(e, w_, n + 1, 2)); self.assertTrue(a.grows(e, w_, n, 1))
+        for best in (a.fresh(0, 1), a.top(0, 1)): self.assertTrue(best is None or n in best)  # both keep the length
+
     def test_trains_too_many_are_sold_only_after_enough_are_longer(self):
         renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; k = o.data["todo"]["1"]["trains"]; wish = renewal._wish(o.data["todo"]["1"]); self.assertLess(k, self.n); had, self.n = self.n, k; real = self.g.apply
         for v in self.g.veh.values(): v["load"] = 0

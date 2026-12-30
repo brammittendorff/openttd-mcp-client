@@ -40,6 +40,8 @@ DAY = 74          # ticks
 WORN = 40         # percent reliability below which a train that is half through its life is worn out
 SLOW = 20         # seconds to wait for a batch of commands
 CROWD = .5        # what one more train on the track costs the others, as a part of its running costs
+FILL = 25         # days in which a longer train must fill
+MORE = 1.7        # so many times as long at once, or one wagon more
 SPARE = 1.25      # fewer trains must be able to carry this much more than there is
 FEWER = .5        # smallest part of the trains of a line that longer ones may replace all of them with, at once
 DEPOT_ORDER = 1   # every line: load, pass the depot, unload
@@ -89,13 +91,27 @@ def yearly(world, cargo, e, wagon, n, k, distance, made, pace=1):
     return economy.income(cargo, carried, distance, there + 4), k * (e['running'] + n * wagon['running'])
 
 
+def speeds(world, cargo, e, g, n):
+    """Loaded, on the flat and with half of the train on a slope: (km/h, km/h). 0 when the engine cannot get it up at all."""
+    own = e['weight'] * (2 if e['dual'] else 1); full = g['weight'] + g['capacity'] * cargo['weight'] / 16 * (world.limits.get('freight_weight', 1) if cargo['freight'] else 1); tonnes = own + n * full
+    return economy.speed_on(e, tonnes, 0, world.limits['slope']), economy.speed_on(e, tonnes, own + (n + 1) // 2 * full, world.limits['slope'])
+
+
+def fills(trains, n0, n, load, a_day, heap, before, after):
+    """Is a longer train sure enough to do good? In 1951 one steam train with 12 instead of 4 oil wagons brought a rating of 68 down to 35%, where paper
+    promised 89 (of 46 such cases 36 became worse, from 64 to 49% on average): it takes months to fill, crawls up the hills and is away all that time. So
+    only for a line with more trains, a step at a time, only what fills soon at the rating of today (a_day; None: it does not wait for a full load) or
+    from a heap that lies there, and only when the engine is as fast with it. before, after: speeds(). ratings.py asks this too."""
+    return trains > 1 and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
+
+
 class Line:
     """A running line with its trains and what it takes to judge them."""
     def __init__(self, world, q, specs, railtype):
         self.q, self.world, self.specs, self.railtype, self.plan = q, world, specs, railtype, _plan(q)
         rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
         self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = self.plan['stations'][0]['length'] * 16
-        lies = next((g[1] for s in world.stations if s['id'] == q['stations'][0] for g in s.get('cargo', ()) if g[0] == q['cargo']), 0); full = max((v['room'] for v in self.trains), default=0)
+        lies, self.rating = next(((g[1], g[2] or 50) for s in world.stations if s['id'] == q['stations'][0] for g in s.get('cargo', ()) if g[0] == q['cargo']), (0, 50)); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
         self.most = q.get('most', 99)  # ratings.py found that longer trains did harm here
         self.paces, self.short = {}, lies if lies >= 3 * full > 0 else None
         src = next((i for i in world.industries if i['id'] == q['src']), None)
@@ -162,7 +178,7 @@ class Line:
                 own = e['length'] * (2 if e['dual'] else 1)
                 for n in range(n0, min(self.most, int((self.room - own) // g['length'])) + 1):
                     for k in ks:
-                        if e['id'] == e0['id'] and g is g0 and n == n0 or not self.enough(e, g, n, k): continue
+                        if e['id'] == e0['id'] and g is g0 and n == n0 or not self.grows(e, g, n, k) or not self.enough(e, g, n, k): continue
                         price = self.price(e, g, n, k, rebuild)
                         # What counts is the wear of new against old, and an engine that is due would have to be bought anyway.
                         wear = 0 if e['id'] == e0['id'] else k * e['cost'] / life(e) - (k0 * e0['cost'] / life(e0) if e0['for_sale'] else 0)
@@ -182,10 +198,17 @@ class Line:
                 if not pulls(e, railtype): continue
                 for n in range(n0, max(n0, min(self.most, int((self.room - own) // g['length']))) + 1):
                     for k in ks:
-                        if not self.enough(e, g, n, k): continue
+                        if not self.grows(e, g, n, k) or not self.enough(e, g, n, k): continue
                         value = self.net(e, g, n, real, k) - k * (e['cost'] / life(e) + n * g['cost'] / 15 + CROWD * e['running'])
                         if best is None or value > best[0]: best = value, e, g, n, k
         return best
+
+    def grows(self, e, g, n, k):
+        """May k trains get this many wagons? See fills()."""
+        e0, g0, n0 = self.usual
+        if n <= n0: return True
+        waits = not isinstance(self.q['src'], str) or self.q['stations'][0] in self.q.get('waits', [])
+        return fills(k, n0, n, n * g['capacity'], self.made * self.rating / 100 / 30.4 if waits else None, self.heap, speeds(self.world, self.cargo, e0, g0, n0), speeds(self.world, self.cargo, e, g, n))
 
     def enough(self, e, g, n, k):
         """Can k such trains do with fewer what all of them do now, with room to spare? Without it no train waits at the source, its rating falls and with it the cargo."""
