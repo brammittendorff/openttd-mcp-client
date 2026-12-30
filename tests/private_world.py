@@ -14,6 +14,12 @@ ROOT = Path(__file__).resolve().parent.parent
 HIDDEN = {'creationflags': 0x08000000} if os.name == 'nt' else {}  # CREATE_NO_WINDOW
 
 
+def unseen():
+    """A server opens a console of its own; this keeps that window hidden from its start."""
+    if os.name != 'nt': return {}
+    s = subprocess.STARTUPINFO(); s.dwFlags |= subprocess.STARTF_USESHOWWINDOW; s.wShowWindow = 0; return HIDDEN | {'startupinfo': s}
+
+
 def config(path, sections):
     path.write_text(''.join(f'[{k}]\n' + ''.join(f'{a} = {b}\n' for a, b in v.items()) for k, v in sections.items()))
 
@@ -43,7 +49,7 @@ def start(a):
     config(s / 'openttd.cfg', sections)
     env = {**os.environ, 'OTTD_TEST_SPEED': str(a.speed), 'OTTD_BRIDGE_PORT': ''}
     p = subprocess.Popen([a.server_exe, '-D', f'127.0.0.1:{a.port}', '-c', str(s / 'openttd.cfg'), '-x', '-g'] + (['%s' % a.load] if a.load else []) + ['-G', str(a.seed)],
-                         cwd=Path(a.server_exe).parent, env=env, stdin=subprocess.DEVNULL, stdout=open(d / 'server.log', 'a'), stderr=subprocess.STDOUT, **HIDDEN)
+                         cwd=Path(a.server_exe).parent, env=env, stdin=subprocess.DEVNULL, stdout=open(d / 'server.log', 'a'), stderr=subprocess.STDOUT, **unseen())
     (d / 'server.pid').write_text(str(p.pid)); time.sleep(a.wait)
     client(d, a.exe, a.port, a.bridge, a.company)
     (d / 'bot.env').write_text(f'OTTD_SERVER=127.0.0.1:{a.port}\nOTTD_COMPANY=1\nOTTD_BRIDGE_PORT={a.bridge}\nBOT_DATA={d}\n')
