@@ -81,6 +81,13 @@ class Workless(base.Jams):
     def test_trains_of_a_moved_line_are_found_and_sold(self):
         self.moved(); self.g.train(5, [12, 12], stopped=True, in_depot=True, units=[[7, 1, 0], [9, 1, 60]], length=48); self.days(6); self.assertEqual(jams.parked(), {5}); self.days(95); self.assertEqual(self.names(), ['sell'])
 
+    def test_the_branch_of_a_move_that_was_undone(self):
+        self.moved('undone'); self.line['state'] = 'running'; o = self.state['lines'][1]; o['state'] = 'parked'
+        self.g.train(5, [12, 12], stopped=True, in_depot=True, stops=o['stations'], units=[[7, 1, 0], [9, 1, 60]], length=48); self.days(6); self.assertEqual(jams.parked(), {5})
+
+    def test_nobody_else_parks_trains_while_a_move_does(self):
+        for phase, busy in (('parking', {1, 2}), ('changing', {1, 2}), ('undoing', {1, 2}), ('trial', set()), ('done', set())): self.moved(phase); self.assertEqual(jams.renewing(), busy, phase)
+
     def test_not_before_the_move_is_closed(self): self.moved('trial'); self.g.train(5, [12, 12], stopped=True, in_depot=True); self.days(200); self.assertEqual(self.g.sent, []); self.assertEqual(jams.parked(), set())
 
     def log(self, *rows):

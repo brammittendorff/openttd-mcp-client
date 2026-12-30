@@ -371,9 +371,9 @@ def follow(m, V):
 
 
 def renewing():
-    """Lines whose trains renewal.py is working on: it stops some in a depot itself, so nobody else puts trains aside there."""
-    import renewal
-    return {i for j in renewal.load()['jobs'] for i in j['lines']}
+    """Lines whose trains renewal.py or move.py is working on: they stop some in a depot themselves, so nobody else puts trains aside there."""
+    import move, renewal
+    return {i for j in renewal.load()['jobs'] for i in j['lines']} | {i for q in move.load()['moves'] if q['phase'] in ('parking', 'changing', 'undoing') for i in (q['old'], q['new'])}
 def crew_of(line, V): return [v for v in V.values() if v['stops'] == line['stations'] and not v['stopped'] and not (v['to_depot'] and str(v['id']) in load().get('parked', {}))]
 
 

@@ -130,7 +130,7 @@ def find(m, V, state, tick):
     """Trains that stand stopped in a depot and are in nobody's notes."""
     import jams, move, renewal
     memory = renewal.load(); sent = {int(i) for i in memory['sent']}; busy = {i for j in memory['jobs'] for i in j['lines']} | move.busy(); known = jams.parked() | {int(i) for i in m['parked']} | sent
-    lines = {tuple(q['stations']): q for q in state['lines'] if q.get('stations')}; seen = m.setdefault('stood', {}); done = {i for x in move.load()['moves'] for i, phase in ((x['old'], 'done'), (x['new'], 'undone')) if x['phase'] == phase}
+    lines = {tuple(q['stations']): q for q in state['lines'] if q.get('stations')}; seen = m.setdefault('stood', {}); done = {i for x in move.load()['moves'] for i, phase in ((x['old'], 'done'), (x['old'], 'closed'), (x['new'], 'undone')) if x['phase'] == phase}
     for i in [i for i in seen if int(i) not in V or not V[int(i)]['stopped']]: del seen[i]
     ask = []
     for i, v in V.items():
