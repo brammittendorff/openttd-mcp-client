@@ -205,6 +205,12 @@ class Renewal(unittest.TestCase):
         for v in self.g.veh.values(): v["load"] = 0
         self.play(o); self.assertEqual((len(self.healthy()), len(self.g.sold)), (k, had - k))
 
+    def test_longer_platforms_and_the_wire_can_be_switched_off(self):
+        self.g.modern = True; self.g.gone = {3, 11, 15}; self.assertTrue(self.options("better rails")); old = config.ELECTRIC, config.LONGER; self.addCleanup(lambda: (setattr(config, "ELECTRIC", old[0]), setattr(config, "LONGER", old[1])))
+        config.ELECTRIC = config.LONGER = False; self.assertFalse([o for o in self.options("better rails") if o.data["railtype"] == 1])
+        asked, ask = [], options.ask; options.ask = lambda name, *a, **k: asked.append(name) or k.get("default"); self.addCleanup(setattr, options, "ask", ask)
+        options.offered(self.g, world.World(self.g), strategy.load(), {}); self.assertNotIn("longer", asked); self.assertIn("ratings", asked)
+
     def test_no_command_is_sent_while_others_wait(self):
         g = self.g; g.modern = True; net = renewal.network(g, renewal.planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])), strategy_line()["tile"]); b = renewal._crew(g, 10 ** 7, 0); b.job, b.memory = {"spent": 0}, {"jobs": [], "sent": {}}
         call, open_, most = g.call, [], []

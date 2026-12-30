@@ -51,7 +51,7 @@ class World:
         self.cargos = {q['id']: q for q in c.call('cargos')['cargos']}
         self.industries, self.towns = c.call('industries')['industries'], c.call('towns')['towns']
         self.bridges = c.call('bridges')['bridges']
-        r = c.call('companies'); self.companies, self.years = r['companies'], r['years']
+        r = c.call('companies'); self.companies, self.years, self.delivered = r['companies'], r['years'], r.get('delivered')
         self.limits, self.money, self.loan = s['limits'], s['money'], s['loan']
         # What the houses in the middle of each town take: enough of them must stand together before a station there accepts a cargo.
         middle = [[max(1, x - 1), max(1, y - 1), 3, 3] for x, y in (t['tile'] for t in self.towns)]

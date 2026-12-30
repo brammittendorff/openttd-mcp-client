@@ -592,7 +592,7 @@ static json BridgeBridges()
 /** Money of our company per year (this year first), and the public figures of every company. */
 static json BridgeCompanies()
 {
-	json rows = json::array(), years = json::array();
+	json rows = json::array(), years = json::array(), delivered = json::array();
 	for (const Company *c : Company::Iterate()) {
 		uint trains = 0;
 		for (const Vehicle *v : Vehicle::Iterate()) if (v->owner == c->index && v->IsPrimaryVehicle()) trains++;
@@ -607,8 +607,10 @@ static json BridgeCompanies()
 			for (size_t i = 0; i < std::size(names); i++) year[names[i]] = -static_cast<int64_t>(e[static_cast<ExpensesType>(i)]); // the game books income as a negative cost
 			years.push_back(std::move(year));
 		}
+		delivered.push_back(static_cast<int64_t>(c->cur_economy.delivered_cargo.GetSum<OverflowSafeInt64>())); // units, this quarter first
+		for (size_t i = 0; i < std::min<size_t>(4, c->num_valid_stat_ent); i++) delivered.push_back(static_cast<int64_t>(c->old_economy[i].delivered_cargo.GetSum<OverflowSafeInt64>()));
 	}
-	return {{"ok", true}, {"companies", std::move(rows)}, {"years", std::move(years)}};
+	return {{"ok", true}, {"companies", std::move(rows)}, {"years", std::move(years)}, {"delivered", std::move(delivered)}};
 }
 
 static json BridgeTowns()
