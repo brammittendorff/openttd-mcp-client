@@ -206,11 +206,12 @@ def main_line(c, world, mainline, grid):
     return M
 
 
-def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=None):
+def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=None, goal=None):
     """What can be hooked onto this main line now, best first: a list of Option, at most one per source.
 
     sources: industry rows or ids; None = every source without a station of ours. As much as possible goes to the shared end station; another
     destination is chosen only when it is worth SHARED times as much, and `reason` then gives both figures. Reads only.
+    goal: id of an end station; only that destination is planned, also when it earns little. For gather.py, which judges all lines together.
     whole: {source id: Own or None} for sources whose present transport by us will stop, so that everything they make counts; with Own their station is kept. A quick estimate for every source comes first; only the best `most` of them are really planned and priced.
     """
     import strategy
@@ -248,6 +249,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
         if off(i) > FAR: say(f"{i['name']}: {off(i)} tiles from the main line, too far"); continue
         jobs = [(guess(cargo, i, amount, spot[e], space[e], True), True, to_b, next((j for j in users if j['id'] in ends[e]), {'id': None, 'name': names[e]}), None, space[e])
                 for e, to_b in ((M.a, False), (M.b, True)) if cargo in takes[e]]
+        if goal is not None: jobs = [(max(1, j[0]), *j[1:]) for j in jobs if (M.b if j[2] else M.a) == goal]; users = []
         known = {j[3]['id'] for j in jobs}; ours = max((j[0] for j in jobs), default=0); long = max(space.values())
         for j in users:
             if j['id'] in known or off(j) > 40 or (d := ahead(M, near(i), near(j))) is None: continue
@@ -266,7 +268,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
             if room < 1: say(f'{name}: {busy.full}'); continue
             o = Option(cargo, i, j, S, [o for o in economy.offers(world, rt, cargo, amount, far, r['round_trip'] / 2, lambda double: S['cost'] if double else 10 ** 9, L, room)
                                         if o.double and o.engine['speed'] >= speed], shared)
-            if not o.offer or o.profit <= 0: say(f"{name}: would not earn back its price of about {S['cost']:,}, or there is not enough money"); continue
+            if not o.offer or o.profit <= 0 and goal is None: say(f"{name}: would not earn back its price of about {S['cost']:,}, or there is not enough money"); continue
             S.update(cargo=cargo, amount=round(amount), distance=far); found.append(o)
         if not found: continue
         best = max(found, key=lambda o: o.offer.worth); ours = max((o for o in found if o.shared), key=lambda o: o.offer.worth, default=None)
