@@ -207,6 +207,7 @@ class Later(Exception):
 
 
 AHEAD = {}          # (rail type, cargo, source, destination, length, attempt) -> the future of its plan, until the route has its price
+IDLE, LASTS = 15, 15  # this many times the largest loan is more than the company can use; years that an engine lasts
 PLACES = 3          # destinations of one source that a rich company really plans
 THREADS = 2         # so the computer stays usable
 POOL = concurrent.futures.ThreadPoolExecutor(THREADS)
@@ -699,6 +700,16 @@ def patience(world):
     return 4 if have < 3 else 8 if have < 6 else 12  # a train runs for 15 years, track lasts
 
 
+def swims(world):
+    """So much money that nothing can be built with it: then it is better spent on anything that earns a little than kept."""
+    return world.spendable > IDLE * world.most_loan
+
+
+def limit_for(world, o):
+    """The years in which this option must earn its price back. What makes existing lines better may take as long as it lasts when money lies idle."""
+    return LASTS if o.maker in ('renewal', 'stations') and swims(world) else patience(world)
+
+
 def day_of(s): return s['year'] * 365 + s['month'] * 30 + s['day']
 def trains_of(world, line):
     if any('stops' not in v for v in world.trains): raise Halt('refused', 'the bot client is too old to tell which train runs where: build it again')
@@ -1018,7 +1029,7 @@ def turned_down(world, memory, o): return day_of(world.status) - memory.get('fai
 
 def attempt(c, o, state, memory):
     """Carry out an option. When it does not work it rests for two months and something else gets the money."""
-    w.log(f'{o.text}: about {o.price:,.0f}, earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.')
+    w.log(f'{o.text}: about {o.price:,.0f}, ' + (f'needed, though it earns only about {o.gain:,.0f} a year.' if o.must else f'earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.'))
     try: options.do(c, o, state) if o.maker else add_trains(c, o, state); return True
     except Halt as h:
         if h.status in ('stopped', 'refused'): raise
@@ -1098,12 +1109,12 @@ def grow(c, state, memory):
     if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
         done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]
         world = World(c)
-    found = more + [o for o in [*options.offered(c, world, state, memory, patience(world)), *options.ask(None, same_pace, c, world, state, default=())] if not turned_down(world, memory, o) and not moved & set(o.data.get('lines', ()))]
+    found = more + [o for o in [*options.offered(c, world, state, memory, LASTS if swims(world) else patience(world)), *options.ask(None, same_pace, c, world, state, default=())] if not turned_down(world, memory, o) and not moved & set(o.data.get('lines', ()))]
     if rich:  # one look takes a month of the game: all good trains at once, then one piece of building on the lines there are, then new lines
         found = [o for o in found if o not in more]; busy = {o.data['line'] for o in done}; one = 0
         for o in sorted(found, key=lambda o: o.payback):
             lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.kind == 'better trains'
-            if o.payback >= patience(world) or o.price * 1.03 + 1_000 > World(c).spendable or lines & busy or not trains and one: continue
+            if o.payback >= limit_for(world, o) or o.price * 1.03 + 1_000 > World(c).spendable or lines & busy or not trains and one: continue
             if attempt(c, o, state, memory): done.append(o); busy |= lines; one += not trains
         quiet = []; world = World(c)
         if not one: options.ask('stations', 'reserve', c, state); done += [1] * bool(spread_out(c, world, state, memory))
