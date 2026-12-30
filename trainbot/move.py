@@ -39,7 +39,19 @@ ASK, AGAIN = 2, 360  # lines planned in one look; days before a refused one is l
 _watch = {}        # one Watch per move; a restarted bot begins a new one
 
 
+MOVES = True  # False: a line that runs stays where it is. Only new sources join a main line; a move that is under way is still finished or undone
 LOADED = 40  # days
+JAMMED = 120  # days a train may stand before its move goes back: jams.py clears queues at a station all lines use, and going back costs a year
+HANDOVER = 120  # days after the first delivery in which the old trains leave one by one. Then all go: while they take the cargo the last new ones never get a load
+def call_in(b, vs, most):
+    """Send up to `most` of these trains to a depot. How many really go: the game refuses a train that is not near one. Empty ones go first,
+    then those that have just begun to load, because the depot lies beside the way out of the station."""
+    ready = [v for v in vs if not v['stopped'] and not v['to_depot']]; went = 0
+    for v in [v for v in ready if not v['load'] and not v['loading']] + sorted((v for v in ready if v['loading'] and v['load'] < .5 * v.get('room', 0)), key=lambda v: v['load']):
+        if went < most and b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}}).get('ok'): went += 1
+    return went
+
+
 OVER = 'done', 'undone', 'closed'  # closed: the source is gone, see gather.closures
 def path(): return config.DATA / 'moves.json'
 def load(): return json.loads(path().read_text(encoding='utf-8')) if path().exists() else {'moves': [], 'asked': {}}
@@ -64,6 +76,12 @@ def earns(world, q):
     return sum(v['profit_last'] for v in full) * len(vs) / len(full) if full else q['expected']
 
 
+def young(world, q):
+    """Has a train of this line not run all of last year? Then nobody knows what the line earns, and earns() is far too low for one that has just grown:
+    55,657 a year was assumed for a mine that had made 107,043, and it was moved to a place where it earned less."""
+    return any(v['age'] < 365 + 31 * (world.status['month'] - 1) + world.status['day'] for v in trains(world, q))
+
+
 def movable(world, state, m):
     """Lines worth planning, most left-behind cargo first: [(line, earns now)]."""
     import strategy
@@ -71,7 +89,7 @@ def movable(world, state, m):
     gone = {q['old'] for q in m['moves']}
     for q in state['lines']:
         if q['state'] != 'running' or q.get('trouble') or q.get('settle') or q['id'] in getattr(world, 'renewing', ()): continue
-        if q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q): continue
+        if q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q) or young(world, q): continue
         if day - m['asked'].get(str(q['id']), -AGAIN) < AGAIN: continue
         made, carried = next(((n, k) for g, n, k in here[q['src']]['produces'] if g == q['cargo']), (0, 0))
         if made: out.append((made - carried, q, earns(world, q)))
@@ -92,7 +110,7 @@ def options(c, state, years=4, say=lambda text: None):
     """[options.Option] of moves that pay back in time. Plans at most ASK lines a look."""
     import options as plugs, strategy
     m = load()
-    if open_move(m) or any(q['state'] == 'building' for q in state['lines']): return []
+    if not MOVES or open_move(m) or any(q['state'] == 'building' for q in state['lines']): return []
     world = World(c); out = []; mains = [n for n in dict.fromkeys([state.get('main'), *state.get('mains', [])]) if n is not None and line(state, n) and line(state, n)['state'] == 'running']
     todo = movable(world, state, m)[:ASK]
     for q, now in todo:
@@ -122,7 +140,7 @@ def do(c, option, state):
     """Start a move. The branch and its trains come first; the old line runs on until step() stops it."""
     import strategy
     m = load(); q = line(state, option.data['old']); n = max(x['id'] for x in state['lines']) + 1
-    if open_move(m, option.data.get('whole')): raise Halt('refused', 'another move is not finished yet')
+    if open_move(m, option.data.get('whole')): raise Halt('failed', 'another move is not finished yet')  # not 'refused': that would end the whole look, and other work can go on
     # On a double track old and new trains can use the old station side by side. On a single one there are no signals, so the old trains leave first.
     own = bool(option.data['option'].plan.get('own')) and not q['double']
     m['moves'].append({'old': q['id'], 'new': n, 'phase': 'building', 'now': round(option.data['now']), 'day': strategy.day_of(c.status())} | {'park': own} | ({'whole': True} if option.data.get('whole') else {})); save(m)
@@ -153,12 +171,9 @@ def _step(c, state, m, q):
             # One old train goes for every new one that has its load, so the source is served all the time. One look in two days misses no load: a trip takes weeks.
             loaded = q['loaded'] = sorted({*q.get('loaded', []), *(v['id'] for v in mine if v['last_station'] == new['stations'][1] or v['last_station'] == new['stations'][0] and v['load'] and not v['loading'])})
             vs = trains(world, old); gone = sum(v['to_depot'] or v['stopped'] for v in vs); due = -(-len(vs) * len(loaded) // max(1, len(mine), new.get('trains') or 0)) - gone
-            empty = [v for v in vs if not v['load'] and not v['loading'] and not v['stopped'] and not v['to_depot']][:max(0, due)]
-            if empty:
-                b = strategy.crew(c, 0, 0); w.log(f"{old['a']}: {len(loaded)} of {len(mine)} new trains have had their load, so {len(empty)} old ones go to their depot")
-                for v in empty: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            if due > 0 and (went := call_in(strategy.crew(c, 0, 0), vs, due)): w.log(f"{old['a']}: {len(loaded)} of {len(mine)} new trains have had their load, so {went} old ones go to their depot")
             if first and 'first' not in q: q['first'] = day
-            first = first and (len(loaded) >= len(mine) or day - q['first'] > PATIENCE); save(m)
+            first = first and (len(loaded) >= len(mine) or day - q['first'] > HANDOVER); save(m)
         if first: old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
         elif day - q['day'] > PATIENCE and 'first' not in q: undo(c, state, m, q, 'nothing arrived over the main line')
         return
@@ -166,7 +181,7 @@ def _step(c, state, m, q):
         b = strategy.crew(c, 0, 0); left = [v for v in trains(world, old) if not (v['stopped'] and v['in_depot'])]
         for v in left:
             # Empty if possible. A look comes only now and then and easily misses that moment, so after a while a load is given up.
-            if not v['to_depot'] and (not v['load'] or day - q['day'] > LOADED): b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            if not v['to_depot'] and (not v['load'] or v['loading'] and v['load'] < .5 * v.get('room', 0) or day - q['day'] > LOADED): b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
         if left:
             if day - q['day'] > PATIENCE: undo(c, state, m, q, 'the old trains did not reach their depot')
             return
@@ -180,7 +195,7 @@ def _step(c, state, m, q):
     if W is None:
         kinds = {e['id']: e['speed'] for e in world.engines}; near = {tuple(t) for t in S['route']}; spots = {s['id']: s for s in world.stations}
         for s in {*S['stations'], *S['host_stations']} & set(spots): x, y = spots[s]['tile']; near |= {(i, j) for i in range(x - 25, x + spots[s]['w'] + 25) for j in range(y - 25, y + spots[s]['h'] + 25)}
-        W = _watch[q['new']] = merge.Watch(near, S['longest'], kinds, spots, {tuple(t) for lane in S.get('lanes', []) for t in lane}); q['earned'] = q.get('earned', 0) + q.pop('seen', 0); q['begun'] = q.get('begun', day)
+        W = _watch[q['new']] = merge.Watch(near, S['longest'], kinds, spots, {tuple(t) for lane in S.get('lanes', []) for t in lane}); W.STAND = JAMMED; q['earned'] = q.get('earned', 0) + q.pop('seen', 0); q['begun'] = q.get('begun', day)
     W.see(world.status['tick'], {'guest': mine, 'host': [v for v in world.trains if v['stops'] == S['host_stations']]}); q['seen'] = round(W.money.get('guest', 0)); save(m)
     if bad := [x for x in W.wrong if x.startswith('guest')]: return undo(c, state, m, q, bad[0])
     if day - q['begun'] < (SETTLED if q.get('whole') else TRIAL): return

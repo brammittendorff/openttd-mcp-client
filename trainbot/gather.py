@@ -435,7 +435,7 @@ def step(c, state):
     """One piece of work: sell what is replaced, move the next source, or compare the lines of one cargo."""
     import strategy
     retire(c, state)
-    if not SHARE: return
+    if not SHARE or not move.MOVES: return
     if move.open_move(move.load(), True) or any(q['state'] == 'building' for q in state['lines']): return
     s = c.status(); day = strategy.day_of(s); g = load()
     if s.get('paused') or not any(r['todo'] for r in g['groups']) and all(day - g['asked'].get(k, -AGAIN) < AGAIN for k in {str(q['cargo']) for q in state['lines']}): return
@@ -448,7 +448,7 @@ def step(c, state):
         if not r.get('wide'): r['wide'] = True; save(g); widen(c, state, main, w.log); return
         for n in list(r['todo']):
             q = move.line(state, n)
-            if q['id'] in move.busy(): continue  # on trial: it may still go back
+            if q['id'] in move.busy() or move.young(world, q): continue  # on trial: it may still go back; or its real result is not known yet
             if why := fit(world, q) if there(world, q) else f"{q['a']} has closed":
                 if q['state'] not in ('running', 'building') or not there(world, q): r['todo'].remove(n); r['apart'][str(n)] = why; save(g); w.log(f"{q['a']} stays apart: {why}")
                 continue
