@@ -262,6 +262,45 @@ class Line:
         return sum(self.change(v, e, g, n, rebuild) for v in sorted(self.trains, key=lambda v: v['age'])[:k])
 
 
+WHOLE = {}  # first station: (tick, all track that hangs together with it has the wire)
+
+
+def _whole(c, world, starts, types):
+    """A line has the wire only when all its track has it. A line that was moved to a main line without it keeps a station with the wire,
+    and then the electric trains that were bought for it could not get anywhere."""
+    tick, grid, out = world.status['tick'], None, []
+    for start, t in zip(starts, types):
+        if t and t[0] and t[1] == ELECTRIC:
+            k = tuple(start); was = WHOLE.get(k)
+            if not was or not 0 <= tick - was[0] < 30 * DAY:
+                if grid is None: grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
+                was = WHOLE[k] = tick, set(network(c, grid, start).types.values()) <= {ELECTRIC}
+            if not was[1]: t = [t[0], RAIL]
+        out.append(t)
+    return out
+
+
+def _wire(c, world, state, memory):
+    """Electric trains on a line of which only a part has the wire: the rest gets it now, because they stand still until then. True when something was laid."""
+    specs = {e['id']: e for e in world.engines}; busy = {i for j in memory['jobs'] for i in j['lines']}; grid, seen_, done = None, set(), False
+    needs = lambda e: e and e['railtypes'] & 1 << ELECTRIC and not e['railtypes'] & 1 << RAIL
+    for q in state['lines']:
+        if q['state'] != 'running' or not q.get('stations') or q['id'] in busy or not (config.DATA / f"line_{q['id']}.json").exists(): continue
+        if not any(v['stops'] == q['stations'] and needs(specs.get(v['engine'])) for v in world.trains): continue
+        start = tuple(_plan(q)['stations'][0]['tile'])
+        if start in seen_: continue
+        if grid is None: grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
+        net = network(c, grid, start); seen_ |= set(net.tiles)
+        if set(net.types.values()) != {RAIL, ELECTRIC}: continue
+        if why := hindrance(world, net, [], ELECTRIC, state): w.log(f"renewal: {q['a']} - {q['b']} has electric trains and track without the wire, but {why}"); continue
+        each = piece_price(c, net, ELECTRIC, {tuple(v['tile']) for v in world.trains}); price = (each or 0) * net.pieces(ELECTRIC) * 1.05
+        if each is None or price > world.status['money'] - world.reserve: w.log(f"renewal: {q['a']} - {q['b']} has electric trains and track without the wire; that costs about {price:,.0f}, more than there is to spend"); continue
+        b = _crew(c, price * 1.5, world.reserve); b.job, b.memory = {'spent': 0}, memory
+        _convert(c, b, net, list(net.tiles), ELECTRIC); WHOLE.clear(); done = True
+        w.log(f"renewal: {q['a']} - {q['b']} had electric trains and track without the wire: the rest of the track has it now, for {b.spent:,.0f}")
+    return done
+
+
 def look(c, world, state):
     """All running lines with trains that can be judged."""
     qs = [q for q in state['lines'] if q['state'] == 'running' and q.get('stations') and (config.DATA / f"line_{q['id']}.json").exists()]
@@ -269,6 +308,7 @@ def look(c, world, state):
     if any('units' not in v for v in world.trains): raise Halt('refused', 'the bot client is too old to see what a train is made of: build it again')
     specs = {e['id']: e for e in c.call('engines', all=True)['engines']}
     types = c.call('railtypes', list=[q_plan['stations'][0]['tile'] for q_plan in map(_plan, qs)])['types']
+    types = _whole(c, world, [_plan(q)['stations'][0]['tile'] for q in qs], types)
     found = [Line(world, q, specs, t[1]) for q, t in zip(qs, types) if t and t[0] and q['cargo'] in world.cargos]
     if any(isinstance(a.q['src'], str) for a in found):  # what the towns really gave says more than the guess from the year the line was built
         import ratings
@@ -478,7 +518,7 @@ def step(c, state):
     for job in list(memory['jobs']): _work(c, job, memory, state, World(c).reserve)
     done = _forgotten(c, memory) | _scrap(c, state)
     if memory['looked'] != now:
-        world = World(c); done |= _set_up(c, s, world); _heirs(c, world, state, memory); memory['looked'] = now; save(memory)
+        world = World(c); done |= _set_up(c, s, world) | _wire(c, world, state, memory); _heirs(c, world, state, memory); memory['looked'] = now; save(memory)
     return done or clean(load()) != before
 
 

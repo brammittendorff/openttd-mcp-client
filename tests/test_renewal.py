@@ -232,6 +232,23 @@ class Renewal(unittest.TestCase):
         net = renewal.network(g, grid(), start); self.assertTrue(net.crossing); self.assertEqual(net.tiles[t][0], "crossing"); self.assertEqual(set(net.tiles), set(free.tiles))
         b = renewal._crew(g, 10 ** 7, 0); b.job, b.memory = {"spent": 0}, {"jobs": [], "sent": {}}; renewal._convert(g, b, net, net.tiles, 1); self.assertEqual(g.types.get(t), 1)
 
+    def half(self):
+        """The first station of the line has the wire, the main line it was moved to has not."""
+        g = self.g; g.modern = True; renewal.WHOLE.clear(); net = renewal.network(g, renewal.planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])), strategy_line()["tile"])
+        g.types.update({t: 1 for t, q in net.tiles.items() if q[0] == "station"}); self.assertEqual(g.types.get(tuple(strategy_line()["tile"])), 1); return net
+
+    def test_a_line_with_the_wire_on_a_part_of_its_track_is_not_electric(self):
+        """A factory line with the wire was moved to a main line without it: seven electric trains were bought and none came through."""
+        net = self.half(); g = self.g; self.assertEqual([a.railtype for a in renewal.look(g, world.World(g), strategy.load())], [0])
+        g.types.update({t: 1 for t in net.tiles}); renewal.WHOLE.clear(); self.assertEqual([a.railtype for a in renewal.look(g, world.World(g), strategy.load())], [1])
+
+    def test_electric_trains_get_the_wire_on_the_rest_of_their_track(self):
+        net = self.half(); g = self.g; renewal.step(g, strategy.load()); self.assertNotIn("convert", self.names())   # diesel trains need no wire
+        for v in g.veh.values():
+            if v["primary"]: v["engine"] = 12; v["units"][0][0] = 12
+        g.date += 31; renewal.step(g, strategy.load()); self.assertIn("convert", self.names()); self.assertEqual({g.types.get(t) for t in net.tiles}, {1})
+        done = self.names().count("convert"); g.date += 31; renewal.step(g, strategy.load()); self.assertEqual(self.names().count("convert"), done)
+
     def test_no_command_is_sent_while_others_wait(self):
         g = self.g; g.modern = True; net = renewal.network(g, renewal.planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])), strategy_line()["tile"]); b = renewal._crew(g, 10 ** 7, 0); b.job, b.memory = {"spent": 0}, {"jobs": [], "sent": {}}
         call, open_, most = g.call, [], []
