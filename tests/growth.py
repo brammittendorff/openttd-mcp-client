@@ -56,8 +56,22 @@ class Recorder:
                 me.warp.write_text(str(FAST)); nap(s * 100 / FAST * me.stretch); me.warp.write_text(str(me.base)); me.shift += s - (mono() - a); me.mark = mono(); me.napped += s; me.add('idle_s', s)
             else: nap(s)
             me.nap += s
+            if s >= 1: me.snapshot()
         bridge_client.BridgeClient._exchange, time.sleep = exchange, sleep
         time.monotonic, time.time, self.clock = (lambda: mono() + me.shift), (lambda: wall() + me.shift), mono
+
+    def snapshot(self):
+        """Keep the world and the notes of the bot as they are now, every January, between two rounds of work. `run --start` goes on from there."""
+        if not self.warp or not self.m.get('month') or self.m['month'][1] != 1 or (to := self.d / 'snap' / str(self.m['month'][0])).exists(): return
+        name = f'at{to.name}'; sav = self.d / 'server' / 'save' / f'{name}.sav'; (self.d / 'speed.save').write_text(name); end, size = self.clock() + 20, -1
+        nap = threading.Event()
+        while self.clock() < end:
+            nap.wait(.3); new = sav.stat().st_size if sav.exists() else -1
+            if new > 0 and new == size: break
+            size = new
+        else: return
+        shutil.copytree(self.d, to, ignore=lambda at, names: [n for n in names if Path(at) == self.d and n in ('server', 'snap', 'code', 'speed', 'link.lock', 'client.pid', 'server.pid', 'run.json') or n.endswith('.log')])
+        shutil.copy(sav, to / 'world.sav'); self.mark = self.clock()
 
     def now(self): return self.clock() + self.shift
 
@@ -196,6 +210,18 @@ def keep_estimates(d, strategy):
     strategy.open_line = open_line
 
 
+def keep_refusals(d, strategy):
+    """Write down every look for new lines: what there was, what it would earn, and why it was not built."""
+    real = strategy.choose
+    def choose(c, world, say=print, *k, **kw):
+        text = []; found = real(c, world, lambda t: (text.append(t), say(t)), *k, **kw)
+        with open(d / 'refused.jsonl', 'a') as f:
+            f.write(json.dumps({'when': [world.status['year'], world.status['month'], world.status['day']], 'spendable': world.spendable, 'patience': strategy.patience(world), 'built': [f"{q.src['name']} - {q.dst['name']}" for q in found[0]],
+                                'why': found[1], 'unseen': getattr(world, 'unseen', 0), 'looks': [t.strip() for t in text if t.startswith('  ')]}) + '\n')
+        return found
+    strategy.choose = choose
+
+
 def bot(a):
     """The bot under test, with the recorder on its connection."""
     sys.path.insert(0, str(a.dir / 'code' / 'trainbot'))
@@ -203,7 +229,7 @@ def bot(a):
     for x in json.loads((a.dir / 'run.json').read_text()).get('define', []):  # another value for a constant of the bot
         k, v = x.split('=', 1); name, key = k.split('.'); m = __import__(name); getattr(m, key); setattr(m, key, json.loads(v))
     info = json.loads((a.dir / 'run.json').read_text()); hurry = info.get('hurry')
-    Recorder(a.dir, a.until, a.dir / 'speed' if a.warp else None, [info['year'] + hurry[0], hurry[1]] if hurry else None).patch(bridge_client); keep_estimates(a.dir, strategy)
+    Recorder(a.dir, a.until, a.dir / 'speed' if a.warp else None, [info['year'] + hurry[0], hurry[1]] if hurry else None).patch(bridge_client); keep_estimates(a.dir, strategy); keep_refusals(a.dir, strategy)
     sys.argv = ['bot.py', 'play', '--build']
     runpy.run_path(str(a.dir / 'code' / 'trainbot' / 'bot.py'), run_name='__main__')
 
@@ -239,19 +265,20 @@ def run(a):
     if d.exists(): world('stop', d); time.sleep(1)
     if used := [n for n in (a.port, a.bridge) if in_use(n)]: raise SystemExit(f'port {used} is in use, nothing was started')
     if d.exists(): shutil.rmtree(d)  # a run that was cut off starts again: its world is gone
+    if a.start: shutil.copytree(a.start, d)
     (d / 'code').mkdir(parents=True)
     with tarfile.open(fileobj=io.BytesIO(git('archive', '--format=tar', a.commit, 'trainbot'))) as z: z.extractall(d / 'code', filter='data')
     for x in a.add:  # a file that another branch has and this commit does not have yet
         rev, name = x.split(':', 1); (d / 'code' / 'trainbot' / name).write_bytes(git('show', f'{rev}:trainbot/{name}'))
-    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add, 'define': a.define, 'hurry': [int(x) for x in a.hurry.split(':')] if a.hurry else None, 'own_client': bool(a.client_exe)}
+    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'start': a.start and '/'.join(a.start.resolve().parts[-3:]), 'set': a.set, 'add': a.add, 'define': a.define, 'hurry': [int(x) for x in a.hurry.split(':')] if a.hurry else None, 'own_client': bool(a.client_exe)}
     (d / 'run.json').write_text(json.dumps(info)); (d / 'speed').write_text('100')
     if not a.official: os.environ['OTTD_TEST_SPEED_FILE'] = str(d / 'speed')
-    exe = a.server_exe or (r'C:\Program Files\OpenTTD\openttd.exe' if a.official else str(ROOT / 'build' / 'warp' / 'openttd.exe'))
+    exe = a.server_exe or (r'C:\Program Files\OpenTTD\openttd.exe' if a.official else str(ROOT / 'build' / 'warp2' / 'openttd.exe'))
     began, ends = time.time(), []; left = lambda: a.limit * 60 - (time.time() - began)
     try:
-        if world('start', d, '--port', a.port, '--bridge', a.bridge, '--seed', a.seed, '--year', a.year, '--map', a.map, '--server-exe', exe, '--wait', a.wait, *(['--exe', a.client_exe] if a.client_exe else []), *[x for s in a.set for x in ('--set', s)]):
+        if world('start', d, '--port', a.port, '--bridge', a.bridge, '--seed', a.seed, '--year', a.year, '--map', a.map, '--server-exe', exe, *(['--load', d / 'world.sav', '--company', 1] if a.start else []), '--wait', a.wait, *(['--exe', a.client_exe] if a.client_exe else []), *[x for s in a.set for x in ('--set', s)]):
             raise SystemExit(f'no world in {d}')
-        env = {**os.environ, 'BOT_ENV': str(d / 'bot.env'), 'PYTHONIOENCODING': 'utf-8'}; what = [sys.executable, str(HERE), '_bot', str(d), '--until', str(a.year + a.years)] + ([] if a.official else ['--warp'])
+        env = {**os.environ, 'BOT_ENV': str(d / 'bot.env'), 'PYTHONIOENCODING': 'utf-8'}; what = [sys.executable, str(HERE), '_bot', str(d), '--until', str((int(a.start.name) if a.start else a.year) + a.years)] + ([] if a.official else ['--warp'])
         while not f.exists():
             with open(d / 'bot.log', 'a', encoding='utf-8') as log: p = subprocess.Popen(what, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, **HIDDEN)
             try: p.wait(max(1, left()))
@@ -377,6 +404,7 @@ if __name__ == '__main__':
     x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[]); x.add_argument('--add', action='append', default=[]); x.add_argument('--define', action='append', default=[])
     for n, v in (('port', 4021), ('bridge', 48021), ('seed', 1), ('year', 1950), ('years', 5), ('map', 8), ('wait', 6), ('limit', 150)): x.add_argument('--' + n, type=int, default=v)
     x.add_argument('--hurry', help='6:300 runs the server at 300%% while the bot works, from the seventh year on: for runs of decades, in which the growth itself is slowed down')
+    x.add_argument('--start', type=Path, help='go on from DIR/snap/YEAR of an earlier run, with the bot of --commit; --years counts from there')
     x.add_argument('--official', action='store_true'); x.add_argument('--server-exe'); x.add_argument('--client-exe', help='the client built from the client/ folder of the measured commit, called openttd.exe')
     x = q.add_parser('queue'); x.set_defaults(fn=queue); x.add_argument('jobs', type=Path)
     x = q.add_parser('compare'); x.set_defaults(fn=compare); x.add_argument('first', type=Path); x.add_argument('second', type=Path)

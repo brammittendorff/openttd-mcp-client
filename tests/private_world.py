@@ -45,7 +45,7 @@ def start(a):
     p = subprocess.Popen([a.server_exe, '-D', f'127.0.0.1:{a.port}', '-c', str(s / 'openttd.cfg'), '-x', '-g'] + (['%s' % a.load] if a.load else []) + ['-G', str(a.seed)],
                          cwd=Path(a.server_exe).parent, env=env, stdin=subprocess.DEVNULL, stdout=open(d / 'server.log', 'a'), stderr=subprocess.STDOUT, **HIDDEN)
     (d / 'server.pid').write_text(str(p.pid)); time.sleep(a.wait)
-    client(d, a.exe, a.port, a.bridge, None)
+    client(d, a.exe, a.port, a.bridge, a.company)
     (d / 'bot.env').write_text(f'OTTD_SERVER=127.0.0.1:{a.port}\nOTTD_COMPANY=1\nOTTD_BRIDGE_PORT={a.bridge}\nBOT_DATA={d}\n')
     sys.path.insert(0, str(ROOT / 'trainbot'))
     from bridge_client import BridgeClient, BridgeError
@@ -70,6 +70,6 @@ if __name__ == '__main__':
     exe = str(ROOT / 'build' / 'out' / 'openttd.exe')
     x = q.add_parser('start'); x.set_defaults(fn=start); x.add_argument('dir', type=Path)
     for n, v in (('port', 4011), ('bridge', 48011), ('seed', 1), ('year', 1950), ('map', 8), ('speed', 100), ('wait', 6)): x.add_argument('--' + n, type=int, default=v)
-    x.add_argument('--set', action='append', default=[]); x.add_argument('--load'); x.add_argument('--exe', default=exe); x.add_argument('--server-exe', default=exe)
+    x.add_argument('--set', action='append', default=[]); x.add_argument('--load'); x.add_argument('--company', type=int, help='join this company instead of a new one'); x.add_argument('--exe', default=exe); x.add_argument('--server-exe', default=exe)
     x = q.add_parser('stop'); x.set_defaults(fn=stop); x.add_argument('dir', type=Path)
     a = p.parse_args(); a.fn(a)
