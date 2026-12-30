@@ -1,6 +1,7 @@
 """Keeps the bot in the game. Restarts the client after a crash or a lost connection, but never argues with the server:
 after a kick, a ban, a refused password or a company that does not allow the bot, it stops and says why.
 """
+import contextlib
 import re
 import socket
 import subprocess
@@ -10,22 +11,23 @@ import time
 import config
 import link
 import service
+import bridge_client
 import upkeep
 from bridge_client import BridgeClient, BridgeError
 from builder import Halt
 
-HERE = config.ROOT / "data"                          # where service.py keeps its files
+HERE = config.DATA                                   # service.py keeps its files there too
 EXE = config.EXE
 STOPPED = HERE / "watch_stopped.txt"                 # why the keeper gave up; it stays off until `watch --again`
 USER_STOP = HERE / "watch_stop"                      # made by service.py stop
+FULL, FLOOD = 14, 15                                 # NetworkErrorCode: no room, and more commands waiting than the server allows
 CHECK, FIRST_PAUSE, MAX_PAUSE = 15, 10, 600          # seconds
 CONNECT, JOIN, SILENT, STEADY = 45, 300, 180, 600    # seconds
 UPKEEP_EVERY = 60                                    # seconds, about 30 game days
 # NetworkErrorCode in the 16.0 source. All other codes (lost connection, desync, full, too slow) are tried again.
 FATAL = {5: "it uses NewGRFs the bot does not have", 6: "it does not authorise the bot", 8: "it runs another version of the game",
          10: "it refused the password (OTTD_SERVER_PASSWORD in .env)", 11: f"company {config.COMPANY + 1} cannot be joined there",
-         12: "it kicked the bot", 13: "it says the bot cheats", 15: "it says the bot sends too many commands",
-         16: "it wants a password (OTTD_SERVER_PASSWORD in .env)", 20: "it does not accept the bot's name",
+         12: "it kicked the bot", 13: "it says the bot cheats", 16: "it wants a password (OTTD_SERVER_PASSWORD in .env)", 20: "it does not accept the bot's name",
          21: "the bot is not on its list of allowed players", 22: "it wants another way to log in"}
 
 
@@ -35,6 +37,10 @@ class End(Exception):
     def __init__(self, reason, final=True):
         super().__init__(reason)
         self.reason, self.final = reason, final
+
+
+def said(log, code):
+    return str(code) in re.findall(r"Server error (\d+):", log)
 
 
 def verdict(log):
@@ -51,11 +57,47 @@ class System:
     """Everything the keeper does outside its own head, so the tests can replace it."""
     now = staticmethod(time.monotonic)
 
+    since, skip = 0, 0
+
+    def begin(self):
+        """From now on: an older stop.cmd or an older line in client.log is about another time."""
+        self.since = time.time()
+        try:
+            self.skip = (HERE / "client.log").stat().st_size
+        except OSError:
+            self.skip = 0
+
+    @contextlib.contextmanager
+    def alone(self):
+        """True while no keeper runs; it cannot start then either."""
+        try:
+            with link.Lock(HERE / "watch.lock"):
+                yield True
+        except link.Busy:
+            yield False
+
+    def keeping(self):
+        with self.alone() as mine:
+            return not mine
+
+    def gave_up(self):
+        return STOPPED.read_text(encoding="utf-8") if STOPPED.exists() and STOPPED.stat().st_mtime > self.since else ""
+
+    def give_up(self, reason):
+        STOPPED.write_text(reason, encoding="utf-8")
+
+    def inside(self):
+        try:
+            s = self.link(lambda c: c.status())
+        except (BridgeError, ValueError):
+            return False
+        return s != "busy" and s.get("in_game") and s.get("server_address") == config.SERVER and s["company"] == config.COMPANY
+
     def halted(self):
         return config.STOP.exists()
 
     def user_stop(self):
-        return USER_STOP.exists()
+        return USER_STOP.exists() and USER_STOP.stat().st_mtime > self.since
 
     def running(self):
         """Pid of a client from this folder, also one whose bot.pid got lost."""
@@ -64,7 +106,10 @@ class System:
 
     def log_text(self):
         try:
-            return (HERE / "client.log").read_text(encoding="utf-8", errors="replace")
+            data = (HERE / "client.log").read_bytes()
+            if len(data) < self.skip:                # a new log
+                self.skip = 0
+            return data[self.skip:].decode("utf-8", "replace")
         except OSError:
             return ""
 
@@ -86,7 +131,7 @@ class System:
         # Output goes to a file: the client inherits the handle, and with a pipe we would wait for it for ever.
         out = HERE / "watch_script.out"
         with out.open("wb") as f:
-            code = subprocess.run([service.PYTHON, str(service.FILE), *args], cwd=config.ROOT,
+            code = subprocess.run([service.PYTHON, str(service.FILE), *args],
                                   stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=120,
                                   creationflags=service.HIDDEN).returncode
         lines = out.read_text(encoding="utf-8", errors="replace").strip().splitlines()
@@ -114,6 +159,7 @@ class Watch:
         self.fails, self.retry_at, self.first = 0, None, True
         self.up = self.down = self.odd = None        # since when in the game / not in the game / in a wrong company
         self.quiet, self.upkeep_at, self.told = None, 0, set()
+        self.flooded, self.back = False, float("-inf")
 
     def say(self, key, text):
         if self.quiet != key:
@@ -194,11 +240,19 @@ class Watch:
 
     def fail(self, reason):
         """Out of the game: start again, after a pause that doubles every time."""
-        if self.trust and (why := verdict(self.x.log_text())):
+        text = self.x.log_text() if self.trust else ""
+        if why := verdict(text):
             raise End(why)
         now = self.x.now()
         if self.retry_at is None:
             pause = 0 if self.first else min(MAX_PAUSE, FIRST_PAUSE * 2 ** min(self.fails, 10))
+            if said(text, FULL) or reason.endswith(" full"):   # no pushing at the door: the next one in may be a person
+                pause, reason = MAX_PAUSE, "the server is full"
+            elif said(text, FLOOD):                  # an automatic rule of the server, not a person: once more, later and with fewer at a time
+                if self.flooded:
+                    raise End("The server says again that the bot sends too many commands")
+                self.flooded, bridge_client.LIMIT = True, min(6, bridge_client.LIMIT)
+                pause, reason = MAX_PAUSE, "the server says the bot sends too many commands"
             self.fails += not self.first
             self.first, self.retry_at = False, now + pause
             self.quiet = None
@@ -222,6 +276,49 @@ class Watch:
         self.trust = True                            # service.py began a new client.log
         self.log(text)
         return 3
+
+
+class Rejoin:
+    """Brings `play --build` back into the game with the rules of the keeper above. rejoin(why) returns None when the bot is in again,
+    or when data/STOP exists, and the reason when it must stay away."""
+
+    def __init__(self, log, system=None):
+        self.x, self.log = system or System(), log
+        self.w = Watch(self.x, log)
+        self.w.upkeep_at = float("inf")              # looking after trains is not wanted here
+        self.x.begin()
+
+    def __call__(self, why, sleep=time.sleep):
+        w, x = self.w, self.x
+        w.up = w.down = w.odd = w.quiet = None
+        w.first = x.now() - w.back >= STEADY         # out again soon after coming back: pauses go on growing
+        if w.first:
+            w.fails = 0
+        try:
+            with x.alone() as mine:
+                if not mine:
+                    self.log("the keeper (bot.cmd watch) brings it back")
+                while not x.halted():
+                    if mine or not x.keeping():
+                        pause = w.step()
+                    else:                            # the keeper does the work and knows when to give up
+                        pause = 5
+                        if x.gave_up():
+                            raise End(x.gave_up())
+                        if x.inside():
+                            w.up = x.now()
+                    if w.up is not None:
+                        break
+                    sleep(min(pause, 5))
+        except End as e:
+            if e.final and x.running():
+                x.stop()
+            if e.final:
+                x.give_up(e.reason)
+            return e.reason
+        w.back = x.now()
+        bridge_client.forget(config.PORT)            # a new client: nothing waits any more
+        return None
 
 
 def main(again):

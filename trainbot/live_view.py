@@ -83,7 +83,7 @@ def follow_logs():
 
 def is_bot(name):
     """The bot has a normal name; service.py keeps it in this file. The server adds " #1" when the name is taken."""
-    try: m = re.search(r'^\s*client_name\s*=\s*"?([^"\r\n]+)', (config.ROOT / "data" / "client" / "private.cfg").read_text("utf-8-sig"), re.M)
+    try: m = re.search(r'^\s*client_name\s*=\s*"?([^"\r\n]+)', (config.DATA / "client" / "private.cfg").read_text("utf-8-sig"), re.M)
     except OSError: m = None
     return bool(name) and (re.sub(r" #\d+$", "", name) == m[1].strip() if m else "bot" in name.lower())
 

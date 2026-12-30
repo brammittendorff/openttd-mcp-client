@@ -1,20 +1,30 @@
 --- a/src/video/dedicated_v.cpp
 +++ b/src/video/dedicated_v.cpp
-@@ -91,6 +91,7 @@
+@@ -91,6 +91,9 @@
  
  #endif
  
 +#include "../core/string_consumer.hpp"
++#include <chrono>
++#include <fstream>
  #include "../safeguards.h"
  
  
-@@ -219,6 +220,9 @@
+@@ -219,6 +222,17 @@
  	while (!_exit_game) {
  		if (!_dedicated_forks) DedicatedHandleKeyInput();
  		this->DrainCommandQueue();
-+		/* Private test worlds only. */
++		/* Private test worlds only. OTTD_TEST_SPEED_FILE holds the speed to run at from now on. */
 +		static const auto speed = ParseInteger<uint16_t>(std::getenv("OTTD_TEST_SPEED") == nullptr ? "" : std::getenv("OTTD_TEST_SPEED"));
-+		if (speed.has_value() && *speed >= 100) _game_speed = *speed;
++		static const char *speed_file = std::getenv("OTTD_TEST_SPEED_FILE");
++		static auto looked = std::chrono::steady_clock::now();
++		if (speed_file == nullptr) {
++			if (speed.has_value() && *speed >= 100) _game_speed = *speed;
++		} else if (auto now = std::chrono::steady_clock::now(); now - looked >= std::chrono::milliseconds(4)) {
++			looked = now;
++			uint v = 0;
++			if (std::ifstream f(speed_file); f >> v && v >= 100 && v <= 60000) _game_speed = static_cast<uint16_t>(v);
++		}
  
  		this->Tick();
  		this->SleepTillNextTick();

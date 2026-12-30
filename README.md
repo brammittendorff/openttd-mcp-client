@@ -142,6 +142,9 @@ server it starts the client again, first after 10 seconds and then with longer p
 - `stop.cmd` stops the bot and the keeper. `data\STOP` makes the keeper do nothing until the file is gone.
 - What it did is in `data\watch.log`.
 
+`bot.cmd play --build` comes back by itself too, with the same rules, and goes on with the line it was building. When the server
+is full it asks again every 10 minutes. After a kick or a ban it stops and says why.
+
 `bot.cmd upkeep` reports trains that stand still, crashed, look lost or earn very little. It compares with earlier
 looks, so the first one cannot tell much. With `--fix` it starts trains that stood stopped for `BOT_STOPPED_DAYS`, at most once per
 train per game year: stop it again and it stays stopped. It leaves trains without full orders alone, and starts nothing when a
@@ -200,19 +203,34 @@ first gather in the depots. If the money for track and trains together is not th
 every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
 as they are, and the log says why. `data/renewal.json` remembers open work.
 
+**When money lies idle** (more than fifteen times the largest loan above the reserve) an improvement may take fifteen years to earn its price back, and
+worn out trains are replaced whatever that earns: those past their maximum age, or less than 40% reliable. Worn out trains that rest without work are sold.
+
+**Longer platforms** (`trainbot/longer.py`, `trainbot/front.py`). The bot makes the platforms of a line as long as the server allows trains to be, and then runs
+fewer, longer trains there. Behind the platforms this happens while the trains run. When something stands there, the points on the other side move
+outwards by up to four tiles; for that the trains of the line wait in their depots, about half a year of the game, at no more than three jobs at once.
+If the game refuses the new piece, the old points are laid again. It is not possible for the end of a single track, for a station with a
+separate way in and out, and where the land or the town does not allow it. The log names the reason.
+
 **Traffic jams** (`trainbot/jams.py`): the growth loop also looks every two game days for trains that block each other. Waiting for cargo, a
 platform or a breakdown is normal. For a real jam it takes one mild step at a time and looks at the result: start a stopped train that stands
 in the way, let a train leave with the load it has, lay a missing piece of track again, turn a train round, or pass a red signal when the client
 sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
 sold, and return when there is work. Trains of one line that run
 in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
-and says where somebody has to look. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
+and says where somebody has to look. A train that is lost first gets missing track repaired, then goes to the other end of its line when it can
+reach that, and after 60 days to a depot, where it is sold if it is worn out. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
 **Station ratings** (`trainbot/ratings.py`): the rating is the part of the production a station gets, and above 60% and 80% an industry also grows more
 often than it shrinks. A line where a 112 km/h train always loads stops at 69%: the rest comes from a statue in the town the station is named after (10%),
 a faster engine, or a train of less than three years old. The bot keeps an average of every source, says once a year why one stays under 75%, and buys
-a statue when the extra cargo of all its stations in that town pays it back. It also adds trains where none loads for long or a heap lies and both
-stations can handle more. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%. `data/ratings.json` is its memory.
+a statue when the extra cargo of all its stations in that town pays it back. Where none loads for long or a heap lies it
+first makes the trains as long as the platforms allow, and adds trains when both stations can handle more; a line with one train then gets its second lane. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%.
+Between towns trains normally leave with whoever is there; where a train fills before the next ones come, it gets the order to wait for a full load,
+so that one is loading most of the time (this needs a client built from the present source).
+It looks on every round: a rating that falls 8 points within 45 days, or a heap below 50% where nobody loads, sounds an alarm in the log and the line
+is checked for jams at once. Half a year after a remedy the log says what was expected and what came of it; one that did too little is not repeated there.
+Once a year one line sums up all sources. The aim is 80%, where industries grow most. `data/ratings.json` is its memory.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.
@@ -261,12 +279,30 @@ the same world without the move: two coal lines went from one train to three or 
 to 140,000 a year more, in three of five runs about 40,000, so the price is back after one to four years. Another line was moved as a test for a 37%
 longer ride with six trains instead of five; it earned 5% less and went back by itself.
 
+### All lines of one cargo together
+
+`trainbot/gather.py` is part of `play` and works for every cargo. When there are several separate lines for a cargo and much money lies idle, it
+compares each destination as the shared one for all of them and brings the sources there over one main line, one after the other. It does so when all
+lines together are expected to earn at least as much as now over 15 years, the cost included, even if one of them loses a little. A source that would
+make the whole worse stays apart, and the log says why with the figures. A small source counts only for the years it probably exists.
+
+The shared station gets up to four platforms first. The old line runs on until the first train of the new one is on its way with a load; its trains
+are sold only with `OTTD_RENEW` on, otherwise they wait in their depot. When a source closes, its trains go to another source on the same main line that
+lacks trains, and its branch is closed. A branch that was not in use yet is taken away.
+
+```powershell
+python trainbot/gather.py plan coal               # compares the destinations; reads only
+python trainbot/gather.py status                  # what has moved, what comes next, what stays apart and why
+```
+
+All figures of `plan` are estimates.
+
 Known limit: where a branch joins, trains of the main line go first. In a test of twelve game years a few branch trains waited longer than a week there,
 at worst 22 days, once behind a breakdown. They went on by themselves each time; the bot only steps in after 30 days.
 
 ## Tests
 
-`python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py` and `test_renewal.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
+`python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py`, `test_renewal.py` and `test_front.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
 `tests\smoke.ps1` unpacks the zip and tests it from start to finish against a throwaway server on this PC; `tests/smoke.py` does
 the same on Linux and macOS. GitHub runs them for every change.
 

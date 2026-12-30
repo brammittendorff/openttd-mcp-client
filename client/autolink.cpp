@@ -324,6 +324,17 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	}
 	if (name == "clone") return Run<Commands::CloneVehicle>(test, ArgTile(a), veh(), a.value("share", true));
 	if (name == "sell") return Run<Commands::SellVehicle>(test, veh(), true, false, ClientID::Invalid);
+	if (name == "shorten") {
+		/* Sell the last wagons of a train that stands in a depot, so that this many stay. */
+		const Train *t = Train::GetIfValid(veh());
+		if (t == nullptr || t->owner != _local_company || !t->IsFrontEngine()) throw std::runtime_error("no train of ours");
+		uint keep = a.at("keep").get<uint8_t>(), cars = 0; const Train *first = nullptr;
+		for (const Train *u = t; u != nullptr; u = u->GetNextUnit()) {
+			if (u->IsWagon()) { if (++cars > keep && first == nullptr) first = u; } else if (first != nullptr) throw std::runtime_error("an engine behind the wagons");
+		}
+		if (keep == 0 || first == nullptr) throw std::runtime_error("nothing to take off");
+		return Run<Commands::SellVehicle>(test, first->index, true, false, ClientID::Invalid);
+	}
 	if (name == "attach") return Run<Commands::MoveRailVehicle>(test, veh(), veh("to"), false);
 	if (name == "start_stop") return Run<Commands::StartStopVehicle>(test, veh(), false);
 	/* Turn the whole train round where it is. */
@@ -345,6 +356,19 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 		o.SetStopLocation(OrderStopLocation::FarEnd);
 		if (a.value("full_load", false)) o.SetLoadType(OrderLoadType::FullLoadAny);
 		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
+	}
+	if (name == "order_load") {
+		/* Wait for a full load at this station, or leave with what there is. Counts for all trains that share the orders. */
+		const Vehicle *v = Vehicle::GetIfValid(veh());
+		if (v == nullptr || v->owner != _local_company) throw std::runtime_error("no train of ours");
+		VehicleOrderID n = 0;
+		for (const Order &o : v->Orders()) {
+			if (o.IsType(OT_GOTO_STATION) && o.GetDestination() == StationID{a.at("station").get<uint16_t>()}) {
+				return Run<Commands::ModifyOrder>(test, veh(), n, MOF_LOAD, static_cast<uint16_t>(a.at("full").get<bool>() ? OrderLoadType::FullLoadAny : OrderLoadType::LoadIfPossible));
+			}
+			++n;
+		}
+		throw std::runtime_error("the train does not go there");
 	}
 	if (name == "timetable") {
 		/* One order's wait or travel time in ticks; 0 clears it. */

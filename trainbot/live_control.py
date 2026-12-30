@@ -9,7 +9,7 @@ from link import find_bot
 
 HERE, ROOT, DATA = Path(__file__).resolve().parent, config.ROOT, config.DATA
 EXE = config.EXE
-PID_FILE, CLIENT_LOG = ROOT / "data" / "bot.pid", ROOT / "data" / "client.log"     # fixed in service.py
+PID_FILE, CLIENT_LOG = config.DATA / "bot.pid", config.DATA / "client.log"     # as in service.py
 MAX_TRAINS, JOIN_TIME, OFFER_TIME = 40, 60, 900
 SECRETS = [v for v in (config.get("OTTD_SERVER_PASSWORD"), config.get("OTTD_IDENTITY_FILE")) if v]
 

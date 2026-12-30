@@ -32,8 +32,11 @@ A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows, 
 | `trainbot/bot.py` | Command line. `planner.py` finds routes, `builder.py` and `lines*.py` build them, `bridge_client.py` talks to the client |
 | `trainbot/server.py` | MCP server. `player_game.py` picks the source: `game.py` and `ottd_mem.py` read the user's own game (Windows), `link_game.py` asks the bot's client. Both give the same answers: change them together |
 | `trainbot/live_view.*` | Live map |
-| `trainbot/watch.py` | `bot.cmd watch`: keeps the bot in the game. `autostart.cmd` runs it at sign-in |
+| `trainbot/watch.py` | `bot.cmd watch`: keeps the bot in the game. `autostart.cmd` runs it at sign-in. `Rejoin` does the same for `play --build` |
+| Command queue | A server throws out a player with 16 commands waiting. `bridge_client.py` lets at most 12 wait, for every module. A halt with status `slow` means: try again at the next look, it is no failure |
 | `trainbot/jams.py` | Part of `play`: finds and clears traffic jams, says which lines get no more trains |
+| `trainbot/gather.py` | Part of `play`: brings all lines of one cargo to one destination over one main line |
+| `trainbot/routes.py` | Reads from the map which stations and depots a train can reach; asked before a train is sent to a depot or started there |
 | `trainbot/ratings.py` | Part of `play`: why a source has a low rating; statues and trains where they pay |
 | `trainbot/service.py` | Start and stop of the client. The `.cmd` and `.sh` files call the programs and pick the bundled Python |
 | `package.ps1`, `package.py` | Make the zip (Windows) or the archive (Linux, macOS) from `build/out`. `requirements-package.txt` pins the bundled libraries |

@@ -18,8 +18,9 @@ import config
 import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
+from world import stranded
 
-PROVIDERS = ['stations', 'renewal', 'move', 'ratings']
+PROVIDERS = ['stations', 'longer', 'renewal', 'move', 'ratings']
 
 
 @dataclass
@@ -55,7 +56,7 @@ def ask(name, function, *args, default=None):
     call = getattr(m, function) if name else function; name = name or function.__name__
     try: return call(*args)
     except Halt as h:
-        if h.status == 'stopped': raise
+        if h.status in ('stopped', 'slow'): raise
         if (name, h.reason) not in _told: _told.add((name, h.reason)); w.log(f'{name}: {h.status}, {h.reason}')
     except BridgeError: raise
     except Exception as e:  # a mistake in one module must not stop the company
@@ -69,7 +70,7 @@ def hooks(c, world, state, memory):
     import strategy
     m, out, began = module('hook', 'hook_options', 'hook'), [], time.time()
     if not m: return out
-    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}
+    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - stranded(state['lines'])
     for q in state['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] != 'running' or not q['double'] or q.get('hook') or q.get('trouble') or q['id'] in world.renewing or not (q['id'] == state.get('main') or q['id'] in state.get('mains', [])) or not f.exists(): continue
@@ -88,13 +89,13 @@ def hooks(c, world, state, memory):
     said = memory.setdefault('alone', set())
     def say(text):
         if (name := text.split(' is not')[0]) not in said: said.add(name); w.log(text)
-    own = ask(None, strategy.better_alone, c, world, [o.data['option'] for o in out], say, default=set())
+    own = ask(None, strategy.better_alone, c, world, [o.data['option'] for o in out if not any(q['cargo'] == o.data['option'].cargo and q['dst'] == o.data['option'].dst['id'] and q['double'] for q in state['lines'])], say, default=set())
     return [o for o in out if o.data['option'].src['id'] not in own]
 
 
 def do(c, option, state):
     m = module(option.maker)
-    if option.maker == 'hook' and any((q['src'], q['cargo']) == (option.data['option'].src['id'], option.data['option'].cargo) and q['state'] != 'given up' for q in state['lines']):
+    if option.maker == 'hook' and any((q['src'], q['cargo']) == (option.data['option'].src['id'], option.data['option'].cargo) and q['state'] != 'given up' for q in state['lines']) and (option.data['option'].src['id'], option.data['option'].cargo) not in stranded(state['lines']):
         raise Halt('failed', 'this source has a line for this cargo already')
     return m.hook(c, option.data['option'], state) if option.maker == 'hook' else m.do(c, option, state)
 

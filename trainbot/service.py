@@ -11,7 +11,7 @@ import config, link
 FILE = Path(__file__).resolve()
 PYTHON = re.sub(r"pythonw\.exe$", "python.exe", sys.executable or "python", flags=re.I)
 HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-DATA = config.ROOT / "data"
+DATA = config.DATA.absolute()                        # follows BOT_DATA and BOT_ENV, like every other part of the bot
 CLIENT = DATA / "client"
 FIRST = {"nl": "Anna Bram Daan Eva Femke Hugo Jasper Lotte Maud Pieter Sanne Willem".split(),
          "en": "Alice Arthur Charlie Edith Emma George Grace Harry Lucy Oliver Rose Thomas".split()}
@@ -60,7 +60,7 @@ def player_name(wanted):
 
 
 def start():
-    env_file = config.ROOT / ".env"
+    env_file = Path(os.environ.get("BOT_ENV") or config.ROOT / ".env").absolute()
     if not env_file.exists():
         sys.exit("Copy .env.example to .env and fill it in first.")
     if not config.EXE.exists():

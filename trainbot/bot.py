@@ -22,13 +22,18 @@ from builder import Halt
 def connect():
     if not config.SERVER: sys.exit('Set OTTD_SERVER in .env first (copy .env.example).')
     if not config.TOKEN_FILE.exists(): sys.exit('The bot is not started yet: run start' + config.CMD + ' first.')
-    c = BridgeClient(port=config.PORT, token_file=config.TOKEN_FILE); s = c.status()
+    c = BridgeClient(port=config.PORT, token_file=config.TOKEN_FILE)
+    try: return c, right_place(c.status())
+    except BaseException: c.close(); raise  # the client answers one connection at a time, so never leave one behind
+
+
+def right_place(s):
     if not s.get('in_game'): sys.exit('The bot is not in a game yet. Check the server, the password and data/client.log.')
     if s.get('server_address') != config.SERVER: sys.exit(f"Connected to {s.get('server_address')}, but .env says {config.SERVER}.")
     if s['company'] != config.COMPANY:
         sys.exit(f"The bot is on the server, but not in company {config.COMPANY + 1}. Someone in that company can allow it in the list of players,\n"
                  f"or the server host can type:  authorized_key add company:{config.COMPANY + 1} {s.get('public_key')}\nThen restart the bot.")
-    return c, s
+    return s
 
 
 def add(c, a, b, trains):
@@ -47,7 +52,7 @@ def run(c, build):
     def lost(q):  # left by a bot that was killed halfway: never silently built again
         for j in q:
             if j['state'] == 'building': j['state'] = 'interrupted'; w.log('interrupted earlier, check it in the game:', j['a'], '-', j['b'])
-    w.update(lost); fails = 0
+    w.update(lost); fails = 0; c.patience = 600  # nobody comes back later to go on with a line from the queue
     while fails < 3 and not config.STOP.exists():
         def take(q):
             for j in q:
@@ -64,7 +69,7 @@ def run(c, build):
             for x in q:
                 if x['id'] == j['id']: x.update(state=st, spent=spent, seconds=round(time.time() - t))
         w.update(put); w.log('==', j['a'], '-', j['b'], st, 'spent', spent)
-        if st in ('uncertain', 'refused', 'stopped') or spent is None: break
+        if st in ('uncertain', 'refused', 'stopped', 'slow') or spent is None: break
         fails = 0 if st == 'done' else fails + 1
     w.log('finished')
 
@@ -91,7 +96,7 @@ if __name__ == '__main__':
     if watch.STOPPED.exists(): print('The keeper gave up earlier:', watch.STOPPED.read_text(encoding='utf-8'), file=sys.stderr)
     if not (w.H / 'queue.json').exists(): (w.H / 'queue.json').write_text('[]')
     try:
-        if a[0] == 'play': strategy.play(connect, '--build' in a, '--once' in a); sys.exit()
+        if a[0] == 'play': sys.exit(strategy.play(connect, '--build' in a, '--once' in a, rejoin=watch.Rejoin(strategy.w.log)))
         with link.Lock(config.DATA / 'link.lock', wait=30): main(a)
     except link.Busy: sys.exit('Another bot command is using the link. Try again when it is finished.')
     except Halt as h: sys.exit(f'Halted: {h.reason}')

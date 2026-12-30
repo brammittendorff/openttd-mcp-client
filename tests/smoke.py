@@ -125,6 +125,8 @@ from link_game import Game
 g = Game(); print("ACCESS", g.map_size(), g.raw_map().any())
 c = BridgeClient(config.PORT, config.TOKEN_FILE, view=True)
 print("CMD", c.cmd("borrow", {"amount": 10000}, test=False)); print("DRY", c.cmd("borrow", {"amount": 10000}))
+for name, args in (("order_load", {"vehicle": 0, "station": 0, "full": True}), ("shorten", {"vehicle": 0, "keep": 1})):
+    print("NEW", c.cmd(name, args, test=False))
 for op in ("post_many", "test_many"):
     try: c.call(op, cmds=[]); print("OPEN", op)
     except BridgeError as e: print("CLOSED", op, e)
@@ -248,7 +250,7 @@ def main():
 
     code, out, err = python(VIEW)
     ok(code == 0 and "ACCESS (256, 256) True" in out, f"the looking connection reads the map {err[-500:]}")
-    ok(out.count("may only look") == 4 and "OPEN" not in out, "the looking connection cannot give commands")
+    ok(out.count("may only look") == 6 and "OPEN" not in out, "the looking connection cannot give commands")
 
     def look():
         code, out, err = python(MCP, str(P / "run.sh"))
@@ -270,6 +272,17 @@ def main():
     stop()
     ok(keeper.wait(20) == 0, "stop.sh stops the keeper too")
     time.sleep(5); ok(not clients(), "and the bot stays away")
+
+    # Without the keeper: play itself brings the bot back after a crash.
+    ok(tool("start")[0] == 0 and '"company": 0' in status('"company": 0')[1], "the bot is in the game again")
+    playing = background("bot", "play", "--build"); text = lambda: read(D / "bot.log")
+    time.sleep(20); ok(playing.poll() is None, "play --build goes on"); old = clients(); ok(len(old) == 1, "one client runs")
+    os.kill(old[0], signal.SIGKILL)
+    ok(until(lambda: "Back in the game" in text(), 120), "play --build brings the bot back after a crash")
+    ok(clients() and clients() != old, "with a new client")
+    (P / "data" / "STOP").touch(); ok(playing.wait(90) is not None, "data/STOP ends play"); (P / "data" / "STOP").unlink()
+    ok(" does not work" not in text(), "no part of play failed")
+    stop()
 
     # Start at sign-in: only the file is checked, in a folder of its own.
     r = tool("autostart", "--folder", str(SRV)); f = next((x for x in SRV.iterdir() if x.name.startswith("openttd-trainbot.")), None)

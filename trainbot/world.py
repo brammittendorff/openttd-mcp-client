@@ -36,6 +36,12 @@ def usual(industry, cargo):
 def is_town(place): return isinstance(place['id'], str)
 
 
+def stranded(lines):
+    """(source, cargo) of lines whose destination takes nothing any more and that no other line of ours serves: those need a new one."""
+    dead = lambda q: bool(q.get('trouble') and q.get('refused')); live = {(q['src'], q['cargo']) for q in lines if q['state'] != 'given up' and not dead(q)}
+    return {(q['src'], q['cargo']) for q in lines if q['state'] == 'running' and dead(q)} - live
+
+
 class World:
     """One look at the game. Take a new one before every decision."""
 
@@ -69,10 +75,13 @@ class World:
     @property
     def borrowable(self): return 0 if self.steady else max(0, self.most_loan - self.loan)
 
+    limit = None  # a function of the world: the years in which something must earn its price back while money lies idle, or None
+
     @property
     def scarce(self):
         """What a pound could earn elsewhere in a year: much while the company has little, little once cash piles up."""
-        return min(.5, max(.15, .5 * self.most_loan / max(self.spendable, 1)))
+        value = min(.5, max(.15, .5 * self.most_loan / max(self.spendable, 1))); years = self.limit(self) if self.limit else None
+        return min(value, 1 / years) if years else value
 
     ahead = 0  # money that will be there soon and may be planned with, but not spent yet
 
@@ -118,11 +127,13 @@ class World:
     def routes(self):
         """(cargo, producing industry, accepting industry or town, amount a month that nobody carries yet)."""
         towns = [p for p in self.places().values() if is_town(p)]
+        f = config.DATA / 'play.json'; lost = stranded(json.loads(f.read_text(encoding='utf-8'))['lines']) if f.exists() else ()
         f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
         for i in self.industries:
             if i['platform']: continue
             for cargo, made, carried in i['produces']:
                 if i.get('turns'): made = min(made, sum(known.get(f"{i['id']} {cargo}", [])) / 12)  # months before the first delivery count as nothing
+                if (i['id'], cargo) in lost: carried = 0  # its trains only move it to and fro
                 if made <= carried or self.cargos[cargo]['town']: continue
                 for j in self.industries:
                     if j is not i and cargo in j['accepts'] and not j['platform']: yield cargo, i, j, made - carried
