@@ -8,11 +8,13 @@ import time
 
 import config
 import planner
+from tracks import heading, turn8
 
 RAIL = 1
 PLACES = 4                        # on one line at most, laid at once or later
 AWAY = .15                        # so far from its best spot at most, as a part of the line
 PATIENCE = 45                     # seconds to wait until the train is out of the way
+REST = 730                        # days before a line where a place failed is tried again
 TRIED = 60                        # pairs of points that are looked at
 SLOWER = 1.15                     # a round takes longer when trains wait for each other
 CROSS = 1.1                       # time in the longest part of single track, against driving through it only (measured: 55 days for 51)
@@ -45,6 +47,32 @@ def plain(grid, p):
     x, y = p[:2]; return not p[4] and grid['type'][y, x] >> 4 == RAIL and grid['m5'][y, x] == 1 << int(planner.TRACK[p[2], p[3]])
 
 
+def smooth(turns):
+    """Can a train drive these pieces, [(in, out)], one after the other? It never turns 90 degrees at once."""
+    h = [heading(*t) for t in turns]; return all(turn8(a, b) <= 1 for a, b in zip(h, h[1:]))
+
+
+def groups(todo):
+    """The steps per place: each ends with its two signals."""
+    out, part = [], []
+    for s in todo:
+        part.append(s)
+        if sum(x['name'] == 'signal' for x in part) == 2: out.append(part); part = []
+    return out
+
+
+def through(c, q, plan, signals):
+    """Can trains drive from the source to the other end and back once these signals make the old side one-way? Read from the map, before they stand."""
+    import routes
+    from world import World
+    lane, status = plan['mainline']['lanes']['out'], c.status(); land = routes.Land(planner.grid_from_bridge(c._exchange, tuple(status['map'])), status['company'], World(c).stations); real = land.moves
+    shut = {(tuple(s['args']['tile']), s['args']['track'], s['facing']) for s in signals}
+    land.moves = lambda x, y, d, last: (p for p in real(x, y, d, last) if p['kind'] != 'track' or ((x, y), int(planner.TRACK[p['d'], p['e']]), (p['d'] + 2) % 4) not in shut)  # nobody enters where the signal lets trains out
+    (x, y, d, *_), (u, v, _, e, k) = lane[0], lane[-1]; back = (e + 2) % 4
+    if k: u, v = planner.step((u, v), e, k + 1)
+    return q['stations'][1] in land.reach([(x, y, d, 2 * d)])[0] and q['stations'][0] in land.reach([(int(u), int(v), back, 2 * back)])[0]
+
+
 def spot(grid, main, n, share, blocked, away=AWAY):
     """A place for trains of n tiles near this part of the line: (first piece, last piece, second track, piece with the signal), or None. The second track may
     bend and bridge as it likes, it only has to leave the first one and come back to it."""
@@ -74,6 +102,7 @@ def spot(grid, main, n, share, blocked, away=AWAY):
                 if b in (d1, (e1 + 2) % 4): continue
                 got = planner.find_line(grid, kind, allow, over, planner.step((x, y), a), a, (u, v), b, margin=12, retries=2)
                 if not got or sum(p['kind'] == 'bridge' for p in got) > 2: continue
+                if not smooth([lane[i - 1][2:4], (d, a), *((p['d'], p['e']) for p in got), (b, e1), lane[j + 1][2:4]]): continue
                 units = [16 * (p['span'] + 2) if p['kind'] == 'bridge' else 16 if p['d'] == p['e'] else 8 for p in got]; k = next((k for k, p in enumerate(got) if p['kind'] == 'track' and k), None)
                 if k is not None and room <= sum(units[k:]) and sum(units) <= 2 * (long[j] - long[i]) + 96: return i, j, [(d, a), got, (b, e1), k], s
 
@@ -111,6 +140,7 @@ def offer(c, world, q):
     had = q.get('loops') or []
     if q['double'] or 'mainline' not in plan: return {}
     today = strategy.day_of(world.status)
+    if today - q.get('no_loops', -REST) < REST: return {}
     if q['id'] in KNOWN and 0 <= today - KNOWN[q['id']][0] < 60: return KNOWN[q['id']][1]
     speed = max((e['speed'] for e in world.engines if e['id'] == q['train']['engine']), default=0); grid, out = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])), {}
     for places in range(1, min(PLACES - len(had), 2 if had else PLACES) + 1):
@@ -140,12 +170,23 @@ def lay(c, q, state, where, todo, more):
     KNOWN.pop(q['id'], None); end = time.monotonic() + PATIENCE
     while not clear() and time.monotonic() < end: b._sleep(.5)
     if not clear(): raise Halt('refused', 'a train is where the passing place comes, so it is tried again later')
-    q['at_work'] = 'passing place'; strategy.save(state); r = b.build({'steps': todo, 'stations': plan['stations'], 'railtype': plan['railtype']})
-    q.pop('at_work', None)
+    work = lambda steps: b.build({'steps': steps, 'stations': plan['stations'], 'railtype': plan['railtype']}); parts_ = groups(todo)
+    q['at_work'] = 'passing place'; strategy.save(state); r = work([s for g in parts_ for s in g[:-1]])  # the old side stays open both ways until all the rest stands and is right
+    if r['status'] == 'done' and not through(c, q, plan, [g[-1] for g in parts_]): r = {'status': 'failed', 'reason': 'there is no way through it in both directions'}
     if r['status'] != 'done':
-        lines.scrap(b); strategy.save(state); strategy.w.log(f"{q['a']} - {q['b']}: no passing place: {r.get('reason')}")
+        if r['status'] == 'failed': q['no_loops'] = strategy.day_of(world.status)
+        lines.scrap(b); q.pop('at_work', None); strategy.save(state); strategy.w.log(f"{q['a']} - {q['b']}: no passing place: {r.get('reason')}")
         if r['status'] != 'failed': raise Halt(r['status'], r.get('reason'))
         return False
+    done = []
+    for g, at in zip(parts_, where):
+        r = work(g[-1:])
+        if r['status'] == 'done' or b.exists(g[-1]): done.append((g, at)); continue
+        b.undo_batch([s for s in g if s['name'] in ('track', 'bridge')]); strategy.w.log(f"{q['a']} - {q['b']}: a passing place is taken away again: {r.get('reason')}")
+    q.pop('at_work', None); more = more if len(done) == len(parts_) else min(more, max(0, most(len(q.get('loops', [])) + len(done)) - len(here())))
+    if len(done) < len(parts_): q['no_loops'] = strategy.day_of(world.status)
+    if not done: strategy.save(state); return False
+    todo, where = [s for g, _ in done for s in g], [at for _, at in done]
     plan['steps'] += todo; f.write_text(json.dumps(plan), encoding='utf-8')
     q.update(loops=sorted([*q.get('loops', []), *(list(p) for p in where)]), spent=q.get('spent', 0) + b.spent); q.pop('no_double', None)
     if more: q['settle'] = {'more': more, 'since': strategy.day_of(world.status), 'at': here(), 'loops': True}
