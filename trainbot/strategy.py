@@ -589,6 +589,7 @@ def orders(line, plan):
 
 
 LANE_REST = 730   # days before a second lane that found no room is tried again
+LANE_YEARS = 8    # a second lane along a long way round must earn its price and that of its trains back in so many years at most
 
 
 def no_lane(world, q):
@@ -604,9 +605,10 @@ def around(c, world, b, line, failures):
     speed = max((e['speed'] for e in world.engines if e['id'] == line['train']['engine']), default=0); old = sum(p[4] + 1 for p in plan['mainline']['lanes']['out'])
     for attempt in range(8):
         blocked |= {tuple(f['tile']) for f in failures}; new = planner.second_lane(grid, plan, sites, blocked, world.bridges, speed)
-        if not new or sum(p[4] + 1 for p in new['mainline']['lanes']['back']) > 1.4 * old + 20: return None
+        long = sum(p[4] + 1 for p in new['mainline']['lanes']['back']) if new else 0
+        if not new or long > 1.7 * old + 20: return None
         stands(world, new, line); e = b.estimate([q for q in new['steps'] if q['name'] != 'station'])
-        if not e['failures']: return (new, e) if e['cost'] <= 2 * track_cost(line) + 30_000 else None
+        if not e['failures']: return (new, e) if long <= 1.4 * old + 20 and e['cost'] <= 2 * track_cost(line) + 30_000 or e['cost'] <= line.get('lane_worth', 0) * 2 * old / (old + long) else None  # a longer way back makes a longer round
         if {tuple(f['tile']) for f in e['failures']} <= blocked: return None
         failures = e['failures']
 
@@ -925,7 +927,7 @@ def add_trains(c, option, state):
     world = World(c); plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); cap = o.wagons * o.wagon['capacity']
     line['train'] = {'engine': o.engine['id'], 'wagon': o.wagon['id'], 'wagons': o.wagons}; line['train_cost'] = o.train_cost
     if not line['double'] and not line.get('loops') and trains_of(world, line):
-        w.log('It gets its second lane first.'); line.pop('no_double', None); line.update(state='building', doubling=True, double=True, trains=len(trains_of(world, line)) + o.trains, added=day_of(world.status)); save(state)
+        w.log('It gets its second lane first.'); line.pop('no_double', None); line.update(state='building', doubling=True, lane_worth=int(min(patience(world), LANE_YEARS) * (o.net) - o.trains * o.train_cost), double=True, trains=len(trains_of(world, line)) + o.trains, added=day_of(world.status)); save(state)
         build(c, line, state); return
     stands(world, plan, line)
     b = crew(c, o.trains * o.train_cost * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = line['train']

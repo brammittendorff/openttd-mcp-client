@@ -329,7 +329,8 @@ def more_trains(c, world, state, found, why):
         if s.bunched: say('it has trains enough, but they run in a bunch')
         q = s.line; f = config.DATA / f"line_{q['id']}.json"
         none = not q['double'] and strategy.no_lane(world, q)
-        if content(s) or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
+        if content(s) or q.get('settle') or q.get('adding'): continue
+        if q['id'] in world.renewing and not (q['id'] in world.midway and world.wishes.get(q['id']) and economy.cover(s.capacity(), s.made) < SHORT): say('its trains are being replaced first'); continue  # only far too little room cannot wait for that
         if today - max([q.get('added', 0), *q.get('adds', [])]) < s.trip or not jams.advice(q['id'], line=q)['add_trains'] or strategy.stuck(world, q): continue  # the last ones must show first what they do
         plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); places = {} if q['double'] else {0: (0, None, None, passing.most(len(q['loops'])))} if q.get('loops') else {k: (*v, passing.most(k)) for k, v in passing.offer(c, world, q).items()}; least, _ = strategy.pace(world, state, q)
         limit = min([world.slots, 3, q.get('room', 99) - s.trains])

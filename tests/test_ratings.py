@@ -13,6 +13,7 @@ os.environ.update(BOT_ENV=str(Path(BOX.name) / "none"), BOT_DATA=BOX.name, OTTD_
 import config
 import jams
 import options
+import economy
 import ratings as r
 import world
 from builder import Halt
@@ -156,6 +157,12 @@ class Remedies(Base):
         try: self.assertEqual(self.trains(g, state), [])
         finally: jams.advice = old
         g = Valley(trains=12, heap=100, rating=35, made=100); self.watched(g, state); self.assertEqual(self.trains(g, state), [])  # a bunch
+
+    def test_trains_that_are_being_replaced_only_wait_when_there_is_room_enough(self):
+        g, state = Valley(trains=2, heap=1400, rating=41, made=300), self.line(); self.small(g, 1); self.watched(g, state); w_ = world.World(g); found = r.sources(g, w_, state); see = lambda why: r.more_trains(g, w_, state, found, why)
+        self.assertLess(economy.cover(found[0].capacity(), found[0].made), r.SHORT); o = see({})[0].data["offer"]; w_.renewing = w_.midway = {1}; why = {}
+        self.assertEqual(see(why), []); self.assertIn("its trains are being replaced first", why[7])  # other rails: nobody knows yet which train it becomes
+        w_.wishes = {1: {"engine": o.engine["id"], "wagon": o.wagon["id"], "wagons": 1}}; self.assertEqual(len(see({})), 1); w_.midway = set(); self.assertEqual(see({}), [])
 
     def small(self, g, wagons):
         for v in g.fleet: v.update(room=30 * wagons, units=[[2, 1, 0]] + [[5, 1, 30]] * wagons)
