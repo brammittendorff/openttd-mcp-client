@@ -254,6 +254,10 @@ class Renewal(unittest.TestCase):
             for x in range(s["tile"][0], s["tile"][0] + s["w"]):
                 for y in range(s["tile"][1], s["tile"][1] + s["h"]): g.row(x, y)[2] = s["id"]
         o = longer.options(g, lines); self.assertTrue(o, longer.SAID); o = o[0]; self.assertEqual({j["length"] for j in o.data["jobs"]}, {before[0] + 2})
+        longer.LATER.clear(); self.addCleanup(longer.LATER.clear); build = longer.stations.Crew.build; longer.stations.Crew.build = lambda *a: {"status": "failed", "reason": "flat land required"}
+        try: self.assertRaises(Halt, longer.do, g, o, lines)
+        finally: longer.stations.Crew.build = build
+        self.assertFalse(longer.options(g, lines)); longer.LATER.clear()  # the same plan is not tried again at once
         longer.do(g, o, lines); self.assertEqual([s["length"] for s in renewal._plan(self.line)["stations"]], [before[0] + 2] * 2); self.assertFalse(longer.options(g, lines))
 
     def test_a_young_train_that_is_due_for_service_is_not_worn_out(self):

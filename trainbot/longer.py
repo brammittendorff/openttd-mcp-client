@@ -132,7 +132,9 @@ def do(c, option, state):
         info, _ = ends(state)[job['station']]; place = stations.Place(info)
         if info['length'] >= job['length']: continue  # done for another line that ends here too
         b.railtype = job['railtype']; r = b.build({'steps': job['steps']})
-        if r['status'] != 'done': raise Halt(r['status'], f"platforms at {info['town']}: {r.get('reason')}", tile=r.get('avoid'))
+        if r['status'] != 'done':
+            if r['status'] == 'failed': LATER.update({q: world.status['tick'] for q in option.data['lines']})  # the same plan would fail again next month
+            raise Halt(r['status'], f"platforms at {info['town']}: {r.get('reason')}", tile=r.get('avoid'))
         after = info | {'length': job['length'], 'tile': [int(k) for k in place.corner(range(-job['length'], 0), range(min(place.rows), max(place.rows) + 1))]}
         stations.record({'before': info, 'after': after}); n = stations.notes(); note = n.setdefault(str(job['station']), {})
         for k in ('land', 'shape', 'no_room'): note.pop(k, None)  # worked out for the old size
