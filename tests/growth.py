@@ -268,15 +268,15 @@ def run(a):
 
 
 def room():
-    """Is there processor time and memory for another world? A starved server or bot gives wrong results."""
-    r = subprocess.run(['powershell', '-NoProfile', '-Command', '(Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; (Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory'],
-                       capture_output=True, text=True, **HIDDEN).stdout.split()
-    return len(r) == 2 and float(r[0].replace(',', '.')) <= 75 and int(r[1]) >= 10 * 2 ** 20
+    """Is there processor time, over a minute, and memory for another world? A starved server or bot gives wrong results."""
+    r = subprocess.run(['powershell', '-NoProfile', '-Command', '$n = foreach ($i in 1..12) { (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; Start-Sleep 4 }; ($n | Measure-Object -Average).Average; '
+                        '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory'], capture_output=True, text=True, **HIDDEN).stdout.split()
+    return len(r) == 2 and float(r[0].replace(',', '.')) < 80 and int(r[1]) >= 10 * 2 ** 20
 
 
 def queue(a):
     """Runs jobs side by side, each on its own port. Jobs may be added to the file while it runs."""
-    ports, begun, busy = [*range(4021, 4030), *range(4051, 4060)], set(), {}
+    ports, begun, busy = [*range(4021, 4029)], set(), {}
     try:
         while True:
             plan = json.loads(a.jobs.read_text()); most = min(plan['workers'], 6)
