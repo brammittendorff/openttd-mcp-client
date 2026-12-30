@@ -231,12 +231,16 @@ reach that, and after 60 days to a depot, where it is sold if it is worn out. On
 often than it shrinks. A line where a 112 km/h train always loads stops at 69%: the rest comes from a statue in the town the station is named after (10%),
 a faster engine, or a train of less than three years old. The bot keeps an average of every source, says once a year why one stays under 75%, and buys
 a statue when the extra cargo of all its stations in that town pays it back. Where none loads for long or a heap lies it
-first makes the trains as long as the platforms allow, and adds trains when both stations can handle more; a line with one train then gets its second lane. Where that has no room it gets one or two passing places, so that three or five trains fit on the single track. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%.
+first makes the trains as long as the platforms allow, and adds trains when both stations can handle more; a line with one train then gets its second lane. Where that has no room it gets one to four passing places, so that three to nine trains fit on the single track. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%.
 Between towns trains normally leave with whoever is there; where a train fills before the next ones come, it gets the order to wait for a full load,
 so that one is loading most of the time (this needs a client built from the present source).
 It looks on every round: a rating that falls 8 points within 45 days, or a heap below 50% where nobody loads, sounds an alarm in the log and the line
 is checked for jams at once. Half a year after a remedy the log says what was expected and what came of it; one that did too little is not repeated there.
 Once a year one line sums up all sources. The aim is 80%, where industries grow most. `data/ratings.json` is its memory.
+
+A statue is bought only without a loan, with idle money, and when it should pay back within six years. A rich company may buy several in one year, and
+that year's result then drops by their price (about 140,000 each in the 1950s). In a test on one map, two games with statues and two without, 8 or 9 of them
+had earned their price back in just under four years.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.
