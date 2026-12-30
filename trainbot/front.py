@@ -9,7 +9,7 @@ missing, and every later look goes on with that. Local tiles (u, v) as in statio
 """
 import json
 
-import builder, config, jams, planner, stations
+import builder, config, jams, planner, routes, stations
 import lines_base as w
 from builder import Halt
 from stations import B, F, THROAT, NoRoom
@@ -132,7 +132,7 @@ def work(c, b, job, memory, state):
             if days > GATHER:
                 w.log(f"renewal: called off, {len(out)} trains did not come to a depot"); memory['refused'][str(job['lines'][0])] = tick; drive(); return 'given up'
             for q, v in out:  # an empty train that passes a depot goes in at once, and in the end every train goes to the nearest one with what it has
-                if str(v['id']) not in sent and not v['to_depot'] and (days > CALL + 45 * v['loading'] or not v['load'] and not v['loading'] and renewal._passes_depot(v, renewal._plan(q))): renewal._send(b, v, q['id'], memory, tick)
+                if str(v['id']) not in sent and not v['to_depot'] and (days > CALL + 45 * v['loading'] or not v['load'] and not v['loading'] and renewal._passes_depot(v, renewal._plan(q))) and routes.fit(c, v): renewal._send(b, v, q['id'], memory, tick)
             return 'busy'
         job['stage'] = 'build'; renewal.save(memory)
     for part in job['fronts']:
@@ -150,7 +150,7 @@ def work(c, b, job, memory, state):
                 renewal._post(b, 'order_delete_depot', vehicle=i, position=at + 1)
                 if not b._wait(lambda: n() == 3): raise Halt('uncertain', 'the old depot did not leave the orders')
                 part['ordered'] += [i, v['shared']]; renewal.save(memory)
-        trim(part); stations.record(part); part['done'] = 'done'; n = stations.notes(); note = n.setdefault(str(part['station']), {})
+        routes._last.clear(); trim(part); stations.record(part); part['done'] = 'done'; n = stations.notes(); note = n.setdefault(str(part['station']), {})
         for key in ('land', 'shape', 'no_room'): note.pop(key, None)
         stations.keep(n); renewal.save(memory); w.log(f"{part['before']['town']}: platforms of {part['after']['length']} tiles instead of {part['before']['length']}, with the points moved outwards")
     drive(); w.log(f"longer platforms done after {days} days without trains there"); return 'done'
