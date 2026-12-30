@@ -1,15 +1,15 @@
 """The buttons of the live map: start and stop the bot, price a line, build it. Used by live_view.py.
-Every job runs bot.py or a start/stop script as a separate program with a list of arguments, one job at a time."""
+Every job runs bot.py or service.py as a separate program with a list of arguments, one job at a time."""
 import json, os, re, secrets, shutil, subprocess, sys, threading, time
 from pathlib import Path
 import psutil
-import config
+import config, service
 from bridge_client import BridgeClient, BridgeError
 from link import find_bot
 
 HERE, ROOT, DATA = Path(__file__).resolve().parent, config.ROOT, config.DATA
-EXE = ROOT / "build" / "out" / "openttd.exe"
-PID_FILE, CLIENT_LOG = config.DATA / "bot.pid", config.DATA / "client.log"     # as in start_bot.ps1
+EXE = config.EXE
+PID_FILE, CLIENT_LOG = config.DATA / "bot.pid", config.DATA / "client.log"     # as in service.py
 MAX_TRAINS, JOIN_TIME, OFFER_TIME = 40, 60, 900
 SECRETS = [v for v in (config.get("OTTD_SERVER_PASSWORD"), config.get("OTTD_IDENTITY_FILE")) if v]
 
@@ -24,6 +24,7 @@ def clean(text):
         text = text.replace(s, "***")
     text = re.sub(r"\b[0-9A-Fa-f]{64}\b", "***", text)
     text = re.sub(r"[A-Za-z]:[\\/][^\"'<>|]*[\\/]", "", text)
+    text = re.sub(r"(?<![\w/:])(?:/[^\"'<>|/\s]+)+/", "", text)
     return re.sub(r"\s+", " ", text).strip()[:300]
 
 
@@ -66,7 +67,7 @@ def classify(alive, link, status, log, age, building=False):
     if age < JOIN_TIME:
         return out("joining")
     if link == "busy":
-        return out("busy", "Another program is using the bot now, for example bot.cmd in a command window.")
+        return out("busy", "Another program is using the bot now, for example bot" + config.CMD + " in another window.")
     if link == "bad":
         return out("refused", "The bot does not accept this page's key. Stop the bot and start it again.")
     return out("refused", "The bot can't get into the game. Check the address and the password in .env.")
@@ -257,16 +258,16 @@ class Control:
                 p.kill(); p.wait(); raise Refused("This took too long and was cancelled.")
         return code, out.read_text(encoding="utf-8", errors="replace")
 
-    def script(self, name):
-        code, text = self.program(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(ROOT / name)], DATA / "page_script.log", 60)
+    def script(self, what):
+        code, text = self.program([service.PYTHON, str(service.FILE), what], DATA / "page_script.log", 60)
         if code:
             for part, plain in (("Copy .env.example", "There is no .env file yet. Copy .env.example to .env and fill it in."),
-                                ("Build the client first", "The bot's game client is missing (build\\out\\openttd.exe). See Install in the README."),
+                                ("Build the client first", f"The bot's game client is missing (build/out/{EXE.name}). See Install in the README."),
                                 ("already runs", "The bot is already running."), ("OTTD_COMPANY must", "OTTD_COMPANY in .env must be the company number."),
                                 ("OTTD_IDENTITY_FILE does not", "The file in OTTD_IDENTITY_FILE does not exist.")):
                 if part in text:
                     raise Refused(plain)
-            raise Refused("The script failed. Its output is in data\\page_script.log.")
+            raise Refused("The script failed. Its output is in data/page_script.log.")
 
     def bot_py(self, *args, out="page_job.log", timeout=60, **env):
         return self.program([sys.executable, str(HERE / "bot.py"), *args], DATA / out, timeout, **env)
@@ -285,8 +286,8 @@ class Control:
 
         def go():
             if self.process():
-                self.script("stop_bot.ps1")
-            self.script("start_bot.ps1"); self.bot = {"state": "joining", "reason": "", "command": ""}
+                self.script("stop")
+            self.script("start"); self.bot = {"state": "joining", "reason": "", "command": ""}
         self.start_job("start", "starting the bot", go)
 
     def stop(self):
@@ -294,7 +295,7 @@ class Control:
             raise Refused("The bot is building. Use the emergency stop first, then stop the bot.")
 
         def go():
-            self.script("stop_bot.ps1"); self.offer = None
+            self.script("stop"); self.offer = None
             self.bot = {"state": "off", "reason": "", "command": ""}
         self.start_job("stop", "stopping the bot", go)
 

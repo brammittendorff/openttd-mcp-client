@@ -10,15 +10,16 @@ import time
 
 import config
 import link
+import service
 import bridge_client
 import upkeep
 from bridge_client import BridgeClient, BridgeError
 from builder import Halt
 
-HERE = config.DATA                                   # start_bot.ps1 keeps its files there too
-EXE = config.ROOT / "build" / "out" / "openttd.exe"
+HERE = config.DATA                                   # service.py keeps its files there too
+EXE = config.EXE
 STOPPED = HERE / "watch_stopped.txt"                 # why the keeper gave up; it stays off until `watch --again`
-USER_STOP = HERE / "watch_stop"                      # made by stop_bot.ps1
+USER_STOP = HERE / "watch_stop"                      # made by service.py stop
 FULL, FLOOD = 14, 15                                 # NetworkErrorCode: no room, and more commands waiting than the server allows
 CHECK, FIRST_PAUSE, MAX_PAUSE = 15, 10, 600          # seconds
 CONNECT, JOIN, SILENT, STEADY = 45, 300, 180, 600    # seconds
@@ -126,21 +127,21 @@ class System:
             return "offline"
         return {b"\x03\x00\x00": "full", b"\x03\x00\x01": "banned"}.get(head, "open")
 
-    def script(self, name, *args):
+    def script(self, *args):
         # Output goes to a file: the client inherits the handle, and with a pipe we would wait for it for ever.
         out = HERE / "watch_script.out"
         with out.open("wb") as f:
-            code = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(config.ROOT / name), *args],
+            code = subprocess.run([service.PYTHON, str(service.FILE), *args],
                                   stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, timeout=120,
-                                  creationflags=subprocess.CREATE_NO_WINDOW).returncode
+                                  creationflags=service.HIDDEN).returncode
         lines = out.read_text(encoding="utf-8", errors="replace").strip().splitlines()
         return code == 0, lines[0] if lines else ""
 
     def start(self):
-        return self.script("start_bot.ps1")
+        return self.script("start")
 
     def stop(self):
-        return self.script("stop_bot.ps1", "-Restart")
+        return self.script("stop", "--restart")
 
     def link(self, work):
         """Run work(client) when the link is free. Returns 'busy' while another bot command has it."""
@@ -168,10 +169,10 @@ class Watch:
     def step(self):
         """One round. Returns how many seconds to wait; raises End when done."""
         if self.x.user_stop():
-            raise End("stopped with stop.cmd", final=False)
+            raise End(f"stopped with stop{config.CMD}", final=False)
         if self.x.halted():
             self.down = None
-            self.say("halt", "data\\STOP exists: doing nothing until it is gone")
+            self.say("halt", "data/STOP exists: doing nothing until it is gone")
             return 2
         if not self.x.running():
             self.up = None
@@ -271,8 +272,8 @@ class Watch:
         ok, text = self.x.start()
         self.up = self.down = self.odd = None
         if not ok:
-            return self.fail(f"start_bot.ps1: {text}")
-        self.trust = True                            # start_bot.ps1 began a new client.log
+            return self.fail(f"the bot does not start: {text}")
+        self.trust = True                            # service.py began a new client.log
         self.log(text)
         return 3
 
@@ -334,11 +335,11 @@ def main(again):
 
     def tell(text):
         log(text)
-        if sys.stdout is None:                       # started at sign-in, without a window
+        if sys.stdout is None and config.WINDOWS:                       # started at sign-in, without a window
             import ctypes
             ctypes.windll.user32.MessageBoxW(None, text, "OpenTTD train bot", 0x30)
 
-    how = "Fix it, then use: bot.cmd watch --again"
+    how = "Fix it, then use: bot" + config.CMD + " watch --again"
     try:
         with link.Lock(HERE / "watch.lock"):
             if again:

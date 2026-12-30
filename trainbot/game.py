@@ -1,37 +1,20 @@
 """Decodes OpenTTD 16.0 (win64) game state. Offsets come from MSVC's class layout report on the 16.0 source."""
 import ctypes
-import datetime
 import hashlib
 import re
 import struct
 import time
 from pathlib import Path
 
-from ottd_mem import MemError, Process, find_pools
+import numpy as np
+
+from gamedata import ENGINE_NAMES, EXPENSES, FACILITIES, ORDERS, SPECIAL_OWNERS, TILE_TYPES, VTYPES, MemError, ymd
+from ottd_mem import Process, find_pools
 
 KNOWN_SHA256 = "90c82ddd0136088cd705c95cbe3e249dd9455a5a2fc142693286e23b118e0af7"
-VTYPES = ["train", "road", "ship", "aircraft"]
-TILE_TYPES = ["clear", "railway", "road", "house", "trees", "station", "water", "void", "industry",
-              "tunnel/bridge", "object"]
-ORDERS = ["nothing", "go to station", "go to depot", "loading", "leaving station", "dummy", "go to waypoint",
-          "conditional", "implicit stop"]
-FACILITIES = {0: "train", 1: "truck", 2: "bus", 3: "airport", 4: "dock", 7: "waypoint"}
-EXPENSES = ["construction", "new_vehicles", "train_running", "road_running", "aircraft_running", "ship_running",
-            "property", "train_income", "road_income", "aircraft_income", "ship_income", "loan_interest", "other"]
-SPECIAL_OWNERS = {0x0F: "town", 0x10: "nobody", 0x11: "water", 0x12: "deity"}
-ENGINE_NAMES = (Path(__file__).parent / "engine_names.txt").read_text(encoding="utf-8").splitlines()
-
 
 def g(raw, fmt, off):
     return struct.unpack_from("<" + fmt, raw, off)[0]
-
-
-def ymd(days):
-    """OpenTTD date (days since year 0, proleptic Gregorian) to ISO text."""
-    try:
-        return (datetime.date(1, 1, 1) + datetime.timedelta(days=days - 366)).isoformat()
-    except (OverflowError, ValueError):
-        return None
 
 
 def own_client_name():
@@ -379,6 +362,11 @@ class Game:
         names = self.company_names()
         return [{"text": self.text(r, 8), "owner": names.get(r[68], r[68]),
                  "location": {"x": g(r, "i", 56) // 16, "y": g(r, "i", 60) // 16}} for r in self.items("Sign", 72)]
+
+    def raw_map(self):
+        """The 8 bytes of every tile as an array [y, x, byte]."""
+        sx, sy = self.map_size(); base, = self.p.unpack("Q", self.tiles_addr)
+        return np.frombuffer(self.p.read(base, sx * sy * 8), np.uint8).reshape(sy, sx, 8)
 
     def tile(self, x, y):
         sx, sy = self.map_size()

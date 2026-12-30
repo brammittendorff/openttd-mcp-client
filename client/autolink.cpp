@@ -7,12 +7,14 @@
 
 #include "stdafx.h"
 #include "autolink.h"
+#include "linkview.h"
 #include "openttd.h"
 #include "command_func.h"
 #include "company_base.h"
 #include "company_func.h"
 #include "core/backup_type.hpp"
 #include "settings_type.h"
+#include "network/core/os_abstraction.h"
 #include "network/network.h"
 #include "network/network_func.h"
 #include "network/network_client.h"
@@ -67,48 +69,52 @@
 #include "3rdparty/nlohmann/json.hpp"
 #include "table/strings.h"
 
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <charconv>
 #include <cstdlib>
 #include <fstream>
 #include <set>
+#include <thread>
 
 #include "safeguards.h"
 
 using json = nlohmann::json;
 
+/** One program that is connected to the link. */
+struct BridgeClient {
+	SOCKET sock = INVALID_SOCKET;
+	std::string in{}; ///< Received text that is not handled yet.
+	bool authed = false; ///< It sent the token.
+	bool viewer = false; ///< It asked to look only: no commands, and it does not keep others waiting.
+};
+
 static SOCKET _bridge_listen = INVALID_SOCKET;
-static SOCKET _bridge_client = INVALID_SOCKET;
+static std::vector<BridgeClient> _bridge_clients;
 static std::string _bridge_token;
-static std::string _bridge_in;
-static bool _bridge_authed = false;
 static bool _bridge_off = false;
 
 static constexpr size_t MAX_REQUEST = 1 << 20; ///< Longest accepted request line.
+static constexpr size_t MAX_LINKS = 8; ///< Others wait until one leaves.
 
-static void BridgeDrop()
+static void BridgeDrop(BridgeClient &c)
 {
-	if (_bridge_client != INVALID_SOCKET) closesocket(_bridge_client);
-	_bridge_client = INVALID_SOCKET;
-	_bridge_in.clear();
-	_bridge_authed = false;
+	if (c.sock != INVALID_SOCKET) closesocket(c.sock);
+	c.sock = INVALID_SOCKET;
 }
 
-static void BridgeSend(const json &j)
+static void BridgeSend(BridgeClient &c, const json &j)
 {
 	std::string s = j.dump(-1, ' ', false, json::error_handler_t::replace) + "\n";
 	size_t done = 0;
 	int stalls = 0;
 	while (done < s.size()) {
-		int n = send(_bridge_client, s.data() + done, static_cast<int>(s.size() - done), 0);
+		auto n = send(c.sock, s.data() + done, static_cast<int>(s.size() - done), 0);
 		if (n > 0) {
 			done += n;
 			stalls = 0;
-		} else if (WSAGetLastError() == WSAEWOULDBLOCK && ++stalls < 1000) {
-			Sleep(1);
+		} else if (NetworkError::GetLast().WouldBlock() && ++stalls < 1000) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		} else {
-			BridgeDrop();
+			BridgeDrop(c);
 			return;
 		}
 	}
@@ -749,11 +755,12 @@ static json BridgeStations()
 	return {{"ok", true}, {"stations", std::move(rows)}};
 }
 
-static json BridgeHandle(const json &req)
+static json BridgeHandle(const json &req, bool viewer)
 {
 	const std::string op = req.at("op").get<std::string>();
 	if (op == "status") return BridgeStatus();
 	if (_game_mode != GameMode::Normal) return {{"ok", false}, {"error", "not in a game"}};
+	if (std::optional<json> view = LinkView(op, req); view.has_value()) return std::move(*view);
 	if (op == "tiles") return BridgeTiles(req);
 	if (op == "tiles_at") return BridgeTilesAt(req);
 	if (op == "railtypes") return BridgeRailTypes(req);
@@ -767,6 +774,7 @@ static json BridgeHandle(const json &req)
 	if (op == "vehicles") return BridgeVehicles();
 	if (op == "traffic") return BridgeTraffic(req);
 	if (op == "stations") return BridgeStations();
+	if (viewer) return {{"ok", false}, {"error", "this connection may only look"}};
 	if (!Company::IsValidID(_local_company)) return {{"ok", false}, {"error", "not in a company"}};
 	if (op == "engines") return BridgeEngines(req);
 	if (op == "cmd") return DoCommandRequest(req.at("name").get<std::string>(), req.at("args"), req.value("test", true));
@@ -796,18 +804,24 @@ static void BridgeStart()
 	if (port_number < 1024 || port_number > 65535 || token == nullptr || std::string_view(token).size() < 16) return;
 	_bridge_token = token;
 
+#ifdef _WIN32
 	WSADATA wsa;
 	if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return;
+#endif
 	SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 	if (s == INVALID_SOCKET) return;
 	sockaddr_in addr{};
 	addr.sin_family = AF_INET;
-	addr.sin_port = htons(static_cast<u_short>(port_number));
+	addr.sin_port = htons(static_cast<uint16_t>(port_number));
 	addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-	BOOL exclusive = TRUE;
-	setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&exclusive), sizeof(exclusive));
-	u_long nonblocking = 1;
-	if (bind(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 || listen(s, 1) != 0 || ioctlsocket(s, FIONBIO, &nonblocking) != 0) {
+	int on = 1;
+#ifdef _WIN32
+	setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char *>(&on), sizeof(on));
+#else
+	/* Only lets a restarted client use the port again at once. A port that is in use stays refused. */
+	setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+#endif
+	if (bind(s, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 || listen(s, 4) != 0 || !SetNonBlocking(s)) {
 		closesocket(s);
 		return;
 	}
@@ -835,6 +849,46 @@ std::string BridgeServerPassword()
 	return {};
 }
 
+/** Handle what one connected program sent, at most one request. */
+static void BridgeServe(BridgeClient &c)
+{
+	char buf[16384];
+	for (;;) {
+		auto n = recv(c.sock, buf, sizeof(buf), 0);
+		if (n > 0) {
+			c.in.append(buf, n);
+			if (c.in.size() > MAX_REQUEST) return BridgeDrop(c);
+			continue;
+		}
+		if (n == 0 || !NetworkError::GetLast().WouldBlock()) return BridgeDrop(c);
+		break;
+	}
+
+	/* One request per loop keeps us well below the server's command rate limit. */
+	size_t eol = c.in.find('\n');
+	if (eol == std::string::npos) return;
+
+	json reply;
+	try {
+		json req = json::parse(std::string_view(c.in).substr(0, eol));
+		if (!c.authed) {
+			if (req.value("token", std::string{}) != _bridge_token) return BridgeDrop(c);
+			c.viewer = req.value("view", false);
+			/* One program at a time may give commands; the next one gets its answer when that one has left. */
+			if (!c.viewer && std::ranges::any_of(_bridge_clients, [](const BridgeClient &o) { return o.authed && !o.viewer; })) return;
+			c.authed = true;
+			reply = {{"ok", true}};
+		} else {
+			reply = BridgeHandle(req, c.viewer);
+		}
+	} catch (const std::exception &e) {
+		if (!c.authed) return BridgeDrop(c);
+		reply = {{"ok", false}, {"error", e.what()}};
+	}
+	c.in.erase(0, eol + 1);
+	BridgeSend(c, reply);
+}
+
 void BridgeLoop()
 {
 	static bool started = false;
@@ -844,44 +898,15 @@ void BridgeLoop()
 	}
 	if (_bridge_off) return;
 
-	if (_bridge_client == INVALID_SOCKET) {
-		_bridge_client = accept(_bridge_listen, nullptr, nullptr);
-		if (_bridge_client == INVALID_SOCKET) return;
-		u_long nonblocking = 1;
-		ioctlsocket(_bridge_client, FIONBIO, &nonblocking);
-	}
-
-	char buf[16384];
-	for (;;) {
-		int n = recv(_bridge_client, buf, sizeof(buf), 0);
-		if (n > 0) {
-			_bridge_in.append(buf, n);
-			if (_bridge_in.size() > MAX_REQUEST) return BridgeDrop();
-			continue;
-		}
-		if (n == 0 || WSAGetLastError() != WSAEWOULDBLOCK) return BridgeDrop();
-		break;
-	}
-
-	/* One request per loop keeps us well below the server's command rate limit. */
-	size_t eol = _bridge_in.find('\n');
-	if (eol == std::string::npos) return;
-	std::string line = _bridge_in.substr(0, eol);
-	_bridge_in.erase(0, eol + 1);
-
-	json reply;
-	try {
-		json req = json::parse(line);
-		if (!_bridge_authed) {
-			if (req.value("token", std::string{}) != _bridge_token) return BridgeDrop();
-			_bridge_authed = true;
-			reply = {{"ok", true}};
+	while (_bridge_clients.size() < MAX_LINKS) {
+		SOCKET s = accept(_bridge_listen, nullptr, nullptr);
+		if (s == INVALID_SOCKET) break;
+		if (SetNonBlocking(s)) {
+			_bridge_clients.push_back({.sock = s});
 		} else {
-			reply = BridgeHandle(req);
+			closesocket(s);
 		}
-	} catch (const std::exception &e) {
-		if (!_bridge_authed) return BridgeDrop();
-		reply = {{"ok", false}, {"error", e.what()}};
 	}
-	BridgeSend(reply);
+	for (BridgeClient &c : _bridge_clients) BridgeServe(c);
+	std::erase_if(_bridge_clients, [](const BridgeClient &c) { return c.sock == INVALID_SOCKET; });
 }

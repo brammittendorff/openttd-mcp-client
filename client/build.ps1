@@ -16,7 +16,7 @@ if (-not (Test-Path "$src\CMakeLists.txt")) {
     Push-Location $src
     try { & git apply --ignore-whitespace --directory= "$here\openttd-16.0.patch"; if ($LASTEXITCODE) { throw 'The patch does not fit' } } finally { Pop-Location }
 }
-Copy-Item "$here\autolink.cpp", "$here\autolink.h" "$src\src" -Force
+Copy-Item "$here\*.cpp", "$here\*.h" "$src\src" -Force
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -products * -latest -property installationPath
 if (-not $vs) { throw 'Visual Studio Build Tools not found' }
 $tools = @"

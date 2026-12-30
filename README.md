@@ -1,22 +1,33 @@
 # openttd-mcp-client
 
-A train-building bot, a read-only MCP server and a live map for **OpenTTD 16.0** on Windows.
+A train-building bot, a read-only MCP server and a live map for **OpenTTD 16.0** on Windows, Linux and macOS.
 
 > **Experimental.** The bot spends your company's money. Try it on a server of your own first, and always look at a dry run
 > before you use `--build`.
 
 - **Bot:** looks at the state of the game, chooses freight and passenger lines that pay, builds them, buys the trains and keeps growing. It joins a multiplayer
   server as its own invisible client, in your company. Every action is a normal game command, checked by the server.
-- **MCP server:** lets an AI assistant such as Claude read your running game. It opens the game without write rights.
+- **MCP server:** lets an AI assistant such as Claude read the running game. It cannot change anything.
 - **Live map:** a local web page with your trains, companies and what the bot is doing.
 
 Only use the bot on servers where the owner and the other players are fine with it.
 
 ## Install
 
-You need 64-bit Windows 10 or 11. Nothing else has to be installed: Python, the game client and its graphics are in the zip.
+Nothing has to be installed first: Python, the game client and its graphics are in the download.
+
+| System | File |
+|---|---|
+| Windows 10 or 11, 64-bit | `openttd-trainbot-win64.zip` |
+| Linux, x64, glibc 2.35 or newer (Ubuntu 22.04, Debian 12) | `openttd-trainbot-linux-x64.tar.gz` |
+| macOS 14 or newer on Apple Silicon | `openttd-trainbot-macos-arm64.tar.gz` |
+
+There is no download for a Mac with an Intel processor: a library the bot needs (numba) is no longer made for it.
+A release has the Linux and macOS files only when their test passed.
 
 Releases are early test versions, marked *Pre-release* on the releases page.
+
+### Windows
 
 1. Download `openttd-trainbot-win64.zip` from the [releases page](https://github.com/brammittendorff/openttd-mcp-client/releases).
 2. Unpack it in a folder of your own, for example `C:\Games`. Do not run it from inside the zip.
@@ -25,7 +36,28 @@ Releases are early test versions, marked *Pre-release* on the releases page.
 
 The programs are not signed, so Windows may ask whether you trust them. A virus scanner may also flag them, because the live
 map and the MCP server read the memory of your running game. They only read it and never write to it. If you do not want to
-trust a download, build it yourself. The release lists the zip's SHA-256 in `SHA256SUMS.txt`.
+trust a download, build it yourself. The release lists the SHA-256 of every file in `SHA256SUMS.txt`.
+
+### Linux and macOS
+
+```sh
+tar -xzf openttd-trainbot-linux-x64.tar.gz     # on a Mac: openttd-trainbot-macos-arm64.tar.gz
+cd openttd-trainbot
+cp .env.example .env                           # then fill it in
+```
+
+Go on with [Use](#use). Wherever this guide says `bot.cmd`, `start.cmd`, `stop.cmd` or `map.cmd`, type `./bot.sh`, `./start.sh`, `./stop.sh` or
+`./map.sh`, and read `data\STOP` as `data/STOP`.
+
+**macOS and Gatekeeper.** The programs are not signed by an Apple developer account and not checked by Apple. A file from a web browser gets a
+quarantine mark, and macOS then refuses the programs in it. Compare the download with `SHA256SUMS.txt` first (`shasum -a 256 FILE`). If it is right and you
+trust it, remove the mark from this one download before you unpack it:
+
+```sh
+xattr -d com.apple.quarantine openttd-trainbot-macos-arm64.tar.gz
+```
+
+Leave the security settings of your Mac as they are; nothing here needs them changed. If you do not want to trust a download, build it yourself.
 
 ### Build it yourself
 
@@ -37,6 +69,15 @@ client\build.ps1 -Vcpkg C:\vcpkg          # downloads the official source, appli
 client\graphics.ps1                       # free OpenGFX graphics; the game does not start without any
 copy .env.example .env                    # then fill it in
 .\package.ps1                             # optional: makes the same zip as the download
+```
+
+On Linux or macOS you need Python 3.13, Git, a C++20 compiler (GCC 12 or Xcode's command line tools), CMake, Ninja, curl, unzip, pkg-config and vcpkg:
+
+```sh
+python3.13 -m venv .venv && .venv/bin/pip install -r requirements.txt
+client/build.sh ~/vcpkg                        # also gets the graphics
+cp .env.example .env                           # then fill it in
+python3.13 package.py                          # optional: makes the same archive as the download
 ```
 
 If Windows refuses to run `.ps1` files, put `powershell -ExecutionPolicy Bypass -File` in front of them.
@@ -94,7 +135,8 @@ To choose a passenger line between two towns yourself:
 `bot.cmd watch` starts the bot and keeps it in the game. After a crash, a lost connection or a restart of the
 server it starts the client again, first after 10 seconds and then with longer pauses, up to 10 minutes.
 
-- To start it when you sign in to Windows: `autostart.cmd`. To undo that: `autostart.cmd -Remove`.
+- To start it when you sign in to Windows: `autostart.cmd`. To undo that: `autostart.cmd -Remove`. On Linux and macOS: `./autostart.sh` and
+  `./autostart.sh --remove`. That is a systemd user service or a launch agent, for your own account only.
 - It gives up when the server kicked or banned the bot, refused the password, or the company does not allow it. It says why,
   and stays off, also after a restart of the PC, until you use `bot.cmd watch --again`.
 - `stop.cmd` stops the bot and the keeper. `data\STOP` makes the keeper do nothing until the file is gone.
@@ -127,7 +169,11 @@ buttons. Without `OTTD_SERVER` in `.env` it is a plain map without buttons.
 {"mcpServers": {"openttd": {"command": "C:\\Games\\openttd-trainbot\\python\\python.exe", "args": ["C:\\Games\\openttd-trainbot\\trainbot\\server.py"]}}}
 ```
 
-The MCP server and live map read the memory of the official **16.0 win64** game. Any other build is refused.
+On Linux and macOS the command is `/your/folder/openttd-trainbot/run.sh` with `server.py` as its only argument.
+
+**What they look at.** On Windows the MCP server and live map read the memory of your own running game, the official **16.0 win64** one; any other build is
+refused. On Linux and macOS they ask the bot's game client, so the bot has to be started; "you" is then the bot's company. That connection can only look:
+the client refuses commands on it, and it works while the bot is building. Set `OTTD_VIEW=bot` in `.env` to use this way on Windows too.
 
 ## How play decides
 
@@ -260,7 +306,8 @@ at worst 22 days, once behind a breakdown. They went on by themselves each time;
 ## Tests
 
 `python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py`, `test_renewal.py` and `test_front.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
-`tests\smoke.ps1` unpacks the zip and tests it from start to finish against a throwaway server on this PC. GitHub runs it for every change.
+`tests\smoke.ps1` unpacks the zip and tests it from start to finish against a throwaway server on this PC; `tests/smoke.py` does
+the same on Linux and macOS. GitHub runs them for every change.
 
 ## Licence
 

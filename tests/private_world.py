@@ -64,16 +64,25 @@ def start(a):
     sys.exit(f'The client did not get into the game, see {d}')
 
 
+def kill(pid):
+    """Only when it is still the game, not another program that got the same number."""
+    import psutil
+    try:
+        p = psutil.Process(pid)
+        if p.name() in ('openttd', 'openttd.exe'): p.kill(); p.wait(15)
+    except psutil.NoSuchProcess: pass
+
+
 def stop(a):
     for n in ('client', 'server'):
         f = a.dir / f'{n}.pid'
-        if f.exists(): subprocess.run(['taskkill', '/F', '/PID', f.read_text(), '/FI', 'IMAGENAME eq openttd.exe'], capture_output=True, **HIDDEN); f.unlink()
+        if f.exists(): kill(int(f.read_text())); f.unlink()
     print('stopped')
 
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); q = p.add_subparsers(required=True)
-    exe = str(ROOT / 'build' / 'out' / 'openttd.exe')
+    exe = str(ROOT / 'build' / 'out' / ('openttd.exe' if os.name == 'nt' else 'openttd'))
     x = q.add_parser('start'); x.set_defaults(fn=start); x.add_argument('dir', type=Path)
     for n, v in (('port', 4011), ('bridge', 48011), ('seed', 1), ('year', 1950), ('map', 8), ('speed', 100), ('wait', 6)): x.add_argument('--' + n, type=int, default=v)
     x.add_argument('--set', action='append', default=[]); x.add_argument('--load'); x.add_argument('--company', type=int, help='join this company instead of a new one'); x.add_argument('--exe', default=exe); x.add_argument('--server-exe', default=exe)
