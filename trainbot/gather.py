@@ -281,7 +281,7 @@ def shared(state):
 
 def singles(state):
     """Freight lines with one lane, whose second lane can still be laid so that others can join."""
-    return [q for q in state['lines'] if q['state'] == 'running' and not q['double'] and not q.get('hook') and not q.get('no_double') and not q.get('trouble') and q['dst'] is not None and not isinstance(q['src'], str)
+    return [q for q in state['lines'] if q['state'] == 'running' and not q['double'] and not q.get('hook') and not q.get('loops') and not q.get('no_double') and not q.get('trouble') and q['dst'] is not None and not isinstance(q['src'], str)
             and not any(m['cargo'] == q['cargo'] and m['dst'] == q['dst'] for m in shared(state))]
 
 

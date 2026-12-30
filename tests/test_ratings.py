@@ -142,7 +142,7 @@ class Remedies(Base):
         try: self.assertEqual(see(world.World(g), why), []); self.assertIn("a statue costs 100,000 for", why[7][0])
         finally: r.STATUE_YEARS = old
 
-    def trains(self, g, state): w_ = world.World(g); return r.more_trains(w_, state, r.sources(g, w_, state), {})
+    def trains(self, g, state): w_ = world.World(g); return r.more_trains(g, w_, state, r.sources(g, w_, state), {})
 
     def test_trains_where_a_heap_lies(self):
         g, state = Valley(trains=3, heap=1400, rating=41, made=300), self.line(); self.watched(g, state)

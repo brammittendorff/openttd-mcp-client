@@ -134,7 +134,7 @@ def single(plan):
     """The steps for one lane, used in both directions by one train: no second lane, no signals, no depot at the far end."""
     a, b = (w.site_of(s) for s in plan['stations']); n = a.length
     skip = {a.at(u, 0) for u in range(n + 3, n + 7)} | {b.at(u, 1) for u in range(n + 3, n + 7)} | {b.at(n + 4, 2)}
-    return [s for s in plan['steps'] if s['line'] != 'back' and s['name'] != 'signal' and not (tuple(s['args']['tile']) in skip and s['line'].startswith('station'))]
+    return [s for s in plan['steps'] if s['line'] != 'back' and (s['name'] != 'signal' or s['line'] == 'loop') and not (tuple(s['args']['tile']) in skip and s['line'].startswith('station'))]
 
 
 def reach(kind, town, station):
@@ -871,7 +871,7 @@ def train_options(world, state, closed=()):
                     if o.double == q['double'] and o.net * patience(world) > o.capital and o.need <= world.spendable]
             if good: o = max(good, key=lambda o: o.worth); out.append(options.Option('trains', f"{q['a']} - {q['b']} has no trains left: {o.trains} new {o.engine['name']} with {o.wagons} {o.wagon['name']}", o.capital, o.net, o.first, data={'line': q['id'], 'offer': o}))
             continue
-        if not mine or not wagon or no_lane(world, q): continue
+        if not mine or not wagon or no_lane(world, q) or q.get('loops'): continue  # ratings.py knows how many fit passing places
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], fits(q, plan, state)
         wish = world.wishes.get(q['id'])  # its trains are being replaced: new ones are of the new kind at once
         if wish and wish.get('trains', 0) and wish['trains'] < len(mine): continue  # one would buy what the other sells
@@ -924,7 +924,7 @@ def add_trains(c, option, state):
     o = option.data['offer']; line = next(q for q in state['lines'] if q['id'] == option.data['line']); track_cost(line)
     world = World(c); plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); cap = o.wagons * o.wagon['capacity']
     line['train'] = {'engine': o.engine['id'], 'wagon': o.wagon['id'], 'wagons': o.wagons}; line['train_cost'] = o.train_cost
-    if not line['double'] and trains_of(world, line):
+    if not line['double'] and not line.get('loops') and trains_of(world, line):
         w.log('It gets its second lane first.'); line.pop('no_double', None); line.update(state='building', doubling=True, double=True, trains=len(trains_of(world, line)) + o.trains, added=day_of(world.status)); save(state)
         build(c, line, state); return
     stands(world, plan, line)
@@ -952,6 +952,10 @@ def settle(c, state):
         far = lambda v, t: abs(v['tile'][0] - t[0]) + abs(v['tile'][1] - t[1]) >= CLEAR; ends = [(p['tile'][0] + dx, p['tile'][1] + dy) for p in plan['stations'][:2] for dx in (0, p['length'] if not p['axis'] else 2) for dy in (0, p['length'] if p['axis'] else 2)]
         for i, t in list(s['at'].items()):
             v = all_.get(i)
+            if s.get('loops'):
+                import passing
+                if not v or v['crashed'] or v['stopped'] and v.get('in_depot') or passing.safe(q, plan, t, v['tile']): del s['at'][i]
+                continue
             if not v or v['crashed'] or v['stopped'] and v.get('in_depot') or far(v, t) and all(far(v, e) for e in ends) and not v['stopped']: del s['at'][i]
         save(state)
         if s['at'] or not any(not v['stopped'] and not v['crashed'] for v in all_.values()): continue
@@ -962,7 +966,7 @@ def settle(c, state):
         t = b.trains(plan, more, template=template(world, q, cap), stops=orders(q, plan)); q['trains'] = len(trains_of(World(c), q)); s['more'] -= len(t['trains'])
         if t['status'] == 'done' or s['more'] < 1 or now - s['since'] > 365: q.pop('settle')
         q['adding'] = t['status'] != 'done'; save(state)
-        w.log(f"{q['a']} - {q['b']}: trains for the second lane", t['status'], t['trains'], t.get('reason', ''))
+        w.log(f"{q['a']} - {q['b']}: trains for the " + ('passing places' if s.get('loops') else 'second lane'), t['status'], t['trains'], t.get('reason', ''))
 
 
 def template(world, line, cap): return next((v['id'] for v in trains_of(world, line) if v['engine'] == line['train']['engine'] and v.get('room', cap) == cap), None)

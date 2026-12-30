@@ -372,7 +372,7 @@ def crew_of(line, V): return [v for v in V.values() if v['stops'] == line['stati
 def supported(c, line, V):
     """How many trains the source fills: one more than it takes to carry what it makes, so that one is always loading.
     A single track carries one train at a time, so there it is one on the way and one that loads."""
-    if not line['double']: return 2
+    if not line['double']: return max(2, 2 * len(line.get('loops', [])) + 1)
     import economy
     if isinstance(line['src'], str): return max(2, len(crew_of(line, V)) - 1)  # a town: nobody knows what it can fill, so one fewer each time
     at = next((i for i in c.call('industries')['industries'] if i['id'] == line['src']), {'produces': []}); made = next((p[1] for p in at['produces'] if p[0] == line['cargo']), 0)

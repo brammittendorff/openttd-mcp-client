@@ -317,11 +317,11 @@ def statues(c, world, state, found, why):
     return out
 
 
-def more_trains(world, state, found, why):
+def more_trains(c, world, state, found, why):
     """Trains for a source where none loads for long or a heap lies, up to what both its stations can handle.
 
     strategy.train_options does this by the cargo that is there now and stops at 12 trains. This one goes by how the source did for months."""
-    import jams, stations, strategy
+    import jams, passing, stations, strategy
     from options import Option
     out, today, all_ = [], strategy.day_of(world.status), stations.notes()
     for both in by_line(found, 'trains').values():
@@ -329,32 +329,33 @@ def more_trains(world, state, found, why):
         if s.bunched: say('it has trains enough, but they run in a bunch')
         q = s.line; f = config.DATA / f"line_{q['id']}.json"
         none = not q['double'] and strategy.no_lane(world, q)
-        if none: say('there is no room for a second lane, so it keeps one train')
-        if content(s) or none or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
+        if content(s) or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
         if today - max([q.get('added', 0), *q.get('adds', [])]) < s.trip or not jams.advice(q['id'], line=q)['add_trains'] or strategy.stuck(world, q): continue  # the last ones must show first what they do
-        plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); track = 0 if q['double'] else strategy.track_cost(q); least, _ = strategy.pace(world, state, q)
+        plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); places = {} if q['double'] else {0: (0, None, None, passing.most(len(q['loops'])))} if q.get('loops') else {k: (*v, passing.most(k)) for k, v in passing.offer(c, world, q).items()}; least, _ = strategy.pace(world, state, q)
         limit = min([world.slots, 3, q.get('room', 99) - s.trains])
         for sid in q['stations']:  # both ends, with the trains of all lines that go there
             if sid not in ends_: continue
             line, which, at = ends_[sid]; use = stations.fullness(world, sid, line, which, at, all_.get(str(sid), {}).get('meter')); limit = min(limit, int((stations.WARN - use['full']) * use['can'] * s.trip / 30.4))
+        if none and not places: say('there is no room for a second lane nor for a passing place, so it keeps one train')
+        ways = [(0, None, 99)] if q['double'] else [(cost, k, all_in) for k, (cost, _, _, all_in) in places.items()] + ([] if none or q.get('loops') else [(strategy.track_cost(q), None, 99)])
         best, tried = None, None
         if limit < 1: say('no more trains fit on its line and stations')
-        for o in economy.offers(strategy.fast_only(world, least), plan['railtype'], q['cargo'], s.made, s.distance, s.distance * 1.15, lambda double: 0, strategy.fits(q, plan, state), 1, rated=.75) if limit > 0 else ():
+        for o in economy.offers(strategy.fast_only(world, least), plan['railtype'], q['cargo'], s.made, s.distance, s.distance * 1.15, lambda double: 0, strategy.fits(q, plan, state), 1, both=isinstance(q['src'], str), rated=.75) if limit > 0 else ():
             load = o.wagons * o.wagon['capacity']; trip = trip_days(s.distance, o.engine['speed'])
             if not o.double or 2 * load < s.load: continue  # a tiny train takes as much of the track as a full one
             wish = world.wishes.get(q['id'])
             if wish and (o.engine['id'], o.wagon['id']) != (wish['engine'], wish['wagon']): continue
-            for n in range(1, limit + 1):
-                new = s.trains + n; mean = (s.trains * s.load + n * load) / new; money, rows = better(both, new, mean, new / (s.trains / s.trip + n / trip))
+            for track, loops, n in [(t, k, n) for t, k, all_in in ways for n in range(1, min(limit, all_in - s.trains) + 1)]:
+                new = s.trains + n; mean = (s.trains * s.load + n * load) / new; money, rows = better(both, new, mean, new / (s.trains / s.trip + n / trip) * (passing.SLOWER if loops is not None else 1))
                 gain = money - n * (o.engine['running'] + o.wagons * o.wagon['running'] + o.train_cost / max(5, o.engine['life'] / 365)); price = n * o.train_cost + track
                 worth = gain - o.rate * price
                 if tried is None or gain > tried[1]: tried = price, gain, n
-                if gain > 0 and price <= world.spendable and (best is None or worth > best[0]): best = worth, gain, price, n, o, rows
+                if gain > 0 and price <= world.spendable and (best is None or worth > best[0]): best = worth, gain, price, n, o, rows, loops
         if tried: say(f"{tried[2]} more trains cost {tried[0]:,.0f} for {tried[1]:,.0f} a year")
         if best:
-            _, gain, price, n, o, rows = best
-            out.append(Option('trains', f"{s.name} keeps a rating of {s.rating:.0f}%, {explain(s)['lack']}: {n} more {o.engine['name']} with {o.wagons} {o.wagon['name']}, for about {rows[0][2]:.0f}%" + ('' if q['double'] else ', and the second lane'), price, gain, s.trip, 'ratings',
-                              {'line': q['id'], 'offer': dataclasses.replace(o, trains=n, capital=price, net=gain), 'expect': rows}))
+            _, gain, price, n, o, rows, loops = best
+            out.append(Option('trains', f"{s.name} keeps a rating of {s.rating:.0f}%, {explain(s)['lack']}: {n} more {o.engine['name']} with {o.wagons} {o.wagon['name']}, for about {rows[0][2]:.0f}%" + ('' if q['double'] or loops == 0 else f", and {loops} passing place{'s' if loops > 1 else ''}" if loops else ', and the second lane'), price, gain, s.trip, 'ratings',
+                              {'line': q['id'], 'offer': dataclasses.replace(o, trains=n, capital=price, net=gain), 'expect': rows} | ({'places': places[loops][1:3]} if loops else {})))
     return out
 
 
@@ -481,7 +482,7 @@ def options(c, state, years=4):
     from world import World
     import jams
     world = World(c); today, found, why = day_of(world.status), sources(c, world, state), {}; known = [s for s in found if s.seen >= KNOWN]; judge(found, today, jams.renewing())
-    out = statues(c, world, state, found, why) + back(c, world, state, found) + waiting(c, world, state, found, why) + longer(c, world, state, found, why) + more_trains(world, state, found, why)
+    out = statues(c, world, state, found, why) + back(c, world, state, found) + waiting(c, world, state, found, why) + longer(c, world, state, found, why) + more_trains(c, world, state, found, why)
     # Under GOAL all that pays is good; from there to AIM only what pays back in half the time.
     out = [o for o in out if o.payback < years * (1 if min(b for _, b, _ in o.data['expect']) < GOAL else .5)]
     for o in out:
@@ -496,8 +497,8 @@ def do(c, option, state):
     world = World(c); today, found = day_of(world.status), {s.station: s for s in sources(c, world, state)}
     if option.kind == 'shorter trains':  # and it stays at that
         q = next(q for q in state['lines'] if q['id'] == option.data['lines'][0]); q['most'] = option.data['todo'][str(q['id'])]['wagons']; strategy.save(state)
-    spent = strategy.add_trains(c, option, state) if option.kind == 'trains' else renewal.do(c, option, state) if option.kind in ('better trains', 'shorter trains') else wait(c, option, state, world) if option.kind == 'waiting' else statue(c, option, world)
-    if option.kind == 'trains' and not (q := next(q for q in state['lines'] if q['id'] == option.data['line']))['double']: return spent  # no room for the second lane, so nothing was done that could be judged
+    spent = passes(c, option, state) if option.data.get('places') else strategy.add_trains(c, option, state) if option.kind == 'trains' else renewal.do(c, option, state) if option.kind in ('better trains', 'shorter trains') else wait(c, option, state, world) if option.kind == 'waiting' else statue(c, option, world)
+    if option.kind == 'trains' and not (q := next(q for q in state['lines'] if q['id'] == option.data['line']))['double'] and not q.get('loops'): return spent  # no room for the second lane, so nothing was done that could be judged
     n = notes()
     for sid, before, expected in option.data['expect']:
         if sid not in found: continue
@@ -507,6 +508,15 @@ def do(c, option, state):
         # The rating moves for a month, and what was seen before says nothing about after.
         if m := n.get('seen', {}).get(str(sid)): m.update({'days': 0, 'from': today + 45, 'day': today + 45} | ({'rating': expected} if option.kind == 'statue' else {}))
     keep(n); return spent
+
+
+def passes(c, option, state):
+    """Passing places first; strategy.settle() buys the trains once the old one has driven through."""
+    import passing, strategy
+    q = next(q for q in state['lines'] if q['id'] == option.data['line']); o = option.data['offer']; had = q.get('spent', 0); strategy.track_cost(q)
+    if passing.lay(c, q, state, *option.data['places'], o.trains):
+        q['train'] = {'engine': o.engine['id'], 'wagon': o.wagon['id'], 'wagons': o.wagons}; q['train_cost'] = o.train_cost; q['added'] = strategy.day_of(c.status()); strategy.save(state)
+    return q.get('spent', 0) - had
 
 
 def wait(c, option, state, world):
