@@ -22,7 +22,7 @@ class Server:
     def answer(self, r):
         self.tick += 1
         for c in [] if self.paused else self.queue[:self.rate]:
-            if c['name'] == 'renew': self.money = c['args']['value']
+            if c['name'] == 'renew': self.money = min(c['args']['value'], 2_000_000)   # as the game does
             else: self.done.append(c['args']['n'])
         if not self.paused: del self.queue[:self.rate]
         if r.get('op') == 'status': return {'ok': True, 'in_game': True, 'networking': self.networking, 'tick': self.tick, 'paused': self.paused, 'renew': {'engine_renew_money': self.money}}
@@ -109,7 +109,14 @@ class Queue(unittest.TestCase):
     def test_the_setting_moves_by_one_pound_only(self):
         c = self.start(rate=1); c.patience = 20
         for _ in range(4): c.call('post_many', cmds=self.cmds(0, 12)); c.settle()
-        self.assertEqual(self.s.money, 100_000); c.cmd('renew', {'what': 'engine_renew_money', 'value': 5_000_000}, test=False); c.settle(); self.assertEqual(self.s.money, 5_000_001)
+        self.assertEqual(self.s.money, 100_000); c.cmd('renew', {'what': 'engine_renew_money', 'value': 500_000}, test=False); c.settle(); self.assertEqual(self.s.money, 500_001)
+
+    def test_the_setting_at_its_highest_amount(self):
+        """A rich company: the game cuts the amount off at two million, so one pound more never came back and every wait ended in 'the server is slow'."""
+        for first in (2_000_000, 5_000_000):
+            c = self.start(rate=3); c.patience = 5
+            c.cmd('renew', {'what': 'engine_renew_money', 'value': first}, test=False)
+            for _ in range(5): c.call('post_many', cmds=self.cmds(0, 12)); c.settle(); self.assertEqual(c.queue.waiting, 0); self.assertLessEqual(abs(self.s.money - 2_000_000), 2)
 
 
 if __name__ == '__main__': unittest.main()

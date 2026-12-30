@@ -439,10 +439,13 @@ def step(c, state):
     return done or clean(load()) != before
 
 
+MOST_MONEY = 2_000_000   # the highest amount the game accepts for engine_renew_money
+
+
 def _set_up(c, s, world):
     """The automatic renewal of the game, with our reserve as the money it must leave. True when something had to be set."""
     r, b, done = s['renew'], _crew(c, 0, 0), False
-    for what, value in (('engine_renew_money', int(world.reserve)), ('engine_renew_months', -EARLY), ('engine_renew', 1)):
+    for what, value in (('engine_renew_money', min(int(world.reserve), MOST_MONEY)), ('engine_renew_months', -EARLY), ('engine_renew', 1)):
         if abs(int(r[what]) - value) <= (.3 * value if what == 'engine_renew_money' else 0): continue  # the reserve grows with the company
         _post(b, 'renew', what=what, value=value); done = True; w.log('renewal: the game setting', what, 'is now', f'{value:,}')
     return done
