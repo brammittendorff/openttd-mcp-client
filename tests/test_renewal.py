@@ -223,6 +223,15 @@ class Renewal(unittest.TestCase):
         asked, ask = [], options.ask; options.ask = lambda name, *a, **k: asked.append(name) or k.get("default"); self.addCleanup(setattr, options, "ask", ask)
         options.offered(self.g, world.World(self.g), strategy.load(), {}); self.assertNotIn("longer", asked); self.assertIn("ratings", asked)
 
+    def test_track_under_a_level_crossing_gets_the_wire_as_well(self):
+        """A town laid a road over the track of a running line. That tile kept its old rails, and none of the new electric trains could pass it."""
+        g = self.g; g.modern = True; grid = lambda: renewal.planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])); start = strategy_line()["tile"]
+        free = renewal.network(g, grid(), start); self.assertFalse(free.crossing)
+        t, axis = next((t, int(g.row(*t)[6]) >> 1 & 1) for t, q in sorted(free.tiles.items()) if q[0] == "track" and int(g.row(*t)[6]) in (1, 2)); row, rail = g.row, g.rail
+        g.row = lambda x, y: [32, *row(x, y)[1:6], 64 | 1 - axis, *row(x, y)[7:]] if (x, y) == t else row(x, y); g.rail = lambda q: tuple(q) == t or rail(q)
+        net = renewal.network(g, grid(), start); self.assertTrue(net.crossing); self.assertEqual(net.tiles[t][0], "crossing"); self.assertEqual(set(net.tiles), set(free.tiles))
+        b = renewal._crew(g, 10 ** 7, 0); b.job, b.memory = {"spent": 0}, {"jobs": [], "sent": {}}; renewal._convert(g, b, net, net.tiles, 1); self.assertEqual(g.types.get(t), 1)
+
     def test_no_command_is_sent_while_others_wait(self):
         g = self.g; g.modern = True; net = renewal.network(g, renewal.planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])), strategy_line()["tile"]); b = renewal._crew(g, 10 ** 7, 0); b.job, b.memory = {"spent": 0}, {"jobs": [], "sent": {}}
         call, open_, most = g.call, [], []

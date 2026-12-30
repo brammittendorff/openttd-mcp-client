@@ -333,7 +333,8 @@ def network(c, grid, start):
     """Follow our own rails from a tile. grid: planner.grid_from_bridge."""
     h, width = grid['type'].shape; kind, m5, z = grid['type'] >> 4, grid['m5'], grid['z']; me = c.status()['company']
     def at(x, y): return 0 <= x < width and 0 <= y < h
-    def ours(x, y): return kind[y, x] in (builder.TILE_RAIL, builder.TILE_STATION, builder.TILE_BRIDGE) and grid['m1'][y, x] & 31 == me
+    def crosses(x, y): return kind[y, x] == builder.TILE_ROAD and m5[y, x] >> 6 == 1  # a town may lay a road over our track; it stays our track
+    def ours(x, y): return (kind[y, x] in (builder.TILE_RAIL, builder.TILE_STATION, builder.TILE_BRIDGE) or crosses(x, y)) and grid['m1'][y, x] & 31 == me
     def far(x, y, d):  # the other end of a bridge or tunnel, and the tiles in between
         bridge = m5[y, x] & 128; i, j, n = x + DIRS[d][0], y + DIRS[d][1], 0
         while at(i, j):
@@ -342,13 +343,14 @@ def network(c, grid, start):
     def shape(x, y):
         """(kind, pieces, edges, other end)"""
         k, m = kind[y, x], int(m5[y, x])
+        if k == builder.TILE_ROAD: return 'crossing', 1, EDGES[1 - (m & 1)], None  # the rails run across the road
         if k == builder.TILE_STATION: return 'station', 1, EDGES[m & 1], None
         if k == builder.TILE_BRIDGE:
             if m >> 2 & 3: return None
             end = far(x, y, m & 3); return end and ('bridge', (end[1] + 2) / 2, ((m & 3) + 2 & 3,), end[0])
         if m >> 6 == 3: return 'depot', 1, (m & 3,), None
         bits = [t for t in range(6) if m >> t & 1]; return 'track', len(bits), {e for t in bits for e in EDGES[t]}, None
-    seen, todo, crossing = {}, [tuple(start)], False
+    seen, todo = {}, [tuple(start)]
     while todo:
         t = todo.pop()
         if t in seen or not at(*t) or not ours(*t) or not (q := shape(*t)): continue
@@ -357,7 +359,6 @@ def network(c, grid, start):
         for d in q[2]:
             n = t[0] + DIRS[d][0], t[1] + DIRS[d][1]
             if not at(*n): continue
-            if kind[n[1], n[0]] == builder.TILE_ROAD and m5[n[1], n[0]] >> 6 == 1: crossing = True
             if ours(*n) and (s := shape(*n)) and (d + 2) % 4 in s[2]: todo.append(n)
     tiles = sorted(seen); types = {}
     for i in range(0, len(tiles), 4000):
@@ -365,7 +366,7 @@ def network(c, grid, start):
             if r and r[0]: types[t] = r[1]
     seen = {t: q for t, q in seen.items() if t in types}  # a station tile without rail, or not ours
     inside = lambda s: any((x, y) in seen for x in range(s['tile'][0], s['tile'][0] + s['w']) for y in range(s['tile'][1], s['tile'][1] + s['h']))
-    return Net(seen, types, [s['id'] for s in c.stations() if inside(s)], crossing)
+    return Net(seen, types, [s['id'] for s in c.stations() if inside(s)], any(q[0] == 'crossing' for q in seen.values()))
 
 
 def piece_price(c, net, target, busy=()):
