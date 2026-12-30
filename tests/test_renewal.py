@@ -221,7 +221,7 @@ class Renewal(unittest.TestCase):
         g.call = slow; renewal._convert(g, b, net, net.tiles, 1); self.assertGreater(len(most), 1); self.assertLessEqual(max(most), 12); self.assertEqual({g.types.get(t) for t in net.tiles}, {1})
         g.call = lambda op, **a: {"results": []} if op == "post_many" else call(op, **a); old = renewal.SLOW; renewal.SLOW = .1; self.addCleanup(setattr, renewal, "SLOW", old)
         with self.assertRaises(Halt) as h: renewal._convert(g, b, net, net.tiles, 2)
-        self.assertEqual(h.exception.status, "waiting")
+        self.assertEqual(h.exception.status, "slow")
 
     def test_no_longer_train_where_it_is_alone_fills_slowly_or_crawls(self):
         ok = lambda trains=3, n=5, load=120, a_day=7, heap=0, after=(60, 40): renewal.fills(trains, 3, n, load, a_day, heap, (60, 40), after)
@@ -240,6 +240,12 @@ class Renewal(unittest.TestCase):
             if name == "sell": self.assertGreaterEqual(sum(len(v["units"]) - 1 >= wish[2] and v["engine"] == wish[0] for v in self.healthy()), k)
             real(name, a, t)
         self.g.apply = watch; self.play(o); self.assertEqual(len(self.g.sold), had - k)
+
+    def test_trains_bought_meanwhile_are_not_sold_as_too_many(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; k = o.data["todo"]["1"]["trains"]; had = self.n; self.assertLess(k, had); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)
+        for v in self.g.veh.values(): v["load"] = 0
+        def bought(c, b, q, mine, ready, job, memory, tick): job["count"]["1"] = had - 1; return old(c, b, q, mine, ready, job, memory, tick)  # one of them came after the work began
+        renewal._surplus = bought; self.n = k + 1; self.play(o); self.assertEqual((len(self.healthy()), len(self.g.sold)), (k + 1, had - k - 1))
 
     def test_trains_too_many_that_cannot_be_sold_stay(self):
         renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; wish = renewal._wish(o.data["todo"]["1"]); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)

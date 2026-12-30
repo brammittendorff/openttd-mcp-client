@@ -100,6 +100,9 @@ server it starts the client again, first after 10 seconds and then with longer p
 - `stop.cmd` stops the bot and the keeper. `data\STOP` makes the keeper do nothing until the file is gone.
 - What it did is in `data\watch.log`.
 
+`bot.cmd play --build` comes back by itself too, with the same rules, and goes on with the line it was building. When the server
+is full it asks again every 10 minutes. After a kick or a ban it stops and says why.
+
 `bot.cmd upkeep` reports trains that stand still, crashed, look lost or earn very little. It compares with earlier
 looks, so the first one cannot tell much. With `--fix` it starts trains that stood stopped for `BOT_STOPPED_DAYS`, at most once per
 train per game year: stop it again and it stays stopped. It leaves trains without full orders alone, and starts nothing when a

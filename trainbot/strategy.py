@@ -13,8 +13,9 @@ import collections, concurrent.futures, copy, dataclasses, json, math, time, tra
 import numpy as np
 import accept, builder, config, economy, lines, link, options, planner
 import lines_base as w
-from bridge_client import BridgeError
-from builder import Halt
+import bridge_client
+from bridge_client import BridgeError, Slow
+from builder import Halt, off
 from world import World, is_town, remember, stranded
 
 GOOD = .15        # a main line should earn at least this part of its price every year by itself
@@ -386,16 +387,23 @@ def hopeless(row):
     (_, cargo, i, j, *_), t = row; return isinstance(PLANS.get((t, cargo, i['id'], j['id']), (0, 0))[1], str)
 
 
+HUB = .85         # a first destination must be worth this much of the best one, all sources of the cargo together
+
+
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     state = load(); full = set(map(str, state.get('full', {}))); out = []
     goals = {g: [i for i in ids if str(i) not in full] for g, ids in state.get('goals', {}).items()}
-    rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]
+    rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]; hub, seen = {}, {}
+    for r in rows:
+        if not is_town(r[0][2]) and not hopeless(r): k = r[0][1], r[0][3]['id'], r[0][2]['id']; seen[k] = max(seen.get(k, 0), r[0][5].net)
+    for (g, j, _), net in seen.items(): q = hub.setdefault(g, {}); q[j] = q.get(j, 0) + net
     for m, cargo in {(r[0][2]['id'], r[0][1]) for r in rows}:
         mine = [r for r in rows if (r[0][2]['id'], r[0][1]) == (m, cargo)]
         if is_town(mine[0][0][2]): out += mine; continue  # people travel anywhere
         shared = [r for r in mine if r[0][3]['id'] in goals.get(str(cargo), []) and not hopeless(r)]
-        if not goals.get(str(cargo)): out += mine; continue
+        if not goals.get(str(cargo)):  # the first line of a cargo goes where most of its sources would earn well, so that they can join it
+            here = {k: v for k, v in hub.get(cargo, {}).items()}; out += [r for r in mine if here.get(r[0][3]['id'], 0) >= HUB * max(here.values(), default=0)]; continue
         if not shared: out += mine; continue  # it cannot be reached, so another destination is better than none
         best, here = max(mine, key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
         if here >= .7 * best[0][5].net: out += shared; continue
@@ -1063,7 +1071,7 @@ def attempt(c, o, state, memory):
     w.log(f'{o.text}: about {o.price:,.0f}, ' + (f'done in any case, earns about {o.gain:,.0f} a year.' if o.must else f'earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.'))
     try: before = World(c); options.do(c, o, state) if o.maker else add_trains(c, o, state); spent(before, o.price, o.payback); return True
     except Halt as h:
-        if h.status in ('stopped', 'refused'): raise
+        if off(h, c): raise
         why = f'{h.status}, {h.reason}'
     except BridgeError: raise
     except Exception as e:  # a mistake in one module must not stop the company
@@ -1111,7 +1119,7 @@ def grow(c, state, memory):
         if q['state'] == 'building' and day_of(s) >= q.get('again', 0):
             try: finish(c, q, state); return
             except Halt as h:  # try again later and use the money elsewhere in the meantime
-                if h.status in ('stopped', 'refused'): raise
+                if off(h, c): raise
                 if h.status == 'budget': q['again'] = day_of(s) + 10; save(state); continue  # only the money is not there yet
                 n = q['tries'] = q.get('tries', 0) + 1; q['again'] = day_of(s) + 20 * n; w.log(f"{q['a']} - {q['b']} is not finished: {h.reason}. Try {n} of 4.")
                 if n >= 4: give_up(c, q, h.reason)
@@ -1220,10 +1228,19 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     if act and 'track_price' not in load():
         grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
-        if act and versus == math.inf and options.ask('gather', 'join', c, state): built += 1; continue
+        if act and memory is None and options.ask('gather', 'join', c, state): built += 1; say('A source has joined a main line.'); continue
+        if act and memory is not None: options.ask('gather', 'join', c, state, 0)  # only asks what a branch would cost and earn, builds nothing
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
+        if act and memory is not None:  # a source that can join a main line does so when nothing on offer pays back faster
+            quickest = min([versus, *(d.offer.payback for d in picks), *([memory['goal']['payback']] if not picks and memory.get('goal') else [])])
+            if options.ask('gather', 'join', c, state, quickest): built += 1; say('A source has joined a main line.'); continue
+        goal = options.ask('gather', 'saving', state, world) if act and versus == math.inf and memory is not None else None; day = day_of(world.status)
+        if not goal or memory.get('joining', {}).get('a') != goal[2]['a']: (memory if memory is not None else {}).pop('joining', None)
+        if goal and 0 < goal[1] and not picks and not why.startswith('Saving'): memory['short'] = max(1_000, goal[2]['need'] - world.spendable)  # nothing else to do: look again when it can join
+        if goal and 0 < goal[1] and picks and goal[0] < quickest and day - memory.setdefault('joining', {'a': goal[2]['a'], 'day': day})['day'] <= 60:  # gather.SAVING
+            _, days, r = goal; memory['short'] = max(1_000, r['need'] - world.spendable); say(f"Saving about {days:.0f} days so that {r['a']} can join the main line: {r['cost']:,}, earns about {r['net']:,} a year and is back in {r['payback']} years; {picks[0].src['name']} - {picks[0].dst['name']} for {picks[0].offer.capital:,.0f} would take {picks[0].offer.payback:.1f}."); say('Nothing is built.'); break
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:
             if not built: say('Nothing is built.')
@@ -1251,16 +1268,59 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     return built > 0
 
 
-def play(connect, act, once=False, pause=2):
-    """connect() gives (client, status). The link is held only while there is work, so other commands can use it in between."""
-    if act and config.STOP.exists(): w.log('data/STOP exists: nothing is changed'); return
+class Away(Exception):
+    """The bot is not in the game any more, though it was."""
+
+
+def play(connect, act, once=False, pause=2, rejoin=None):
+    """connect() gives (client, status). The link is held only while there is work, so other commands can use it in between.
+
+    rejoin(why) brings the bot back into the game after a lost connection (watch.Rejoin). It returns the reason when it must stay away.
+    Everything that was begun is in data/, so the next look goes on with it. Returns the exit code."""
+    if act and config.STOP.exists(): w.log('data/STOP exists: nothing is changed'); return 0
+    was_in = False
     def held(fn):
+        nonlocal was_in
         with link.Lock(config.DATA / 'link.lock', wait=60):
-            c, _ = connect()
-            with c: return fn(c)
-    try:
-        if not held(lambda c: start(c, act)) or once: return
-    except Halt as h: w.log('halted:', h.status, h.reason, '- run bot.cmd play --build again to go on'); raise SystemExit(1)
+            try: c, _ = connect()
+            except (SystemExit, BridgeError, ConnectionError) as e:  # the first time the user must read this; later it means that we fell out
+                if not (act and rejoin and was_in): raise
+                raise Away(str(e).splitlines()[0]) from e
+            was_in = True
+            with c:
+                try:
+                    if act: bridge_client.settle(c)  # what was sent at the last look comes first, else it would be sent again
+                    return fn(c)
+                except Slow as e: raise Halt('slow', str(e)) from e
+                except (BridgeError, ConnectionError) as e:
+                    if not (act and rejoin): raise
+                    raise Away(str(e)) from e
+                except Halt as h:
+                    if act and rejoin and getattr(c, '_sock', True) is None: raise Away(h.reason) from h
+                    raise
+    def back(e):
+        """True when the bot is in the game again."""
+        w.log(f'Out of the game: {e}'); why = rejoin(str(e))
+        if why: w.log(f'{why}. The bot stays away; what it has begun is kept.')
+        elif not config.STOP.exists(): w.log('Back in the game; going on with what was begun.')
+        return not why
+    wait = pause
+    while True:
+        try:
+            if not held(lambda c: start(c, act)) or once: return 0
+            break
+        except Away as e:
+            if not back(e): return 2
+        except Halt as h:
+            w.log('halted:', h.status, h.reason, '' if h.status == 'slow' else '- run bot.cmd play --build again to go on')
+            if h.status != 'slow':
+                if h.status != 'refused' or not (rejoin and act): raise SystemExit(1)
+                try: held(lambda c: 0); raise SystemExit(1)  # refused although we are in the right game
+                except Away as e:
+                    if not back(e): return 2
+            until = time.time() + wait; wait = min(300, wait * 2)
+            while time.time() < until and not config.STOP.exists(): time.sleep(min(1, pause))
+        if config.STOP.exists(): break
     last, memory, rest = None, {}, pause
     while not config.STOP.exists():
         def look(c):
@@ -1270,9 +1330,12 @@ def play(connect, act, once=False, pause=2):
         try: held(look); rest = pause
         except link.Busy: pass  # another command is at work
         except Halt as h: w.log('halted:', h.status, h.reason); rest = min(300, rest * 2)  # do not hammer on a lasting problem
+        except Away as e:
+            if not back(e): return 2
+            last = None; rest = pause
         except (BridgeError, ConnectionError): raise
         except Exception as e:  # a mistake in the bot: what runs goes on running, and the next look may do something else
             at = traceback.extract_tb(e.__traceback__)[-1]; w.log(f'halted: mistake {type(e).__name__}: {e} ({at.name}, line {at.lineno})'); rest = min(300, max(30, rest * 2))
         until = time.time() + rest
         while time.time() < until and not config.STOP.exists(): time.sleep(min(1, pause))
-    POOL.shutdown(wait=False, cancel_futures=True); w.log('data/STOP exists: stopped')
+    POOL.shutdown(wait=False, cancel_futures=True); w.log('data/STOP exists: stopped'); return 0

@@ -56,7 +56,7 @@ def ask(name, function, *args, default=None):
     call = getattr(m, function) if name else function; name = name or function.__name__
     try: return call(*args)
     except Halt as h:
-        if h.status == 'stopped': raise
+        if h.status in ('stopped', 'slow'): raise
         if (name, h.reason) not in _told: _told.add((name, h.reason)); w.log(f'{name}: {h.status}, {h.reason}')
     except BridgeError: raise
     except Exception as e:  # a mistake in one module must not stop the company

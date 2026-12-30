@@ -7,7 +7,7 @@ import re
 import time
 from pathlib import Path
 
-from bridge_client import BridgeError
+from bridge_client import BridgeError, Out, Slow
 
 HERE = Path(__file__).parent
 DIRS = [(-1, 0), (0, 1), (1, 0), (0, -1)]  # NE, SE, SW, NW
@@ -20,8 +20,16 @@ TRANSIENT = re.compile(r"(train|vehicle|ship|aircraft) in the way|road works in 
 ALREADY = re.compile(r"already (built|flat)", re.I)
 
 
+LATER = "stopped", "refused", "slow"  # no fault of what was tried: leave everything as it is and go on at another look
+
+
+def off(h, c):
+    """Did this Halt come from outside, so that it says nothing about the work itself? Also when the link broke in the middle of it."""
+    return h.status in LATER or getattr(c, "_sock", True) is None
+
+
 class Halt(Exception):
-    """Stops the build. status is one of: budget, stopped, refused, failed, uncertain."""
+    """Stops the build. status is one of: budget, stopped, refused, failed, uncertain, slow (the server is behind; go on at the next look)."""
 
     def __init__(self, status, reason, step=None, tile=None):
         super().__init__(reason)
@@ -140,6 +148,11 @@ class Builder:
         self.posted += 1
         try:
             r = self.c.cmd(cmd["name"], cmd["args"], test=False)
+        except Slow as e:
+            self.spent -= cost
+            self.posted -= 1
+            self._log(event="not_sent", error=str(e))
+            raise Halt("slow", str(e)) from e
         except BridgeError as e:
             self._log(event="reply_lost", error=str(e))
             raise Halt("uncertain", f"no reply after posting {cmd['name']}: {e}") from e
@@ -304,7 +317,7 @@ class Builder:
         except Halt as h:
             out.update(status=h.status, reason=h.reason, step=h.step, avoid=h.tile)
         except BridgeError as e:
-            out.update(status="uncertain", reason=str(e))
+            out.update(status="refused" if isinstance(e, Out) else "uncertain", reason=str(e))
         out["spent"] = self.spent
         return out
 
@@ -434,7 +447,7 @@ class Builder:
         except Halt as h:
             out.update(status=h.status, reason=h.reason, avoid=h.tile)
         except BridgeError as e:
-            out.update(status="uncertain", reason=str(e))
+            out.update(status="refused" if isinstance(e, Out) else "uncertain", reason=str(e))
         out["spent"] = self.spent
         return out
 

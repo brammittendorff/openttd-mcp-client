@@ -1,10 +1,11 @@
 # Starts the bot's own invisible game client and joins the server from .env. It builds nothing by itself.
 $ErrorActionPreference = 'Stop'
-$root = $PSScriptRoot; $data = Join-Path $root 'data'; $envFile = Join-Path $root '.env'; $exe = Join-Path $root 'build\out\openttd.exe'
+$root = $PSScriptRoot; $envFile = if ($env:BOT_ENV) { $env:BOT_ENV } else { Join-Path $root '.env' }; $exe = Join-Path $root 'build\out\openttd.exe'
 if (-not (Test-Path $envFile)) { throw 'Copy .env.example to .env and fill it in first.' }
 if (-not (Test-Path $exe)) { throw 'Build the client first: client\build.ps1' }
 $set = @{}
 foreach ($line in Get-Content $envFile -Encoding UTF8) { if ($line -match '^\s*([A-Z_]+)\s*=\s*(.*?)\s*$') { $set[$Matches[1]] = $Matches[2].Trim('"') } }
+$data = if ($env:BOT_DATA) { $env:BOT_DATA } elseif ($set.BOT_DATA) { $set.BOT_DATA } else { Join-Path $root 'data' }
 if (-not $set.OTTD_SERVER) { throw 'OTTD_SERVER is empty in .env' }
 if ($set.OTTD_COMPANY -notmatch '^\d+$') { throw 'OTTD_COMPANY must be the company number' }
 $port = if ($set.OTTD_BRIDGE_PORT) { $set.OTTD_BRIDGE_PORT } else { '47990' }
