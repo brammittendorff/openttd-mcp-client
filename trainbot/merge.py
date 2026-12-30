@@ -159,14 +159,21 @@ def arrivals(platforms, length, tiles_a_day):
 class Load:
     """What already runs over a main line: trains a day on a lane and at each end station {station: (trains a day, platforms)}."""
 
-    def __init__(self, lane, ends): self.lane, self.ends, self.full = lane, ends, ''
+    def __init__(self, lane, ends, through=()): self.lane, self.ends, self.full, self.through = lane, ends, '', set(through)
+
+    def most(self, end, length, speed):
+        """Trains a day an end station may get. One with a separate way in and out was measured by stations.py and takes nearly twice as many long trains."""
+        n = self.ends[end][1]
+        if end not in self.through: return USE * arrivals(n, length, economy.TILES_A_DAY * speed * .85)
+        import stations
+        return USE * stations.capacity('through', n, length, speed) / 30.4
 
     def room(self, summary, speed, length, end=None):
         """Trains of one more line that still fit. summary: of its plan; end: the station of the main line it unloads at, or None."""
         v = economy.TILES_A_DAY * (speed or 100) * .85; trip = summary['round_trip'] / v + 2 * STOP; lane = USE * v / (3 * length + 2); free = lane - self.lane
         self.full = f'the track is full: {self.lane:.3f} of {lane:.3f} trains a day'
         if end is not None:
-            used, n = self.ends[end]; most = USE * arrivals(n, length, v)
+            used, n = self.ends[end]; most = self.most(end, length, speed or 100)
             if most - used < free: free = most - used; self.full = f'the end station is full: {used:.3f} of {most:.3f} trains a day at {n} platforms; more platforms would help'
         return max(0, int(free * trip))
 
@@ -184,7 +191,17 @@ def load_of(engines, M, L, grid, stations):
         flow = len(l.trains) / (l.length / (economy.TILES_A_DAY * .85 * min(speed.get(v['engine']) or 100 for v in l.trains)) + 2 * STOP)
         if l.id == M.id or sum(p['tile'] in own for w in l.ways.values() for p in w) > 10: lane += flow
         for s in ends: ends[s] += flow * (s in (l.a, l.b))
-    return Load(lane, {e: (f, platforms(grid, next(s for s in stations if s['id'] == e))[0]) for e, f in ends.items()})
+    return Load(lane, {e: (f, platforms(grid, next(s for s in stations if s['id'] == e))[0]) for e, f in ends.items()}, through())
+
+
+def through():
+    """Our stations with a separate way in and out."""
+    f = config.DATA / 'play.json'; out = set()
+    for q in json.loads(f.read_text(encoding='utf-8'))['lines'] if f.exists() else ():
+        p = config.DATA / f"line_{q['id']}.json"
+        if q.get('stations') and not q.get('hook') and q['state'] != 'given up' and p.exists():
+            out |= {s for s, i in zip(q['stations'], json.loads(p.read_text(encoding='utf-8'))['stations']) if i.get('kind') == 'through'}
+    return out
 
 
 def in_use(): return {i for S in State.all() if S['state'] not in ('planned', 'dropped') for i in (S['guest'], S['host_id'])}

@@ -90,12 +90,21 @@ class Moving(unittest.TestCase):
         self.option.profit = 29_000; self.assertEqual(move.options(self.g, self.g.state), []); self.option.profit = 90_000
         self.assertEqual(move.options(self.g, self.g.state), []); self.g.day = 400; self.assertEqual(len(move.options(self.g, self.g.state)), 1); self.assertEqual(self.g.posts, [])
 
-    def test_not_to_a_station_with_a_separate_way_in_and_out(self):
-        (config.DATA / 'line_1.json').write_text(json.dumps({'stations': [{}, {'kind': 'through'}]})); self.assertEqual(move.options(self.g, self.g.state), [])
+    def test_also_to_a_station_with_a_separate_way_in_and_out(self):
+        (config.DATA / 'line_1.json').write_text(json.dumps({'stations': [{}, {'kind': 'through'}]})); self.assertEqual(len(move.options(self.g, self.g.state)), 1)
 
     def test_a_branch_at_the_old_station_waits_and_nobody_else_touches_these_lines(self):
         self.assertEqual(move.busy(), set()); m = {'moves': [{'old': 2, 'new': 3, 'phase': 'building'}], 'asked': {}}; move.save(m); self.assertTrue(move.waits(3)); self.assertFalse(move.waits(2)); self.assertEqual(move.busy(), {2, 3})
         m['moves'][0]['phase'] = 'done'; move.save(m); self.assertFalse(move.waits(3)); self.assertEqual(move.busy(), set())
+
+    def test_in_a_whole_move_an_old_train_goes_for_every_new_one_that_has_its_load(self):
+        self.begin(); m = move.load(); m['moves'][-1]['whole'] = True; move.save(m); new = move.line(self.g.state, 3); new['stations'] = [OLD[0], NEW[1]]
+        guests = [v for v in self.g.trains if v['stops'] == NEW]
+        for v in guests: v.update(stops=new['stations'], load=0, last_station=65535)
+        old = self.g.trains[0]; old['load'] = 0; self.g.trains += [dict(old, id=100 + i) for i in range(3)]; self.g.pass_days(30); self.assertEqual(self.g.posts.count('to_depot'), 0)
+        guests[0].update(load=50, last_station=OLD[0]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.old()), (2, 'running'))
+        guests[0].update(load=0, last_station=NEW[1]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.old()), (2, 'running'))  # the second new one has not had its load yet
+        guests[1].update(load=50, last_station=OLD[0]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.phase()), (4, 'trial')); self.g.pass_days(150); self.assertEqual((self.phase(), self.old()), ('done', 'moved'))
 
     def test_a_train_that_is_never_seen_empty_goes_with_its_load(self):
         self.begin(); self.g.pass_days(120); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))

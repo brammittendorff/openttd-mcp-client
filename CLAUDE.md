@@ -37,6 +37,7 @@ file, or start it in the background.
 | `trainbot/live_view.*` | Live map |
 | `trainbot/watch.py` | `bot.cmd watch`: keeps the bot in the game. `autostart.cmd` runs it at sign-in |
 | `trainbot/jams.py` | Part of `play`: finds and clears traffic jams, says which lines get no more trains |
+| `trainbot/gather.py` | Part of `play`: brings all lines of one cargo to one destination over one main line |
 | `trainbot/ratings.py` | Part of `play`: why a source has a low rating; statues and trains where they pay |
 | `start_bot.ps1`, `stop_bot.ps1` | Start and stop; the `.cmd` files call them and pick the bundled Python |
 | `package.ps1` | Makes the zip from `build\out`. `requirements-package.txt` pins the bundled libraries |

@@ -220,6 +220,24 @@ the same world without the move: two coal lines went from one train to three or 
 to 140,000 a year more, in three of five runs about 40,000, so the price is back after one to four years. Another line was moved as a test for a 37%
 longer ride with six trains instead of five; it earned 5% less and went back by itself.
 
+### All lines of one cargo together
+
+`trainbot/gather.py` is part of `play` and works for every cargo. When there are several separate lines for a cargo and much money lies idle, it
+compares each destination as the shared one for all of them and brings the sources there over one main line, one after the other. It does so when all
+lines together are expected to earn at least as much as now over 15 years, the cost included, even if one of them loses a little. A source that would
+make the whole worse stays apart, and the log says why with the figures. A small source counts only for the years it probably exists.
+
+The shared station gets up to four platforms first. The old line runs on until the first train of the new one is on its way with a load; its trains
+are sold only with `OTTD_RENEW` on, otherwise they wait in their depot. When a source closes, its trains go to another source on the same main line that
+lacks trains, and its branch is closed. A branch that was not in use yet is taken away.
+
+```powershell
+python trainbot/gather.py plan coal               # compares the destinations; reads only
+python trainbot/gather.py status                  # what has moved, what comes next, what stays apart and why
+```
+
+All figures of `plan` are estimates.
+
 Known limit: where a branch joins, trains of the main line go first. In a test of twelve game years a few branch trains waited longer than a week there,
 at worst 22 days, once behind a breakdown. They went on by themselves each time; the bot only steps in after 30 days.
 
