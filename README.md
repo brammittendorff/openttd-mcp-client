@@ -160,7 +160,8 @@ in the way, let a train leave with the load it has, lay a missing piece of track
 sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot, never
 sold, and return when there is work. Trains of one line that run
 in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
-and says where somebody has to look. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
+and says where somebody has to look. A train that is lost first gets missing track repaired, then goes to the other end of its line when it can
+reach that, and after 60 days to a depot, where it is sold if it is worn out. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
 **Station ratings** (`trainbot/ratings.py`): the rating is the part of the production a station gets, and above 60% and 80% an industry also grows more
 often than it shrinks. A line where a 112 km/h train always loads stops at 69%: the rest comes from a statue in the town the station is named after (10%),
@@ -219,6 +220,24 @@ A longer ride alone does not pay, because every train then makes fewer trips. Me
 the same world without the move: two coal lines went from one train to three or four, for about 97,000 to 139,000. The company then earned roughly 36,000
 to 140,000 a year more, in three of five runs about 40,000, so the price is back after one to four years. Another line was moved as a test for a 37%
 longer ride with six trains instead of five; it earned 5% less and went back by itself.
+
+### All lines of one cargo together
+
+`trainbot/gather.py` is part of `play` and works for every cargo. When there are several separate lines for a cargo and much money lies idle, it
+compares each destination as the shared one for all of them and brings the sources there over one main line, one after the other. It does so when all
+lines together are expected to earn at least as much as now over 15 years, the cost included, even if one of them loses a little. A source that would
+make the whole worse stays apart, and the log says why with the figures. A small source counts only for the years it probably exists.
+
+The shared station gets up to four platforms first. The old line runs on until the first train of the new one is on its way with a load; its trains
+are sold only with `OTTD_RENEW` on, otherwise they wait in their depot. When a source closes, its trains go to another source on the same main line that
+lacks trains, and its branch is closed. A branch that was not in use yet is taken away.
+
+```powershell
+python trainbot/gather.py plan coal               # compares the destinations; reads only
+python trainbot/gather.py status                  # what has moved, what comes next, what stays apart and why
+```
+
+All figures of `plan` are estimates.
 
 Known limit: where a branch joins, trains of the main line go first. In a test of twelve game years a few branch trains waited longer than a week there,
 at worst 22 days, once behind a breakdown. They went on by themselves each time; the bot only steps in after 30 days.

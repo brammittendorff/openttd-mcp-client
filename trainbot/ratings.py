@@ -26,6 +26,7 @@ import config, economy
 import lines_base as w
 from builder import Halt
 
+STATUE_YEARS = 6           # a statue must earn its price back in this time
 GOAL, AIM = 75, 80         # percent: below GOAL something must happen; between the two, where production grows most, only what pays in half the time
 FALL, WITHIN, POOR = 8, 45, 50   # percent down in so many days: a rating can lose 9.4 a month at most; below POOR with a train load waiting and none loading
 QUIET, CHECK, REST = 180, 180, 730   # days: between two alarms of one source; until a remedy is judged; before one that failed is tried again
@@ -275,7 +276,9 @@ def costs_house(c, world, town, brought):
 
 def statues(c, world, state, found, why):
     """One statue helps every station of its town, for good. The game asks for no good name with the town, only for the money and a tile near its middle."""
+    import strategy
     from options import Option
+    if world.loan or not strategy.swims(world): return []  # it earns slowly, so everything else comes first
     out, brought = [], {(i, q['cargo']) for q in state['lines'] for i in (q.get('stations') or [])[0 if isinstance(q['src'], str) else 1:]}
     for town in world.towns:
         mine = [s for s in found if s.town == town['id']]
@@ -287,6 +290,7 @@ def statues(c, world, state, found, why):
         if not test.get('ok'): say(f"a statue is refused, {test.get('error')}"); continue  # no money, no room in the middle, or a town that does not want us
         if name := costs_house(c, world, town, brought): say(f'a statue would take a house away, and then {name} may accept less'); continue
         say(f"a statue costs {test['cost']:,} for {gain:,.0f} a year")
+        if test['cost'] > STATUE_YEARS * gain: continue
         out.append(Option('statue', f"a statue in {town['name']}: 10% more rating for {', '.join(s.name for s in mine)}, {sum(x for _, x, _ in rows):,.0f} more cargo a year", test['cost'], gain - test['cost'] * world.limits['interest'] / 100, 30,
                           'ratings', {'line': f"statue {town['id']}", 'town': town['id'], 'expect': [[s.station, s.rating, min(100, s.rating + STATUE / 2.55)] for s in mine]}))
     return out

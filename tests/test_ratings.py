@@ -24,9 +24,10 @@ LINE = {"id": 1, "state": "running", "src": 0, "dst": 1, "a": "Mine", "b": "Plan
 class Valley(Island):
     """Two towns, a mine that belongs to the first one, and a line with trains that load now and then."""
 
-    def __init__(self, trains=3, heap=60, rating=60, made=160, money=5_000_000, **kw):
+    def __init__(self, trains=3, heap=60, rating=60, made=160, money=60_000_000, **kw):
         super().__init__(money=money, industries=[industry(0, "Mine", (20, 20), [(1, made, made * rating // 100)]), industry(1, "Plant", (120, 100), takes=[1])], **kw)
         self.places = [{"id": 3, "name": "Down", "population": 900, "tile": [60, 60], "statue": False, "rating": -300}, {"id": 4, "name": "Downham", "population": 900, "tile": [22, 30], "statue": False, "rating": 0}]
+        self.loan = 0
         self.goods, self.today, self.loads, self.statue_error, self.asked = {7: [1, heap, rating, False]}, [1950, 1, 1], False, "", []
         self.st = [{"id": 7, "name": "Downham Mines", "tile": [24, 20], "w": 3, "h": 2}, {"id": 8, "name": "Down Woods", "tile": [116, 100], "w": 3, "h": 2}]
         self.fleet = [{"id": 50 + i, "primary": True, "tile": [60 + i, 60], "stops": [7, 8], "engine": 2, "room": 120, "load": 0, "loading": False, "last_station": 8, "stopped": False, "crashed": False, "speed": 90,
@@ -54,7 +55,7 @@ class Base(unittest.TestCase):
     def setUp(self):
         for f in config.DATA.glob("*.json"): f.unlink()
         self.said = []; self.log, r.w.log = r.w.log, lambda *a: self.said.append(" ".join(map(str, a)))
-        self.addCleanup(setattr, r.w, "log", self.log)
+        self.addCleanup(setattr, r.w, "log", self.log); self.addCleanup(setattr, r, "STATUE_YEARS", r.STATUE_YEARS); r.STATUE_YEARS = 1000  # the mine of these tests is a small one
 
     def line(self, double=True, distance=140, **kw):
         s = lambda x, y: {"town": "x", "tile": [x, y], "axis": 0, "platforms": 2, "length": 3, "exit": 0, "houses": 1, "depot": [x + 5, y]}
@@ -133,6 +134,13 @@ class Remedies(Base):
         g = Valley(rating=68); g.loads = True; g.statue_error = "no suitable place"; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])
         g.statue_error = ""; found = r.options(g, state, 12); g.statue_error = "no suitable place"
         with self.assertRaises(Halt): r.do(g, found[0], state)
+
+    def test_a_statue_only_with_idle_money_and_when_it_pays_back_soon(self):
+        g, state = Valley(rating=68), self.line(); g.loads = True; self.watched(g, state); w_ = world.World(g); see = lambda w_, why: r.statues(g, w_, state, r.sources(g, w_, state), why)
+        self.assertEqual(len(see(w_, {})), 1); (g.__setattr__("money", 1_000_000)); self.assertEqual(see(world.World(g), {}), []); g.money = 60_000_000; g.loan = 10_000; self.assertEqual(see(world.World(g), {}), []); g.loan = 0
+        old, r.STATUE_YEARS = r.STATUE_YEARS, .1; why = {}
+        try: self.assertEqual(see(world.World(g), why), []); self.assertIn("a statue costs 100,000 for", why[7][0])
+        finally: r.STATUE_YEARS = old
 
     def trains(self, g, state): w_ = world.World(g); return r.more_trains(w_, state, r.sources(g, w_, state), {})
 

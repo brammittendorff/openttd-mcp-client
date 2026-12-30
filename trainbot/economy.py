@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 TILES_A_DAY = .036          # per km/h: a train at 100 km/h covers 3.6 tiles a day
 HORIZON = 730               # days: money that starts coming in later than this is hardly worth waiting for
+TOWN_WAIT = False           # True: between towns every train waits until it is full. Off: ratings.py lets them wait only where people come fast enough
 PERIOD = 2.5                # days in one transit period of the cargo payment
 
 
@@ -84,8 +85,8 @@ def offers(world, railtype, cargo_id, supply, distance, tiles, line_cost, platfo
                     trip = there + back + 2 * stop; away = max(0, trip / k - stop)
                     # The station rating falls while no train stands there (measured: about 35% with one train that is away for 90 days).
                     rating = max(.25, .75 - .0045 * away)
-                    # Between towns no train stands waiting, so fewer people come (measured: 34 to 52% with one to three trains), and the first months are quiet.
-                    if both: rating = max(.15, .5 - .003 * away)
+                    # Between towns the first months are quiet. When no train waits there, fewer people come (measured: 34 to 52% with one to three trains).
+                    if both: rating = max(.25, .68 - .0045 * away) if TOWN_WAIT else max(.15, .5 - .003 * away)
                     if rated: rating = rated
                     fill = cap / max(supply / 30.4 * rating, .01)
                     possible = k * cap * 365 / trip; carried = min(possible, supply * 12 * rating)
