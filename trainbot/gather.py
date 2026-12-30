@@ -190,6 +190,7 @@ def step(c, state):
         for r in plan(c, world, state, k, w.log):
             main = r['main']; g['groups'].append({'cargo': k, 'main': main['id'], 'todo': [q['id'] for q, *_ in r['take']], 'taken': [], 'apart': {str(n): t for n, t in r['apart'].items()}, 'total': round(r['total']), 'day': day})
             if main['dst'] is not None: state.setdefault('goals', {})[str(k)] = [main['dst'], *(i for i in state.get('goals', {}).get(str(k), []) if i != main['dst'])]
+            for k_ in ('full', 'full_since'): state.get(k_, {}).pop(str(main['dst']), None)  # it was measured before it grew
             if main['id'] != state.get('main') and main['id'] not in state.setdefault('mains', []): state['mains'].append(main['id'])
         strategy.save(state); save(g); return
 

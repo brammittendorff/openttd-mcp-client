@@ -147,7 +147,9 @@ def _step(c, state, m, q):
     mine = trains(world, new)
     if q['phase'] == 'undoing': return undo(c, state, m, q)
     if q['phase'] == 'changing' and old['state'] == 'running':
-        if any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
+        # At a shared loading station the old trains stand before the new ones in the queue, so they go as soon as the first new train is on its way with a load.
+        gone = q.get('whole') and any(v['last_station'] == new['stations'][0] and v['load'] and not v['loading'] for v in mine)
+        if gone or any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
         elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'nothing arrived over the main line')
         return
     if q['phase'] in ('changing', 'parking'):

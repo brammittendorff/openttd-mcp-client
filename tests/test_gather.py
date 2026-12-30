@@ -77,4 +77,10 @@ class Gather(unittest.TestCase):
         a, b = merge.Load(0, {5: (0, 2)}), merge.Load(0, {5: (0, 2)}, {5}); self.assertGreater(b.most(5, 7, 112), 1.5 * a.most(5, 7, 112)); self.assertAlmostEqual(b.most(5, 7, 112) * 30.4 / merge.USE, 5.0, places=1)
 
 
+    def test_a_queue_at_an_almost_empty_station_does_not_make_it_full(self):
+        plan = {'stations': [{}, {'kind': 'through', 'platforms': 2, 'exit': 0, 'axis': 0, 'length': 7, 'tile': [50, 50]}], 'stats': {'distance': 200}}; w = N(trains=[{'id': i, 'stops': [2, 3], 'length': 48, 'engine': 1, 'stopped': False, 'tile': [1, 1], 'last_station': 2} for i in range(4)], engines=[{'id': 1, 'speed': 112}])
+        meter = lambda n: {'since': 0, 'seen': 74 * 304, 'arrived': n, 'waited': 74 * 12 * n}; old = stations.waits_for_platform; stations.waits_for_platform = lambda *a: True; self.addCleanup(setattr, stations, 'waits_for_platform', old)
+        self.assertLess(stations.fullness(w, 3, {}, 1, plan, meter(14))['full'], .25); self.assertGreaterEqual(stations.fullness(w, 3, {}, 1, plan, meter(45))['full'], stations.WARN)
+
+
 if __name__ == '__main__': unittest.main()
