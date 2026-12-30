@@ -166,7 +166,7 @@ class Remedies(Base):
 
     def test_no_longer_trains_where_they_are_long_or_wait_for_cargo(self):
         g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.small(g, 5); self.watched(g, state); self.assertEqual(self.longer(g, state), [])
-        g = Valley(trains=1, heap=20, rating=45, made=30); self.watched(g, state); self.assertEqual(self.longer(g, state), [])  # one train is away for as long, whatever its length
+        g = Valley(trains=3, heap=20, rating=69, made=30); g.loads = True; self.watched(g, state); self.assertEqual(self.longer(g, state), [])
 
     def test_a_heap_shows_what_the_trains_really_do(self):
         g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.watched(g, state); s = self.only(g, state); self.assertLess(s.real, 1); self.assertAlmostEqual(s.capacity(), max(.3 * s.paper, 300 * 12 * s.rating / 100), delta=1)
@@ -174,7 +174,16 @@ class Remedies(Base):
 
     def test_between_towns_it_is_the_time_between_two_trains(self):
         self.assertGreater(r.pickup_mean(10), r.pickup_mean(40)); self.assertEqual(r.pickup_mean(5), 130)
-        s = Explain.source(self, trains=2, rating=30, made=60); s.line = LINE | {"src": "t3"}; more = [r.after(s, n, 40, 90) for n in (1, 3)]; self.assertFalse(more[1][1]); self.assertGreater(more[1][0], more[0][0])
+        s = Explain.source(self, trains=2, rating=30, made=60); s.line = LINE | {"src": "t3"}; now, two, five = (r.model(s, n, 40, 90)[0] for n in (2, 3, 6)); self.assertLess(now, two); self.assertLess(two, five)
+        self.assertEqual(len(r.better([s, s], 5, 40, 90)[1]), 2); self.assertGreater(r.better([s, s], 5, 40, 90)[0], 1.9 * r.better([s], 5, 40, 90)[0])  # people travel both ways
+
+    def test_how_long_nobody_loads_follows_from_the_room_there_is(self):
+        s = Explain.source(self, trains=1, made=60, rating=50, speed=6); one, long, two = r.model(s, 1, 60, 60)[0], r.model(s, 1, 150, 60)[0], r.model(s, 2, 150, 60)[0]
+        self.assertLess(one, long); self.assertLess(long, two); self.assertAlmostEqual(two, 176 / 2.55, delta=1)
+
+    def test_what_a_station_in_a_town_reaches(self):
+        w_ = world.World(Valley()); town = {"produces": [[0, 400, 90]]}; self.assertAlmostEqual(r.reach(w_, town, 0, [{"rating": 45}]), 200); self.assertAlmostEqual(r.reach(w_, town, 0, [{"rating": 45}, {"rating": 45}]), 100)
+        self.assertEqual(r.reach(w_, {"produces": [[0, 100, 90]]}, 0, [{"rating": 45}]), 100); w_.companies.append({"ours": False, "vehicles": 3}); self.assertEqual(r.reach(w_, town, 0, [{"rating": 45}]), 0)
 
     def test_a_second_train_brings_the_second_lane_with_it(self):
         g, state = Valley(trains=1, heap=60, rating=35, made=100), self.line(double=False, track_cost=30_000); self.watched(g, state); (o,) = self.trains(g, state)
