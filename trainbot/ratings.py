@@ -28,7 +28,6 @@ from builder import Halt
 
 STATUE_YEARS = 6           # a statue must earn its price back in this time
 GOAL, AIM = 75, 80         # percent: below GOAL something must happen; between the two, where production grows most, only what pays in half the time
-FILL = 25                  # days in which a longer train must fill
 FALL, WITHIN, POOR = 8, 45, 50   # percent down in so many days: a rating can lose 9.4 a month at most; below POOR with a train load waiting and none loading
 QUIET, CHECK, REST = 180, 180, 730   # days: between two alarms of one source; until a remedy is judged; before one that failed is tried again
 STATUE, STEP = 26, 2.5     # points; days between two ratings
@@ -355,15 +354,6 @@ def more_trains(world, state, found, why):
     return out
 
 
-def fits(s, load, before, after):
-    """Is a longer train sure enough to do good? In 1951 one steam train with 12 instead of 4 oil wagons brought a rating of 68 down to 35%, where
-    paper promised 89 (of 46 such cases 36 became worse, from 64 to 49% on average): it takes months to fill, crawls up the hills and is away all that time. So only for a line with more trains, only what fills
-    soon, or from a heap that lies there, and only when the engine is as fast with it."""
-    a_day = s.made * s.rating / 100 / 30.4
-    waits = not isinstance(s.line['src'], str) or s.station in s.line.get('waits', [])
-    return s.trains > 1 and (not waits or load <= FILL * a_day or s.heap >= 2 * load) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
-
-
 def longer(c, world, state, found, why):
     """More wagons where the trains take too little. The platforms have room for them and a wagon costs a tenth of an engine, while one line has
     only so many trains. renewal.py judges this by what trains can do on paper, and never for lines between towns; here a heap that stays for months counts."""
@@ -374,12 +364,13 @@ def longer(c, world, state, found, why):
     for a in renewal.look(c, world, state):
         both, (e0, g, n0) = poor.get(a.q['id']), a.usual
         if not both or a.q['id'] in world.renewing or a.q.get('settle') or a.q.get('adding') or not g['for_sale']: continue
-        s = both[0]; least, best = min(a.specs[v['engine']]['speed'] for v in a.trains), None; was, pace = days(world, a, e0, g, n0), speeds(world, a, e0, g, n0)
+        s = both[0]; least, best = min(a.specs[v['engine']]['speed'] for v in a.trains), None; was, pace = days(world, a, e0, g, n0), renewal.speeds(world, a.cargo, e0, g, n0)
+        waits = not isinstance(s.line['src'], str) or s.station in s.line.get('waits', [])
         for e in [e0] if e0['for_sale'] else [e for e in world.engines if renewal.pulls(e, a.railtype) and e['speed'] >= e0['speed']]:
             wear = 0 if e is e0 else len(a.trains) * e['cost'] / renewal.life(e)
             for n in range(n0, int((a.room - e['length'] * (2 if e['dual'] else 1)) // g['length']) + 1):
                 load = n * g['capacity']
-                if load < 1.2 * s.load or n > a.q.get('most', 99) or n > 1.7 * n0 and n > n0 + 1 or not fits(s, load, pace, speeds(world, a, e, g, n)): continue
+                if load < 1.2 * s.load or n > a.q.get('most', 99) or not renewal.fills(s.trains, n0, n, load, s.made * s.rating / 100 / 30.4 if waits else None, s.heap, pace, renewal.speeds(world, a.cargo, e, g, n)): continue
                 trip = s.trip * days(world, a, e, g, n) / was; money, rows = better(both, s.trains, load, trip)
                 price = sum(a.change(v, e, g, n, False) for v in a.trains); gain = money - wear - len(a.trains) * n * g['cost'] / 15
                 if gain > 0 and e['speed'] >= least and price and price <= world.spendable and (best is None or gain - .15 * price > best[0]): best = gain - .15 * price, gain, price, e, n, rows
@@ -389,12 +380,6 @@ def longer(c, world, state, found, why):
             out.append(Option('better trains', f"{s.name} keeps a rating of {s.rating:.0f}%, {explain(s)['lack']}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {n0}" + (f', for about {percent:.0f}%' if percent > s.rating + 1 else ''), price, gain, a.days, 'ratings',
                               {'kind': 'trains', 'lines': [a.q['id']], 'todo': {str(a.q['id']): {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}, 'expect': rows, 'was': [g['id'], n0]}))
     return out
-
-
-def speeds(world, a, e, g, n):
-    """Loaded, on the flat and with half of the train on a slope: (km/h, km/h). 0 when the engine cannot get it up at all."""
-    own = e['weight'] * (2 if e['dual'] else 1); freight = world.limits.get('freight_weight', 1) if a.cargo['freight'] else 1; full = g['weight'] + g['capacity'] * a.cargo['weight'] / 16 * freight; tonnes = own + n * full
-    return economy.speed_on(e, tonnes, 0, world.limits['slope']), economy.speed_on(e, tonnes, own + (n + 1) // 2 * full, world.limits['slope'])
 
 
 def days(world, a, e, g, n):
