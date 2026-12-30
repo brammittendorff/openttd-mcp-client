@@ -386,16 +386,23 @@ def hopeless(row):
     (_, cargo, i, j, *_), t = row; return isinstance(PLANS.get((t, cargo, i['id'], j['id']), (0, 0))[1], str)
 
 
+HUB = .85         # a first destination must be worth this much of the best one, all sources of the cargo together
+
+
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     state = load(); full = set(map(str, state.get('full', {}))); out = []
     goals = {g: [i for i in ids if str(i) not in full] for g, ids in state.get('goals', {}).items()}
-    rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]
+    rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]; hub, seen = {}, {}
+    for r in rows:
+        if not is_town(r[0][2]) and not hopeless(r): k = r[0][1], r[0][3]['id'], r[0][2]['id']; seen[k] = max(seen.get(k, 0), r[0][5].net)
+    for (g, j, _), net in seen.items(): q = hub.setdefault(g, {}); q[j] = q.get(j, 0) + net
     for m, cargo in {(r[0][2]['id'], r[0][1]) for r in rows}:
         mine = [r for r in rows if (r[0][2]['id'], r[0][1]) == (m, cargo)]
         if is_town(mine[0][0][2]): out += mine; continue  # people travel anywhere
         shared = [r for r in mine if r[0][3]['id'] in goals.get(str(cargo), []) and not hopeless(r)]
-        if not goals.get(str(cargo)): out += mine; continue
+        if not goals.get(str(cargo)):  # the first line of a cargo goes where most of its sources would earn well, so that they can join it
+            here = {k: v for k, v in hub.get(cargo, {}).items()}; out += [r for r in mine if here.get(r[0][3]['id'], 0) >= HUB * max(here.values(), default=0)]; continue
         if not shared: out += mine; continue  # it cannot be reached, so another destination is better than none
         best, here = max(mine, key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
         if here >= .7 * best[0][5].net: out += shared; continue

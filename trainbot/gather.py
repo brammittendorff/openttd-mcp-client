@@ -282,6 +282,9 @@ def singles(state):
             and not any(m['cargo'] == q['cargo'] and m['dst'] == q['dst'] for m in shared(state))]
 
 
+def needs(o, i, m): return {'need': round(o.need), 'payback': round(o.payback, 2), 'a': i['name'], 'main': m['id'], 'cost': round(o.capital), 'net': round(o.net)}
+
+
 def second_lane(c, world, state, refused, day, taken):
     """Lay the second lane of a single line when another source of its cargo would then pay for lane and branch. True when it was laid."""
     import planner, strategy
@@ -299,13 +302,19 @@ def second_lane(c, world, state, refused, day, taken):
                 o = max(now, key=lambda o: o.worth)
                 if best is None or o.worth > best[0]: best = o.worth, m, i
                 continue
-            rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), 10 * world.most_loan)
-            refused[key] = {'day': day, 'how': 'no way' if off > hook.FAR else 'money' if pays(rich) else 'poor', 'why': f"a second lane for {m['a']} - {m['b']} and a branch cost about {price:,.0f}"}
+            rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), .5 * world.most_loan); later = pays(rich) if off <= hook.FAR else []; how = 'no way' if off > hook.FAR else 'money' if later else 'poor'
+            refused[key] = {'day': day, 'how': how, 'why': f"a second lane for {m['a']} - {m['b']} and a branch cost about {price:,.0f}"} | (needs(min(later, key=lambda o: o.need), i, m) if later else {}); w.log(f"{i['name']} does not join {m['a']} - {m['b']} now ({how}): {refused[key]['why']}")
     if not best: return False
     _, m, i = best; w.log(f"{m['a']} - {m['b']} gets its second lane, so that {i['name']} can join it.")
     m.update(state='building', doubling=True, double=True, trains=len(move.trains(world, m))); strategy.save(state); strategy.build(c, m, state)
     if m['double'] and m['id'] not in state.setdefault('mains', []): state['mains'].append(m['id']); strategy.save(state)
     return m['double']
+
+
+def new_rails():
+    """Lines that get other rails now. New trains alone are no reason to wait: a branch does not touch them."""
+    f = config.DATA / 'renewal.json'; jobs = json.loads(f.read_text(encoding='utf-8')).get('jobs', []) if f.exists() else []
+    return {i for j in jobs if j.get('kind') == 'rail' for i in j['lines']}
 
 
 def held(state, src, cargo, dst):
@@ -319,7 +328,7 @@ def held(state, src, cargo, dst):
         if r['how'] == 'money' or r['how'] == 'poor' and dst == m['dst']: return True
     for m in singles(state):
         r = refused.get(f"{src},{cargo},{m['id']}")
-        if m['cargo'] == cargo and dst == m['dst'] and r and r['how'] == 'money': return True
+        if m['cargo'] == cargo and (r is None or r['how'] == 'money' or r['how'] == 'poor' and dst == m['dst']): return True
     return False
 
 
@@ -331,7 +340,7 @@ def join(c, state):
     rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), .5 * world.most_loan)
     for m in shared(state):
         f = config.DATA / f"mainline_{m['id']}.json"
-        if not f.exists() or m['id'] in world.renewing: continue
+        if not f.exists() or m['id'] in new_rails(): continue
         main = json.loads(f.read_text(encoding='utf-8')); key = lambda i: f"{i},{m['cargo']},{m['id']}"
         if set(main['built']) != {'out', 'back'}: continue
         near = {i['id']: (i, a) for cargo, i, j, a in world.routes() if cargo == m['cargo'] and j['id'] == m['dst'] and (i['id'], cargo) not in taken and key(i['id']) not in refused}
@@ -356,7 +365,7 @@ def join(c, state):
                 if best is None or o.offer.worth > best[0].offer.worth: best = o, m
                 continue
             how = 'money' if pays or not o and 'not enough money' in why else 'poor' if o else 'no way'; refused[key(i)] = {'day': day, 'how': how, 'why': why}
-            if pays: least = min(pays, key=lambda x: x.need); refused[key(i)].update(need=round(least.need), payback=round(least.payback, 2), a=near[i][0]['name'], main=m['id'], cost=round(least.capital), net=round(least.net)); why += f". {least.need:,.0f} is needed, there is {world.spendable:,.0f}"
+            if pays: least = min(pays, key=lambda x: x.need); refused[key(i)] |= needs(least, near[i][0], m); why += f". {least.need:,.0f} is needed, there is {world.spendable:,.0f}"
             w.log(f"{near[i][0]['name']} does not join {m['a']} - {m['b']} now: {why}")
     if not best: laid = second_lane(c, world, state, refused, day, taken); save(g); return laid
     save(g); o, m = best; w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
@@ -373,7 +382,7 @@ def join(c, state):
 def saving(state, world):
     """The branch worth saving for: (payback with the wait, days, what), or None. It is preferred to a line of its own that pays back a little sooner."""
     import strategy
-    daily = strategy.daily(world); open_ = {m['id'] for m in shared(state)}; taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}
+    daily = strategy.daily(world); open_ = {m['id'] for m in shared(state) + singles(state)}; taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}
     rows = [(r['payback'] + days / 365, days, r) for k, r in load().get('refused', {}).items() if r['how'] == 'money' and r.get('need') and r['main'] in open_ and tuple(map(int, k.split(',')[:2])) not in taken
             and daily > 0 and (days := max(0, r['need'] - world.spendable) / daily) <= strategy.SAVE]
     return min(rows, key=lambda r: r[0], default=None)
