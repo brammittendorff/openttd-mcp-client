@@ -50,6 +50,10 @@ class FakeGame:
         self._tick()
         return [dict(v) for v in self.veh.values()]
 
+    def call(self, op):
+        # Arctic and tropic give these cargoes other numbers, so the bot has to ask.
+        return {"cargos": [{"id": 1, "label": "COAL"}, {"id": 2, "label": "MAIL"}, {"id": 0, "label": "PASS"}]}
+
     def engines(self):
         def e(i, name, wagon, cargo, speed, cap, cost):
             return {"id": i, "name": name, "wagon": wagon, "railtypes": 4, "cargo": cargo, "speed": speed, "capacity": cap, "cost": cost}
@@ -103,8 +107,12 @@ class FakeGame:
             r[0], r[3], r[6] = 0x10, self.company, 0xC0 | a["dir"]
         elif name == "station":
             w, h = (a["length"], a["platforms"]) if a["axis"] == 0 else (a["platforms"], a["length"])
-            r[0] = 0x50
-            self.st.append({"id": len(self.st) + 7, "name": "S", "tile": list(t), "w": w, "h": h})
+            again, r[0] = r[0] == 0x50, 0x50  # over a station of ours: it stays the station that it was
+            old = next((q for q in self.st if q["id"] == a["join"]), None) if "join" in a else None
+            if old:  # the station grows, and so does its rectangle
+                x, y = min(old["tile"][0], t[0]), min(old["tile"][1], t[1])
+                old.update(w=max(old["tile"][0] + old["w"], t[0] + w) - x, h=max(old["tile"][1] + old["h"], t[1] + h) - y, tile=[x, y])
+            elif not again: self.st.append({"id": len(self.st) + 7, "name": "S", "tile": list(t), "w": w, "h": h})
         elif name == "bridge":
             dx, dy = a["end"][0] - t[0], a["end"][1] - t[1]
             d = [(-1, 0), (0, 1), (1, 0), (0, -1)].index(((dx > 0) - (dx < 0), (dy > 0) - (dy < 0)))
@@ -112,7 +120,7 @@ class FakeGame:
                 q = self.row(*xy)
                 q[0], q[3], q[6] = 0x90, self.company, 0x80 | k
         elif name == "buy":
-            if a["engine"] in (3, 4, 5):
+            if a["engine"] >= 3:
                 chain = [v for v in self.veh.values() if v["engine"] == a["engine"] and not v["primary"]]
                 if chain:
                     chain[0]["parts"] += 1

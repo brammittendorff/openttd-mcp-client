@@ -9,8 +9,9 @@ if (-not $set.OTTD_SERVER) { throw 'OTTD_SERVER is empty in .env' }
 if ($set.OTTD_COMPANY -notmatch '^\d+$') { throw 'OTTD_COMPANY must be the company number' }
 $port = if ($set.OTTD_BRIDGE_PORT) { $set.OTTD_BRIDGE_PORT } else { '47990' }
 $pidFile = Join-Path $data 'bot.pid'
-$old = Get-Process openttd -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1   # also when bot.pid is gone
-if ($old) { throw "The bot already runs (pid $($old.Id))." }
+# Any client from this folder is the bot, also when bot.pid is gone. A server that somebody hosts with it (-D) is not.
+$old = Get-CimInstance Win32_Process -Filter "Name='openttd.exe'" | Where-Object { $_.ExecutablePath -eq $exe -and ($_.CommandLine -replace '"[^"]*"') -cnotmatch '\s-D' } | Select-Object -First 1
+if ($old) { throw "The bot already runs (pid $($old.ProcessId))." }
 New-Item -ItemType Directory -Force "$data\client" | Out-Null
 
 $tokenFile = Join-Path $data 'bridge_token.txt'
@@ -21,7 +22,23 @@ $keyFile = Join-Path $data 'client\secrets.cfg'
 if (-not (Test-Path $keyFile)) { "[network]`r`nclient_secret_key = $(New-HexKey)`r`n" | Out-File $keyFile -Encoding ascii }
 $cfg = Join-Path $data 'client\openttd.cfg'
 if (-not (Test-Path $cfg)) { "[gui]`r`nautosave_interval = 0`r`n[version]`r`nversion_string = 16.0`r`nini_version = 8`r`n" | Out-File $cfg -Encoding ascii }
-$name = if ($set.OTTD_BOT_NAME) { $set.OTTD_BOT_NAME } else { 'trainbot' }
+# A normal name in the language of the game, chosen once and then kept. OTTD_BOT_NAME in .env wins.
+function New-PlayerName {
+    $game = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'OpenTTD\openttd.cfg'
+    $lang = if (Test-Path $game) { (Select-String $game -Pattern '^\s*language\s*=\s*"?([^"]+)' | Select-Object -First 1).Matches.Groups[1].Value }
+    if (-not $lang) { $lang = (Get-Culture).Name }
+    if ($lang -match '^(dutch|nl)') {
+        $first = 'Anna', 'Bram', 'Daan', 'Eva', 'Femke', 'Hugo', 'Jasper', 'Lotte', 'Maud', 'Pieter', 'Sanne', 'Willem'
+        $last = 'Bakker', 'de Boer', 'Dekker', 'Jansen', 'Kuiper', 'Meijer', 'Mulder', 'Smit', 'van Dijk', 'Visser', 'de Vries', 'Vos'
+    } else {
+        $first = 'Alice', 'Arthur', 'Charlie', 'Edith', 'Emma', 'George', 'Grace', 'Harry', 'Lucy', 'Oliver', 'Rose', 'Thomas'
+        $last = 'Baker', 'Bennett', 'Carter', 'Clarke', 'Cooper', 'Fletcher', 'Harris', 'Mason', 'Palmer', 'Turner', 'Walker', 'Wright'
+    }
+    "$(Get-Random $first) $(Get-Random $last)"
+}
+$private = Join-Path $data 'client\private.cfg'
+$kept = if (Test-Path $private) { (Select-String $private -Pattern '^\s*client_name\s*=\s*"?([^"]+)' | Select-Object -First 1).Matches.Groups[1].Value }
+$name = if ($set.OTTD_BOT_NAME) { $set.OTTD_BOT_NAME } elseif ($kept -and $kept -ne 'trainbot') { $kept.Trim() } else { New-PlayerName }
 "[network]`r`nclient_name = $name`r`n" | Out-File "$data\client\private.cfg" -Encoding ascii
 
 $vars = @{ OTTD_BRIDGE_PORT = $port; OTTD_BRIDGE_TOKEN = (Get-Content $tokenFile -Raw).Trim(); OTTD_ENV_FILE = $envFile }
@@ -32,4 +49,4 @@ try {
     $p = Start-Process $exe -WorkingDirectory (Split-Path $exe) -WindowStyle Hidden -PassThru -ArgumentList $argv -RedirectStandardError "$data\client.log" -RedirectStandardOutput "$data\client.out"
 } finally { foreach ($k in $vars.Keys) { Remove-Item "Env:$k" -ErrorAction SilentlyContinue } }
 $p.Id | Out-File $pidFile -Encoding ascii
-"Bot started (pid $($p.Id)). Check it with: python trainbot\bot.py status"
+"Bot started as $name (pid $($p.Id)). Check it with: bot.cmd status"

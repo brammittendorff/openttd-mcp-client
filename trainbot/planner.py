@@ -77,6 +77,13 @@ def grid_from_bridge(request, size):
 
 
 # -- terrain ---------------------------------------------------------------
+def ground(grid):
+    """Added price per tile of open land, where one tile of track counts 10. The game asks five times as much for track on farm fields and more than
+    double on rocks. Half of that is counted, because a way around costs track too and makes every trip longer."""
+    kind, m5 = grid["type"].astype(np.int64) >> 4, grid["m5"].astype(np.int64); what = np.where(kind == CLEAR, m5 >> 2 & 7, 0)
+    return np.where(kind == TREES, 3, 0) + np.where(what == 3, 20, 0) + np.where(what == 2, 7, 0) + np.where(what == 1, 1, 0)
+
+
 def masks(grid, blocked=()):
     kind = grid["type"].astype(np.int64) >> 4
     under_bridge = (grid["type"] & 0x0C) != 0
@@ -174,9 +181,9 @@ APART = 150  # price of every tile where the two lanes would not lie next to eac
 DOUBLE_OK = np.array([s < 16 and SLOPE_OK[s] == 63 for s in range(256)])
 
 
-@njit(cache=True)
+@njit(cache=True, nogil=True)  # so strategy.py can plan in the background
 def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_span, apart, sx, sy, sd, gx, gy, gd, limit):
-    """allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
+    """trees: added price per tile of open land. allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
     ddx = (-1, 0, 1, 0)
     ddy = (0, 1, 0, -1)
     h, w = allow.shape
@@ -226,7 +233,7 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
             e = (d + turn) % 4
             if not allow[y, x] >> track[d, e] & 1:
                 continue
-            c = (10 if turn == 0 else 7) + (8 if slope[y, x] else 0) + (3 if trees[y, x] else 0)
+            c = (10 if turn == 0 else 7) + (8 if slope[y, x] else 0) + trees[y, x]
             # Moved one tile to the left, the same track is the partner lane; on a right-hand curve piece both halves share this tile.
             if apart and not (partner(x, y, d, track[d, e]) and partner(x, y, e, track[d, e]) and (turn != 1 or double[y, x])):
                 c += apart
@@ -339,9 +346,9 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None
         cut = np.s_[y0:y1, x0:x1]
         s, cost, parent, span = _search(
             np.ascontiguousarray(allow[cut].astype(np.int64)), np.ascontiguousarray(over[cut]), np.ascontiguousarray(grid["slope"][cut].astype(np.int64)),
-            np.ascontiguousarray(grid["z"][cut].astype(np.int64)), np.ascontiguousarray(kind[cut] == TREES),
+            np.ascontiguousarray(grid["z"][cut].astype(np.int64)), np.ascontiguousarray(ground(grid)[cut].astype(np.int64)),
             np.ascontiguousarray(extra[cut].astype(np.int64)), np.ascontiguousarray(pair[cut].astype(np.int64)),
-            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, MAX_SPAN, apart,
+            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, grid.get("max_span", MAX_SPAN), apart,
             start[0] - x0, start[1] - y0, sd, goal[0] - x0, goal[1] - y0, gd, 40_000_000)
         if cost >= 0:
             break

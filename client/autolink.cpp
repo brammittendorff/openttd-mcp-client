@@ -58,8 +58,12 @@
 #include "autoreplace_cmd.h"
 #include "settings_cmd.h"
 #include "group.h"
+#include "group_cmd.h"
 #include "station_func.h"
 #include "engine_type.h"
+#include "pbs.h"
+#include "vehicle_func.h"
+#include "pathfinder/follow_track.hpp"
 #include "3rdparty/nlohmann/json.hpp"
 #include "table/strings.h"
 
@@ -117,6 +121,100 @@ static TileIndex ArgTile(const json &a, const char *key = "tile")
 	uint y = t.at(1).get<uint>();
 	if (x >= Map::SizeX() || y >= Map::SizeY()) throw std::runtime_error("tile outside map");
 	return TileXY(x, y);
+}
+
+/** What lies before a train: up to the next signal, platform or depot on every branch. */
+struct TrackAhead {
+	std::set<uint> by; ///< Trains that hold a part of it.
+	json ends = json::array(); ///< [kind, x, y] of every place that can be reached freely, and of dead ends.
+	bool open = false; ///< At least one free way leads to a signal, platform or depot.
+	bool held = false; ///< Some part is reserved or occupied.
+	uint tiles = 0; ///< Free pieces of track that were followed.
+};
+
+/**
+ * Follow the track from a position, without going past the next signal. The signal right in front counts as the one the train waits for.
+ * @param v The train, for its owner and rail type.
+ * @param tile Where to start.
+ * @param trackdir Direction to start in.
+ * @return What was found.
+ */
+static TrackAhead LookAhead(const Train *v, TileIndex tile, Trackdir trackdir)
+{
+	TrackAhead out;
+	std::set<std::pair<uint32_t, uint8_t>> seen;
+	std::vector<std::pair<TileIndex, Trackdir>> todo{{tile, trackdir}};
+	bool first = true;
+	auto end = [&](const char *kind, TileIndex t) { out.ends.push_back({kind, TileX(t), TileY(t)}); };
+	/* Is this track on this tile taken? Remember by whom. */
+	auto taken = [&](TileIndex t, Track track) {
+		bool res = false;
+		TrackBits reserved = GetReservedTrackbits(t);
+		if (reserved.Test(track) || (reserved.Any() && TracksOverlap(reserved | track))) {
+			res = true;
+			for (Track r : reserved) {
+				if (const Train *u = GetTrainForReservation(t, r); u != nullptr && u->index != v->index) out.by.insert(u->index.base());
+			}
+		}
+		for (const Vehicle *u : VehiclesOnTile(t)) {
+			if (u->type != VehicleType::Train || u->First() == v) continue;
+			TrackBits on = Train::From(u)->track;
+			if (on != Track::Wormhole && !IsTileType(t, TileType::Station) && !on.Test(track) && !TracksOverlap(on | track)) continue;
+			res = true;
+			out.by.insert(u->First()->index.base());
+		}
+		return res;
+	};
+
+	while (!todo.empty() && seen.size() < 2000) {
+		auto [from, td] = todo.back();
+		todo.pop_back();
+		CFollowTrackRail ft(v);
+		if (!ft.Follow(from, td)) {
+			end("end", from);
+			continue;
+		}
+		if (_settings_game.pf.forbid_90_deg) ft.new_td_bits.Reset(TrackdirCrossesTrackdirs(td));
+		for (Trackdir next : ft.new_td_bits) {
+			Track track = TrackdirToTrack(next);
+			TileIndex t = ft.new_tile;
+			if (!seen.emplace(t.base(), to_underlying(next)).second) continue;
+			if (HasOnewaySignalBlockingTrackdir(t, next)) {
+				end("oneway", t);
+				continue;
+			}
+			if (!first && IsTileType(t, TileType::Railway) && HasSignalOnTrackdir(t, next)) {
+				out.open = true;
+				end("signal", from);
+				continue;
+			}
+			bool busy = taken(t, track);
+			if (ft.is_station) {
+				/* The follower jumps to the far end of the platform; look at the tiles in between too. */
+				TileIndexDiff diff = TileOffsByDiagDir(ft.exitdir);
+				for (int i = 1; i <= ft.tiles_skipped; i++) busy |= taken(t - diff * i, track);
+			}
+			if (busy) {
+				out.held = true;
+				continue;
+			}
+			out.tiles += 1 + ft.tiles_skipped;
+			if (ft.is_station || IsRailDepotTile(t)) {
+				out.open = true;
+				end(ft.is_station ? "platform" : "depot", t);
+				continue;
+			}
+			todo.emplace_back(t, next);
+		}
+		first = false;
+	}
+	return out;
+}
+
+static TrackAhead LookBeforeTrain(const Train *v)
+{
+	PBSTileInfo at = FollowTrainReservation(v);
+	return LookAhead(v, at.tile, at.trackdir);
 }
 
 /**
@@ -194,10 +292,16 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	/* The bank, with the buttons of the finance window. */
 	if (name == "borrow") return Run<Commands::IncreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
 	if (name == "repay") return Run<Commands::DecreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
-	/* Replace one engine type by another at the next depot visit, as in the autoreplace window. */
+	/* Replace one engine type by another at the next depot visit, as in the autoreplace window. when_old: only near its maximum age. */
 	if (name == "replace_engine") {
-		return Run<Commands::SetAutoreplace>(test, ALL_GROUP, EngineID{a.at("old").get<uint16_t>()}, a.contains("new") ? EngineID{a.at("new").get<uint16_t>()} : EngineID::Invalid(), false);
+		const GroupID group = a.contains("group") ? GroupID{a.at("group").get<uint16_t>()} : ALL_GROUP;
+		return Run<Commands::SetAutoreplace>(test, group, EngineID{a.at("old").get<uint16_t>()}, a.contains("new") ? EngineID{a.at("new").get<uint16_t>()} : EngineID::Invalid(), a.value("when_old", false));
 	}
+	/* Put one train in a group; without "group" in a new one. */
+	if (name == "group") {
+		return Run<Commands::AddVehicleToGroup>(test, a.contains("group") ? GroupID{a.at("group").get<uint16_t>()} : NEW_GROUP, veh(), false, VehicleListIdentifier{});
+	}
+	if (name == "share_orders") return Run<Commands::CloneOrder>(test, CO_SHARE, veh(), veh("from"));
 	/* Only the three settings of "renew vehicles when they get old". */
 	if (name == "renew") {
 		const std::string what = a.at("what").get<std::string>();
@@ -216,6 +320,18 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	if (name == "sell") return Run<Commands::SellVehicle>(test, veh(), true, false, ClientID::Invalid);
 	if (name == "attach") return Run<Commands::MoveRailVehicle>(test, veh(), veh("to"), false);
 	if (name == "start_stop") return Run<Commands::StartStopVehicle>(test, veh(), false);
+	/* Turn the whole train round where it is. */
+	if (name == "turn") return Run<Commands::ReverseTrainDirection>(test, veh(), false);
+	/* Go on with another order of its list; a loading train leaves. */
+	if (name == "skip_to") return Run<Commands::SkipToOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()));
+	/* Pass one red signal, only when nothing at all holds the track up to the next one. */
+	if (name == "pass_signal") {
+		const Train *t = Train::GetIfValid(veh());
+		if (t == nullptr || t->owner != _local_company || !t->IsFrontEngine()) throw std::runtime_error("no train of ours");
+		if (!t->flags.Test(VehicleRailFlag::Stuck) || t->cur_speed != 0 || t->force_proceed != TFP_NONE) throw std::runtime_error("the train does not wait for a signal");
+		if (TrackAhead ahead = LookBeforeTrain(t); ahead.held || !ahead.open) throw std::runtime_error("the track ahead is not free");
+		return Run<Commands::ForceTrainProceed>(test, veh());
+	}
 	if (name == "order_station") {
 		Order o;
 		o.MakeGoToStation(StationID{a.at("station").get<uint16_t>()});
@@ -240,6 +356,12 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 		o.MakeGoToDepot(GetDepotIndex(t), OrderDepotTypeFlags{OrderDepotTypeFlag::PartOfOrders, OrderDepotTypeFlag::Service}, OrderNonStopFlag::NonStop);
 		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
 	}
+	/* The depot visit in the orders: stop there every time, or only pass by for service. Counts for all trains that share the orders. */
+	if (name == "order_depot") {
+		return Run<Commands::ModifyOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), MOF_DEPOT_ACTION, static_cast<uint16_t>(a.at("stop").get<bool>() ? OrderDepotAction::Stop : OrderDepotAction::Service));
+	}
+	/* Let one train go on with another of its orders. */
+	if (name == "skip_order") return Run<Commands::SkipToOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()));
 	if (name == "order_unbunch") {
 		TileIndex t = ArgTile(a);
 		if (!IsRailDepotTile(t) || !IsTileOwner(t, _local_company)) throw std::runtime_error("no depot of ours there");
@@ -369,11 +491,20 @@ static json BridgeIndustries()
 		for (const auto &a : i->accepted) {
 			if (IsValidCargoType(a.cargo)) takes.push_back(a.cargo);
 		}
+		/* What it makes from what it gets: 256 = as much as was delivered. */
+		const IndustrySpec *spec = GetIndustrySpec(i->type);
+		json turns = json::array();
+		for (size_t in = 0; in < i->accepted.size(); in++) {
+			for (size_t out = 0; out < i->produced.size(); out++) {
+				if (!IsValidCargoType(i->accepted[in].cargo) || !IsValidCargoType(i->produced[out].cargo) || spec->input_cargo_multiplier[in][out] == 0) continue;
+				turns.push_back({i->accepted[in].cargo, i->produced[out].cargo, spec->input_cargo_multiplier[in][out]});
+			}
+		}
 		uint ours = 0, others = 0;
 		for (const Station *st : i->stations_near) (st->owner == _local_company ? ours : others)++;
 		rows.push_back({{"id", i->index.base()}, {"name", GetString(STR_INDUSTRY_NAME, i->index)}, {"type", i->type},
 				{"tile", {TileX(i->location.tile), TileY(i->location.tile)}}, {"w", i->location.w}, {"h", i->location.h},
-				{"produces", std::move(made)}, {"accepts", std::move(takes)}, {"own_stations", ours}, {"other_stations", others},
+				{"produces", std::move(made)}, {"turns", std::move(turns)}, {"accepts", std::move(takes)}, {"own_stations", ours}, {"other_stations", others},
 				{"processing", GetIndustrySpec(i->type)->life_type.Test(IndustryLifeType::Processing)}, {"platform", i->neutral_station != nullptr}});
 	}
 	return {{"ok", true}, {"industries", std::move(rows)}};
@@ -391,17 +522,24 @@ static json BridgeCargos()
 	return {{"ok", true}, {"cargos", std::move(rows)}};
 }
 
-/** What a station rectangle would accept (in eighths) and which industries it would serve. */
+/** What a station rectangle would accept (in eighths) and which industries it would serve. With "join": together with that station. */
 static json BridgeCatchment(const json &a)
 {
 	json rows = json::array();
 	if (a.at("list").size() > 256) throw std::runtime_error("too many areas");
 	int radius = _settings_game.station.modified_catchment ? CA_TRAIN : CA_UNMODIFIED;
+	const Station *with = a.contains("join") ? Station::GetIfValid(StationID{a.at("join").get<uint16_t>()}) : nullptr;
 	for (const json &area : a.at("list")) {
 		TileIndex tile = ArgTile(json{{"tile", {area.at(0), area.at(1)}}});
 		int w = area.at(2).get<uint8_t>(), h = area.at(3).get<uint8_t>();
 		if (TileX(tile) + w >= Map::SizeX() || TileY(tile) + h >= Map::SizeY()) throw std::runtime_error("area outside map");
 		CargoArray acceptance = GetAcceptanceAroundTiles(tile, w, h, radius).first;
+		if (with != nullptr) {
+			/* A station counts every house in its reach once, however many of its pieces reach it. */
+			TileArea reach = TileArea(tile, w, h).Expand(radius);
+			CargoTypes always{};
+			for (TileIndex t : with->catchment_tiles) if (!reach.Contains(t)) AddAcceptedCargo(t, acceptance, always);
+		}
 		json takes = json::object(), ids = json::array();
 		for (const CargoSpec *cs : CargoSpec::Iterate()) {
 			if (uint n = acceptance[cs->Index()]; n > 0) takes[fmt::format("{}", to_underlying(cs->Index()))] = n;
@@ -489,10 +627,14 @@ static json BridgeVehicles()
 			load += u->cargo.StoredCount();
 			room += u->cargo_cap;
 		}
+		json units = json::array(); // [engine type, cargo, capacity] of every vehicle that is bought by itself
+		for (const Train *u = Train::From(v); u != nullptr; u = u->GetNextUnit()) {
+			units.push_back({u->engine_type.base(), to_underlying(u->cargo_type), u->cargo_cap});
+		}
 		json stops = json::array();
 		for (const Order &o : v->Orders()) if (o.IsType(OT_GOTO_STATION)) stops.push_back(o.GetDestination().base());
 		rows.push_back({{"id", v->index.base()}, {"tile", {TileX(v->tile), TileY(v->tile)}}, {"stops", std::move(stops)}, {"engine", v->engine_type.base()},
-				{"primary", v->IsPrimaryVehicle()}, {"parts", length}, {"in_depot", v->IsStoppedInDepot()}, {"to_depot", v->current_order.IsType(OT_GOTO_DEPOT)}, {"stopped", v->vehstatus.Test(VehState::Stopped)},
+				{"primary", v->IsPrimaryVehicle()}, {"parts", length}, {"units", std::move(units)}, {"group", v->group_id.base()}, {"in_depot", v->IsStoppedInDepot()}, {"to_depot", v->current_order.IsType(OT_GOTO_DEPOT)}, {"stopped", v->vehstatus.Test(VehState::Stopped)},
 				{"crashed", v->vehstatus.Test(VehState::Crashed)}, {"speed", v->cur_speed}, {"orders", v->GetNumOrders()},
 				{"last_station", v->last_station_visited.base()}, {"loading", v->current_order.IsType(OT_LOADING)}, {"late", v->lateness_counter}, {"timetabled", v->vehicle_flags.Test(VehicleFlag::TimetableStarted)}, {"order", v->cur_real_order_index}, {"shared", v->FirstShared()->index.base()}, {"profit", static_cast<int64_t>(v->GetDisplayProfitThisYear())},
 				{"profit_last", static_cast<int64_t>(v->GetDisplayProfitLastYear())}, {"load", load}, {"room", room}, {"value", static_cast<int64_t>(v->value)},
@@ -502,14 +644,42 @@ static json BridgeVehicles()
 	return {{"ok", true}, {"vehicles", std::move(rows)}};
 }
 
-static json BridgeEngines()
+/** For trains that stand still: why, and who holds the track before and behind them. */
+static json BridgeTraffic(const json &a)
+{
+	json rows = json::array();
+	if (a.at("list").size() > 256) throw std::runtime_error("too many trains");
+	auto look = [](const TrackAhead &t) { return json{{"by", t.by}, {"ends", t.ends}, {"open", t.open}, {"held", t.held}, {"tiles", t.tiles}}; };
+	for (const json &id : a.at("list")) {
+		const Train *v = Train::GetIfValid(VehicleID{id.get<uint32_t>()});
+		if (v == nullptr || v->owner != _local_company || !v->IsFrontEngine()) continue;
+		json row{{"id", v->index.base()}, {"stuck", v->flags.Test(VehicleRailFlag::Stuck)}, {"wait", v->wait_counter}, {"broken", v->breakdown_ctr != 0},
+				{"speed", v->cur_speed}, {"depot", v->IsInDepot()}, {"loading", v->current_order.IsType(OT_LOADING)}};
+		if (!v->vehstatus.Test(VehState::Crashed) && !v->IsInDepot()) {
+			json tiles = json::array();
+			for (const Vehicle *u = v; u != nullptr; u = u->Next()) {
+				json at{TileX(u->tile), TileY(u->tile)};
+				if (tiles.empty() || tiles.back() != at) tiles.push_back(std::move(at));
+			}
+			row["tiles"] = std::move(tiles);
+			row["ahead"] = look(LookBeforeTrain(v));
+			const Train *back = v->GetMovingBack();
+			row["behind"] = look(LookAhead(v, back->tile, ReverseTrackdir(back->GetVehicleTrackdir())));
+		}
+		rows.push_back(std::move(row));
+	}
+	return {{"ok", true}, {"traffic", std::move(rows)}};
+}
+
+/** Engines and wagons for sale; with "all" also those that are no longer, or not yet, sold to us. */
+static json BridgeEngines(const json &a)
 {
 	json rows = json::array();
 	for (const Engine *e : Engine::IterateType(VehicleType::Train)) {
-		if (!e->company_avail.Test(_local_company)) continue;
+		if (!e->company_avail.Test(_local_company) && !(a.value("all", false) && e->IsEnabled())) continue;
 		const RailVehicleInfo &rvi = e->VehInfo<RailVehicleInfo>();
 		rows.push_back({{"id", e->index.base()}, {"name", GetString(STR_ENGINE_NAME, PackEngineNameDParam(e->index, EngineNameContext::PurchaseList))},
-				{"wagon", rvi.railveh_type == RailVehicleType::Wagon}, {"railtypes", rvi.railtypes.base()}, {"cargo", to_underlying(e->GetDefaultCargoType())},
+				{"wagon", rvi.railveh_type == RailVehicleType::Wagon}, {"for_sale", e->company_avail.Test(_local_company)}, {"railtypes", rvi.railtypes.base()}, {"cargo", to_underlying(e->GetDefaultCargoType())},
 				{"speed", e->GetDisplayMaxSpeed()}, {"capacity", e->GetDisplayDefaultCapacity()}, {"cost", static_cast<int64_t>(e->GetCost())},
 				{"power", rvi.railveh_type == RailVehicleType::Wagon ? 0 : e->GetPower()}, {"running", static_cast<int64_t>(e->GetRunningCost())}, {"weight", e->GetDisplayWeight()},
 				{"tractive", rvi.railveh_type == RailVehicleType::Wagon ? 0 : e->GetDisplayMaxTractiveEffort()}, {"reliability", e->reliability * 100 / 65536},
@@ -517,6 +687,23 @@ static json BridgeEngines()
 				{"refit", e->info.refit_mask.base()}});
 	}
 	return {{"ok", true}, {"engines", std::move(rows)}};
+}
+
+/** The rectangle of the platforms of a station, and its single joined tiles, which only reach for an industry or houses. */
+static std::pair<TileArea, json> StationBody(const Station *st)
+{
+	TileArea body;
+	json feet = json::array();
+	auto own = [st](TileIndex t) { return st->TileBelongsToRailStation(t); };
+	for (TileIndex t : st->train_station) {
+		if (!own(t)) continue;
+		bool alone = true;
+		for (DiagDirection d = DiagDirection::Begin; d < DiagDirection::End; d++) alone &= !own(TileAddByDiagDir(t, d));
+		if (alone) feet.push_back({TileX(t), TileY(t)});
+		else body.Add(t);
+	}
+	if (body.tile == INVALID_TILE) return {st->train_station, json::array()};
+	return {body, std::move(feet)};
 }
 
 static json BridgeStations()
@@ -531,8 +718,9 @@ static json BridgeStations()
 			bool accepted = ge.status.Test(GoodsEntry::State::Acceptance);
 			if (ge.HasRating() || accepted) goods.push_back({c, ge.HasData() ? ge.TotalCount() : 0, ge.HasRating() ? ge.rating * 100 / 255 : 0, accepted});
 		}
+		auto [body, feet] = StationBody(st);
 		rows.push_back({{"id", st->index.base()}, {"name", GetString(STR_STATION_NAME, st->index)},
-				{"tile", {TileX(st->train_station.tile), TileY(st->train_station.tile)}}, {"w", st->train_station.w}, {"h", st->train_station.h}, {"cargo", std::move(goods)}});
+				{"tile", {TileX(body.tile), TileY(body.tile)}}, {"w", body.w}, {"h", body.h}, {"feet", std::move(feet)}, {"cargo", std::move(goods)}});
 	}
 	return {{"ok", true}, {"stations", std::move(rows)}};
 }
@@ -553,9 +741,10 @@ static json BridgeHandle(const json &req)
 	if (op == "bridges") return BridgeBridges();
 	if (op == "companies") return BridgeCompanies();
 	if (op == "vehicles") return BridgeVehicles();
+	if (op == "traffic") return BridgeTraffic(req);
 	if (op == "stations") return BridgeStations();
 	if (!Company::IsValidID(_local_company)) return {{"ok", false}, {"error", "not in a company"}};
-	if (op == "engines") return BridgeEngines();
+	if (op == "engines") return BridgeEngines(req);
 	if (op == "cmd") return DoCommandRequest(req.at("name").get<std::string>(), req.at("args"), req.value("test", true));
 	/* Many dry runs in one round trip. */
 	if (op == "test_many") {

@@ -28,6 +28,7 @@ RAILTYPE = _opt("BOT_RAILTYPE")                      # 0 rail, 1 electric, 2 mon
 BUDGET = _opt("BOT_LINE_BUDGET")                     # most the bot may spend on one line
 RESERVE = _opt("BOT_RESERVE")                        # cash that always stays in the company
 MAX_TRAINS = int(get("BOT_MAX_TRAINS", "985"))
+RENEW = get("OTTD_RENEW", "").strip()               # 1 or 0; empty: yes in a company with lines of the bot
 UPKEEP = get("BOT_UPKEEP", "0") == "1"                # let `bot.py watch` also look after the trains
 STOPPED_DAYS = max(1, int(get("BOT_STOPPED_DAYS", "90")))   # game days a train must stand stopped before it is started
 LOW_PROFIT = int(get("BOT_LOW_PROFIT", "1000"))      # report trains that earned less than this in a year
