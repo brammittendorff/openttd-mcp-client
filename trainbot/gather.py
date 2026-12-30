@@ -17,6 +17,7 @@ main line and is closed when the last train has left it. Before a move, a small 
 import copy
 import functools
 import json
+import math
 import sys
 
 import numpy as np
@@ -167,15 +168,16 @@ def plan(c, world, state, cargo, say):
     return out
 
 
-def widen(c, state, main, say):
+def widen(c, state, main, say, platforms=PLATFORMS, most=math.inf):
     """Give the shared station its platforms before the new traffic comes."""
     import stations
     p = json.loads((config.DATA / f"line_{main['id']}.json").read_text(encoding='utf-8')); info = p['stations'][1]
-    try: shape = stations.design(c, p, 1); todo = [i for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])) if len(shape['stages'][i]) <= PLATFORMS]
+    try: shape = stations.design(c, p, 1); todo = [i for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])) if len(shape['stages'][i]) <= PLATFORMS]; todo = [i for i in todo if len(shape['stages'][i]) <= platforms] or todo[:1]
     except stations.NoRoom as e: say(f"{info['town']} cannot grow: {e}"); return
     if not todo: say(f"{info['town']} keeps {info['platforms']} platforms of {info['length']} tiles"); return
     try: job = stations.plan_stage(c, p, 1, shape, todo[-1])
     except stations.NoRoom as e: say(f"{info['town']} cannot grow: {e}"); return
+    if job['price'] > most: say(f"{info['town']} gets a separate way in and out later: {job['price']:,.0f} is too much now"); return
     stations.do(c, Option('station', '', job['price'], 0, 0, 'stations', {'job': job, 'line': main['id']}), state)
 
 
@@ -238,6 +240,96 @@ def closures(c, state):
         if day - q.setdefault('left', day) < 10: strategy.save(state); continue  # the wagons follow the engine
         if S['state'] in ('switching', 'on_trunk', 'returning'): H.back()
         q.update(state='given up', reason=f"{q['a']} has closed"); strategy.save(state); w.log(f"{q['a']}: the branch is closed" + (f"; {len(rest)} trains wait in a depot." if rest else '.'))
+
+
+# -- from the start: the same cargo joins before anything gets a line of its own ----
+JOINERS = 4        # sources that are really planned at one look
+REFUSED = 90       # days before a source that cannot join is asked again
+
+
+def first(c, world, found, say=print):
+    """The first line, chosen together with the sources of the same cargo that can join it: (choice, why) or None. Joiners are estimates."""
+    import planner, strategy
+    grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); free = planner.masks(grid)[1]; tile, rows = {}, []; apart = strategy.apart
+    for d in found:
+        good = [o for o in d.offers if o.double and o.need <= world.spendable and o.net * strategy.patience(world) > o.capital]; rt = d.plan['railtype']
+        if not good or strategy.is_town(d.src): continue
+        if rt not in tile: tile[rt] = strategy.track_price(c, grid, free, rt)
+        lane = np.array([p[:2] for p in d.plan['mainline']['lanes']['out']]); groups, names = [], []
+        for g, i, j, amount in world.routes():
+            if g != d.cargo or j['id'] != d.dst['id'] or i['id'] == d.src['id'] or (far := apart(i, j)) < 20: continue
+            off = int(np.abs(lane - np.array(i['tile'])).sum(1).min())
+            if off > hook.FAR: continue
+            offers = [o for o in economy.offers(world, rt, g, amount, far, 1.15 * far, lambda double: tile[rt] * (2.9 * off + 60), d.plan['mainline']['train_length']) if o.double and o.net * strategy.patience(world) > o.capital]
+            if offers: groups.append(offers); names.append(i['name'])
+        for o in sorted(good, key=lambda o: -o.worth)[:8]:
+            with_ = economy.combine(groups, world.spendable - o.need, 3) if groups else []; rows.append((o.worth + sum(x.worth for _, x in with_), d, o, [(names[k], x) for k, x in with_]))
+    if not rows: return None
+    top = max(r[0] for r in rows); joined = [r for r in rows if r[3] and r[0] >= .7 * top]; best = max(joined or rows, key=lambda r: r[0])
+    for r in sorted({id(r[1]): r for r in sorted(rows, key=lambda r: r[0])}.values(), key=lambda r: -r[0])[:5]: say(f"  {r[1].src['name']} - {r[1].dst['name']} as the main line, worth {r[0]:,.0f} a year with " + (', '.join(n for n, _ in r[3]) or 'nothing else for this money'))
+    d = best[1]; d.offer = best[2]
+    return d, f"{d.src['name']} - {d.dst['name']} is the first line" + (f", because {', '.join(n for n, _ in best[3])} can join it for the same loan." if best[3] else ', and no other source can join it for this money.')
+
+
+def shared(state):
+    """The main lines that take more sources of their own cargo."""
+    return [q for q in state['lines'] if q['state'] == 'running' and q['double'] and not q.get('hook') and not q.get('trouble') and q['dst'] is not None and not isinstance(q['src'], str) and (q['id'] == state.get('main') or q['id'] in state.get('mains', []))]
+
+
+def held(state, src, cargo, dst):
+    """Whether this source must not get a line of its own to this place: it can join a main line, or nobody has looked yet."""
+    refused = load().get('refused', {})
+    for m in shared(state):
+        if m['cargo'] != cargo: continue
+        r = refused.get(f"{src},{cargo},{m['id']}"); f = config.DATA / f"mainline_{m['id']}.json"
+        if not f.exists() or set(json.loads(f.read_text(encoding='utf-8')).get('built', [])) != {'out', 'back'}: continue
+        if r is None: return True
+        if r['how'] == 'money' or r['how'] == 'poor' and dst == m['dst']: return True
+    return False
+
+
+def join(c, state):
+    """Hook the best open source of the same cargo onto a main line. True when one was built."""
+    import strategy
+    g = load(); refused = g.setdefault('refused', {}); world = World(c); day = strategy.day_of(world.status); taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - strategy.stranded(state['lines']); best = None
+    for m in shared(state):
+        f = config.DATA / f"mainline_{m['id']}.json"
+        if not f.exists() or m['id'] in world.renewing: continue
+        main = json.loads(f.read_text(encoding='utf-8')); key = lambda i: f"{i},{m['cargo']},{m['id']}"
+        if set(main['built']) != {'out', 'back'}: continue
+        for k in [k for k, r in refused.items() if day - r['day'] >= (10 if r['how'] == 'money' else REFUSED)]: del refused[k]
+        near = {i['id']: (i, a) for cargo, i, j, a in world.routes() if cargo == m['cargo'] and j['id'] == m['dst'] and (i['id'], cargo) not in taken and key(i['id']) not in refused}
+        if not near: continue
+        if not m.get('wide') and world.spendable > 5_000: m['wide'] = True; strategy.save(state); widen(c, state, m, w.log, 2, .15 * world.spendable); world = World(c)
+        end = spot(world, m['stations'][1]); worth = lambda i: model(world, main['railtype'], {'src': i, 'cargo': m['cargo']}, abs(near[i][0]['tile'][0] - end[0]) + abs(near[i][0]['tile'][1] - end[1]))
+        ids = sorted(near, key=worth, reverse=True)[:JOINERS]; said = {}
+        def note(text):
+            for i in ids:
+                if text.startswith(near[i][0]['name']): said[i] = text
+        for i in ids: refused[key(i)] = {'day': day, 'how': 'no way', 'why': 'its branch could not be planned'}  # stands when planning breaks off, so no source waits forever
+        save(g)
+        try: found = hook.hook_options(c, strategy.fast_only(world, strategy.pace(world, state, m)[0]), main, ids, note, JOINERS, goal=m['stations'][1])
+        except Halt as h: w.log(f"{m['a']} - {m['b']} takes no other lines now: {h.reason}"); continue
+        found = {o.src['id']: o for o in found if o.cargo == m['cargo']}
+        for i in ids:
+            o, why = found.get(i), said.get(i, 'no reason given')
+            if o and o.offer.need <= world.spendable and o.profit * strategy.patience(world) > o.capital:
+                refused.pop(key(i))
+                if best is None or o.offer.worth > best[0].offer.worth: best = o, m
+                continue
+            how = 'money' if (o and o.offer.need > world.spendable) or not o and 'not enough money' in why else 'poor' if o else 'no way'
+            refused[key(i)] = {'day': day, 'how': how, 'why': why}; w.log(f"{near[i][0]['name']} does not join {m['a']} - {m['b']} now: {why}")
+    save(g)
+    if not best: return False
+    o, m = best; w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
+    try: hook.hook(c, o, state)
+    except Halt as h:
+        if h.status in ('stopped', 'refused'): raise
+        w.log(f"{o.src['name']}: {h.status}, {h.reason}")
+        if any(q['src'] == o.src['id'] and q['cargo'] == o.cargo and q['state'] == 'building' for q in state['lines']): raise  # part of it stands: it is finished later
+        g = load(); g.setdefault('refused', {})[f"{o.src['id']},{o.cargo},{m['id']}"] = {'day': day, 'how': 'no way', 'why': h.reason}; save(g); return False
+    if sum(q['state'] == 'running' and q.get('stations', [0])[-1] == m['stations'][1] for q in state['lines']) >= 3 and not m.get('wider') and World(c).spendable > 20_000: m['wider'] = True; strategy.save(state); widen(c, state, m, w.log, PLATFORMS, .2 * World(c).spendable)
+    return True
 
 
 def step(c, state):

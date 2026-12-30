@@ -414,10 +414,10 @@ def survey(c, world, count, say):
 
 def _survey(c, world, count, say):
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
-    known = load()['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))}; tried = {(q['src'], q['dst'], q['cargo']) for q in known}
+    state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))}; tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
-            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
+            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id'])) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
@@ -490,6 +490,7 @@ def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
     if memory is not None and not memory.get('waited'): world.ahead = max(0, daily(world)) * (SAVE - (today - goal['day'] if goal else 0))
     say('Lines:'); found = survey(c, world, 12 if 'main' in load() else 24, say)  # the first choice matters most
     if not found: return [], 'No line can be built with this money.'
+    if 'main' not in load() and (whole := options.ask('gather', 'first', c, world, found, say)): return [whole[0]], whole[1]
     if 'main' not in load():
         # The first lines: long double ones that can be filled with trains and take other sources later, judged on what they earn themselves.
         good = [d for d in found if any(o.double and o.net > GOOD * o.capital for o in d.offers)]
@@ -1120,7 +1121,9 @@ def grow(c, state, memory):
                 if v['stopped'] and list(v['tile']) in [list(plan['stations'][0][k]) for k in ('depot', 'service') if plan['stations'][0].get(k)]: b._start(v['id'])
             q['adding'] = False; save(state)
     global MEANWHILE
-    def MEANWHILE(): more_trains(c, state, memory)
+    def MEANWHILE():
+        more_trains(c, state, memory)
+        if options.ask('ratings', 'look', c, state): memory.pop('looked', None)
     MEANWHILE(); s = c.status()
     if s['loan'] and s['money'] - s['loan'] > 2 * s['max_loan']: bank(crew(c, 0, 0), -s['loan']); s = c.status()  # the interest buys nothing any more
     money = s['money'] - s['loan']
@@ -1216,6 +1219,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     if act and 'track_price' not in load():
         grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
+        if act and versus == math.inf and options.ask('gather', 'join', c, state): built += 1; continue
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]

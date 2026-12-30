@@ -318,6 +318,17 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	}
 	if (name == "clone") return Run<Commands::CloneVehicle>(test, ArgTile(a), veh(), a.value("share", true));
 	if (name == "sell") return Run<Commands::SellVehicle>(test, veh(), true, false, ClientID::Invalid);
+	if (name == "shorten") {
+		/* Sell the last wagons of a train that stands in a depot, so that this many stay. */
+		const Train *t = Train::GetIfValid(veh());
+		if (t == nullptr || t->owner != _local_company || !t->IsFrontEngine()) throw std::runtime_error("no train of ours");
+		uint keep = a.at("keep").get<uint8_t>(), cars = 0; const Train *first = nullptr;
+		for (const Train *u = t; u != nullptr; u = u->GetNextUnit()) {
+			if (u->IsWagon()) { if (++cars > keep && first == nullptr) first = u; } else if (first != nullptr) throw std::runtime_error("an engine behind the wagons");
+		}
+		if (keep == 0 || first == nullptr) throw std::runtime_error("nothing to take off");
+		return Run<Commands::SellVehicle>(test, first->index, true, false, ClientID::Invalid);
+	}
 	if (name == "attach") return Run<Commands::MoveRailVehicle>(test, veh(), veh("to"), false);
 	if (name == "start_stop") return Run<Commands::StartStopVehicle>(test, veh(), false);
 	/* Turn the whole train round where it is. */

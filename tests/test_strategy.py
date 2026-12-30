@@ -199,6 +199,20 @@ class FirstLine(unittest.TestCase):
         g = Island(money=900_000); self.start(g); self.assertNotIn("borrow", [n for n, _ in g.posts]); self.assertEqual(g.loan, 100_000)
         g = Island(); g.years = [{}, {"train_income": 90_000, "property": -5000}]; self.assertEqual(world.World(g).borrowable, 0)
 
+    def apart(self):
+        """For tests about other things: a second mine may have a line of its own to the same plant."""
+        import gather
+        for n in ("held", "join"): old = getattr(gather, n); setattr(gather, n, lambda *k: False); self.addCleanup(setattr, gather, n, old)
+
+    def test_a_second_mine_joins_the_first_line_instead_of_getting_its_own(self):
+        import gather, hook
+        g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (45, 45), [(1, 160, 0)]), industry(2, "Plant", (125, 78), takes=[1])]); joined = []
+        def options_(c, w_, main, ids, say, most, whole=None, goal=None):
+            at = next(i for i in g.works if i["id"] == ids[0]); return [type("O", (), {"cargo": 1, "src": at, "profit": 80_000, "capital": 40_000, "reason": "near", "offer": type("F", (), {"need": 40_000, "worth": 60_000})})] if not joined else []
+        def build(c, o, state): joined.append(o.src["name"]); state["lines"].append({"id": 9, "state": "running", "src": o.src["id"], "dst": 2, "cargo": 1, "double": True, "hook": "h", "main": 1, "a": o.src["name"], "b": "Plant", "stations": [8, state["lines"][0]["stations"][1]], "expected": 1, "trains": 1, "train": {}}); strategy.save(state)
+        for m, n, v in ((hook, "hook_options", options_), (hook, "hook", build), (gather, "widen", lambda *a: None)): old = getattr(m, n); setattr(m, n, v); self.addCleanup(setattr, m, n, old)
+        self.start(g); q = strategy.load()["lines"]; self.assertEqual([(x["src"], x["dst"], bool(x.get("hook"))) for x in q], [(q[0]["src"], 2, False), (1 - q[0]["src"], 2, True)]); self.assertEqual(len(joined), 1)
+
     def test_starts_with_long_double_lines_for_the_whole_loan(self):
         g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 135), [(1, 160, 0)]), industry(2, "Plant", (125, 78), takes=[1])])
         self.start(g); state = strategy.load(); q = state["lines"]; self.assertTrue(all(x["state"] == "running" and x["double"] for x in q), q)
@@ -215,10 +229,11 @@ class FirstLine(unittest.TestCase):
         self.assertEqual([r[0][3]["name"] for r in strategy.one_goal(None, rows(40), self.said.append)], ["Other"]); self.assertIn("does not go to the shared destination", self.said[-1])
 
     def test_plugged_in_modules_are_ranked_with_the_rest(self):
+        self.apart()
         import options
         O = options.Option; a, b, big = O("trains", "a", 10_000, 20_000), O("hook", "b", 30_000, 90_000, 90), O("station", "c", 100_000, 900_000)
         self.assertEqual(options.rank([a, b], 50_000, 100)[:2], (a, None)); self.assertEqual(options.rank([a, big], 90_000, 1000), (a, big, 10)); self.assertEqual(options.rank([b, big], 90_000, 1)[0], b)
-        done = []; m = type(sys)("hook"); found = type("H", (), {"cargo": 1, "src": {"id": 1, "name": "Mine B"}, "reason": "near", "capital": 20_000, "profit": 80_000, "offer": type("F", (), {"first": 50})})
+        done = []; m = type(sys)("hook"); found = type("H", (), {"cargo": 1, "src": {"id": 1, "name": "Mine B"}, "dst": {"id": 2}, "reason": "near", "capital": 20_000, "profit": 80_000, "offer": type("F", (), {"first": 50})})
         m.hook_options = lambda c, w_, main, ids: [found]; m.hook = lambda c, o, state: done.append(o.src["name"])
         g = self.two_mines(); g.money = 200_000; g.works[1]["produces"] = [[1, 160, 0]]; strategy.joining, near = lambda *a: [1], strategy.joining; sys.modules["hook"] = m
         try: strategy.grow(g, strategy.load(), {})
@@ -260,6 +275,7 @@ class FirstLine(unittest.TestCase):
         row[:] = [0] * len(row); self.assertEqual(strategy.mend(g, w_, q), n); self.assertEqual(g.row(x, y)[0] >> 4, 1); self.assertEqual(g.row(x, y)[0], old[0])
 
     def test_a_route_is_planned_once(self):
+        self.apart()
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; real, n = planner.plan_route, []
         planner.plan_route = lambda *a, **k: n.append(1) or real(*a, **k)
         try:
@@ -271,6 +287,7 @@ class FirstLine(unittest.TestCase):
         finally: strategy.reserved = real
 
     def test_a_kept_route_is_dropped_when_we_built_there_since(self):
+        self.apart()
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; pick = lambda: strategy.choose(g, world.World(g), self.said.append)[0][0]
         d = pick(); (x, y), s = d.plan["stations"][0]["tile"], d.plan["stations"][0]; w_, h = (s["platforms"], s["length"]) if s["axis"] else (s["length"], s["platforms"])
         track = d.plan["mainline"]["lanes"]["out"][9][:2]; dry = strategy.lines.Pipe.estimate
@@ -574,6 +591,7 @@ class FirstLine(unittest.TestCase):
         g.money = 300_000; strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertEqual(strategy.load()["lines"][-1]["a"], "Good mine")
 
     def test_a_saving_goal_stays_what_it_was(self):
+        self.apart()
         g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
         g.years = [{"train_income": 200_000}, {"train_income": 300_000}]; g.money = 30_000; memory = {}
         look = lambda: strategy.choose(g, world.World(g), self.said.append, 1, memory)
