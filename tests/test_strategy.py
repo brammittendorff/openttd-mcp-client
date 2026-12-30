@@ -468,10 +468,68 @@ class FirstLine(unittest.TestCase):
         finally: economy.offers = real
         self.assertFalse(strategy.load()["lines"][0]["double"]); return g
 
+    def owned(self, g):
+        """Give the station tiles their owner and number, so that routes can be followed on this map."""
+        plan = json.loads((config.DATA / "line_1.json").read_text())
+        for s, p in zip(g.st, plan["stations"]):
+            for x in range(s["tile"][0], s["tile"][0] + s["w"]):
+                for y in range(s["tile"][1], s["tile"][1] + s["h"]): r = g.row(x, y); r[0], r[2], r[3], r[6] = 0x50, s["id"], 2, p["axis"]
+
     def away(self, g, id_):
         """The trains there are now are halfway their line."""
         lane = json.loads((config.DATA / f"mainline_{id_}.json").read_text())["lanes"]["out"]; mid = list(lane[len(lane) // 2][:2])
         for v in g.veh.values(): v["tile"], v["stopped"] = mid, False
+
+    def test_passing_places_let_more_trains_use_a_single_line(self):
+        import passing, planner
+        g = self.single_line(); self.owned(g); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); w_ = world.World(g); had = len(g.veh)
+        cost, where, todo = (found := passing.offer(g, w_, q))[1]; self.assertGreater(cost, 0); self.assertTrue(all(s["line"] == "loop" for s in todo)); (i, j), = where
+        self.assertEqual([s["name"] for s in todo[-2:]], ["signal", "signal"])  # until the very last one the old train can drive on in both directions
+        lane = json.loads((config.DATA / "line_1.json").read_text())["mainline"]["lanes"]["out"]; self.assertGreaterEqual(sum(passing.size(p) for p in lane[i + 1:j]), 16 * 5)
+        step, at, d = planner.step, tuple(lane[i][:2]), None  # the second track leads from the first point to the last one
+        track = {tuple(s["args"]["tile"]): s["args"]["track"] for s in todo if s["name"] == "track"}; self.assertIn(at, track); self.assertIn(tuple(lane[j][:2]), track)
+        for v in g.veh.values(): v["tile"], v["stopped"] = list(lane[1][:2]), False
+        self.assertTrue(passing.lay(g, q, state, where, todo, 2)); q = strategy.load()["lines"][0]; self.assertEqual((q["double"], q["loops"], q["settle"]["more"]), (False, [[i, j]], 2)); plan = json.loads((config.DATA / "line_1.json").read_text())
+        b = strategy.crew(g, 0, 0); b.use(plan); self.assertEqual([s for s in strategy.single(plan) if s["name"] in ("track", "signal") and not b.exists(s)], [])  # repairs know them too
+        state = strategy.load(); strategy.settle(g, state); self.assertEqual(len(g.veh), had)  # the old train holds no path yet
+        for v in g.veh.values(): v["tile"] = list(lane[i][:2])
+        strategy.settle(g, state); self.assertEqual(len(g.veh), had)  # in the middle of it is not through it
+        for v in g.veh.values(): v["tile"] = list(lane[-2][:2])
+        strategy.settle(g, state); self.assertGreater(len([v for v in g.veh.values() if v["primary"]]), 1); self.assertNotIn("settle", strategy.load()["lines"][0])
+        # One place more goes into the longest part that is left, and with no new trains nothing has to be waited for.
+        state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); had = passing.widest(lane, q["loops"]); _, extra, todo = passing.offer(g, world.World(g), q)[1]; (u, v), = extra; n = len(g.veh)
+        self.assertTrue(v < i or u > j); self.assertLess(passing.widest(lane, [*q["loops"], *extra]), had + 1e-9)
+        for t in g.veh.values(): t["tile"] = list(lane[1][:2])
+        self.assertTrue(passing.lay(g, q, state, extra, todo, 0)); q = strategy.load()["lines"][0]; self.assertEqual(q["loops"], sorted([[i, j], [u, v]])); self.assertNotIn("settle", q); self.assertEqual(len(g.veh), n)
+
+    def test_a_passing_place_without_a_way_through_is_taken_away(self):
+        import passing
+        self.assertTrue(passing.smooth([(0, 0), (0, 1), (1, 0)])); self.assertFalse(passing.smooth([(0, 3), (3, 0), (0, 1)])); self.assertFalse(passing.smooth([(0, 1), (1, 2)]))  # the game knows no corners of 90 degrees
+        g = self.single_line(); self.owned(g); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); w_ = world.World(g); _, where, todo = passing.offer(g, w_, q)[1]; plan = json.loads((config.DATA / "line_1.json").read_text())
+        self.assertEqual(passing.groups([*todo, *todo]), [todo, todo]); self.assertTrue(passing.through(g, q, plan, [])); self.assertFalse(passing.through(g, q, plan, todo[-1:]))  # one-way without the other side
+        lane = plan["mainline"]["lanes"]["out"]
+        for v in g.veh.values(): v["tile"], v["stopped"] = list(lane[1][:2]), False
+        old = passing.through; passing.through = lambda *a: False; sent = len(g.posts)
+        try: self.assertFalse(passing.lay(g, q, state, where, todo, 2))
+        finally: passing.through = old
+        self.assertFalse(any(n == "signal" and a["tile"] == todo[-1]["args"]["tile"] for n, a in g.posts[sent:]))  # the old side never became one-way
+        q = strategy.load()["lines"][0]; self.assertNotIn("loops", q); self.assertEqual(passing.offer(g, w_, q), {})  # and it is not tried again at once
+
+    def test_a_passing_place_that_fails_leaves_the_line_as_it_was(self):
+        import passing
+        g = self.single_line(); self.owned(g); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); _, where, todo = passing.offer(g, world.World(g), q)[1]
+        lane = json.loads((config.DATA / "line_1.json").read_text())["mainline"]["lanes"]["out"]
+        for v in g.veh.values(): v["tile"], v["stopped"] = list(lane[1][:2]), False
+        bad, first = todo[-1]["args"]["tile"], todo[0]["args"]["tile"]; old = g.cmd
+        def cmd(n, a, test=True):
+            if n == "signal" and a["tile"] == bad and g.row(*first)[0] >> 4 == 1: return {"ok": False, "cost": 0, "error": "no"}
+            if n != "remove_track": return old(n, a, test)
+            if not test: r = g.row(*a["tile"]); r[6] &= 63 & ~(1 << a["track"]); r[0] = r[0] if r[6] else 0
+            return {"ok": True, "cost": 0}
+        g.cmd = cmd
+        self.assertFalse(passing.lay(g, q, state, where, todo, 2)); q = strategy.load()["lines"][0]; self.assertNotIn("loops", q); self.assertNotIn("settle", q)
+        g.cmd = old; plan = json.loads((config.DATA / "line_1.json").read_text()); b = strategy.crew(g, 0, 0); b.use(plan | {"steps": plan["steps"] + todo})
+        self.assertFalse(any(b.exists(s) for s in todo if s["name"] == "track")); self.assertEqual([s for s in strategy.single(plan) if s["name"] == "track" and not b.exists(s)], [])
 
     def test_no_more_trains_when_one_waits_behind_two_that_load(self):
         at = lambda **k: {"loading": False, "last_station": 8, "speed": 0, "stopped": False, "load": 0, "room": 60, "order": 0, "stops": [7, 8]} | k; line = {"id": 1, "src": 3, "cargo": 1, "stations": [7, 8]}; two = [at(loading=True, last_station=7)] * 2

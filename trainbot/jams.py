@@ -198,7 +198,8 @@ def options(j, V, rows, state):
         for v in sorted(more, key=lambda v: v['load']): do('to_depot', v['id'], 'let it rest in the depot')
     if j['kind'] == 'stopped' and root and line_of(state, root) and root['stopped'] and not root['in_depot']: do('start_stop', j['root'], 'start it, it stands in the way of others')
     if j['kind'] == 'signal':
-        for i in ours: do('pass_signal', i, 'pass the red signal, the track ahead is free')
+        for i in ours:
+            if not line_of(state, V[i]).get('loops'): do('pass_signal', i, 'pass the red signal, the track ahead is free')  # between passing places a wrong guess is a head-on crash
     if j['kind'] in ('ring', 'head-on', 'dead end', 'signal'):
         free = lambda i: rows[i]['behind']['open'] and not rows[i]['behind']['held']
         for i in sorted((i for i in ours if i in rows and free(i)), key=lambda i: (V[i]['load'], i)): do('turn', i, 'turn round, the track behind is free')
@@ -380,7 +381,7 @@ def crew_of(line, V): return [v for v in V.values() if v['stops'] == line['stati
 def supported(c, line, V):
     """How many trains the source fills: one more than it takes to carry what it makes, so that one is always loading.
     A single track carries one train at a time, so there it is one on the way and one that loads."""
-    if not line['double']: return 2
+    if not line['double']: return max(2, 2 * len(line.get('loops', [])) + 1)
     import economy
     if isinstance(line['src'], str): return max(2, len(crew_of(line, V)) - 1)  # a town: nobody knows what it can fill, so one fewer each time
     at = next((i for i in c.call('industries')['industries'] if i['id'] == line['src']), {'produces': []}); made = next((p[1] for p in at['produces'] if p[0] == line['cargo']), 0)
@@ -498,11 +499,12 @@ def spacing(c, m, V, state, tick):
         if any(n not in stations for n in q['stations']): continue
         ends = {n: stations[n]['tile'] for n in q['stations']}; at = {v['id']: around(q, v, ends) for v in mine}; hole = widest(at.values())
         waits = next((g[1] for g in stations[q['stations'][0]]['cargo'] if g[0] == q['cargo']), 0); room = sum(v['room'] for v in mine) / len(mine)
-        # Without cargo that waits a bunch at the source is a queue, and the number of trains is the trouble.
-        b['seen'] = [*b['seen'], hole >= BUNCH and waits >= 2 * room][-SAMPLES:]
+        # Without cargo that waits a bunch at the source is a queue, and the number of trains is the trouble. A small source never has two loads waiting:
+        # there half a load is enough when no train stands at it.
+        empty = not any(v['loading'] and v['last_station'] == q['stations'][0] for v in mine); b['seen'] = [*b['seen'], hole >= BUNCH and waits >= room * (.5 if empty else 2)][-SAMPLES:]
         if not b['on'] and sum(b['seen']) >= (HURRY if tick - m.get('urgent', {}).get(str(q['id']), -10 ** 9) < 60 * DAY else OFTEN):
             b['on'] = tick; w.log(f"jam: the {len(mine)} trains of {q['a']} - {q['b']} run in one bunch, {hole:.0%} of the round is empty and {waits} waits at {q['a']}. They leave one by one now.")
-        elif b['on'] and hole <= SPREAD:
+        elif b['on'] and hole <= max(SPREAD, 1.25 / len(mine)):  # four trains are never closer than a quarter of the round
             b.update(on=0, seen=[]); w.log(f"jam: the trains of {q['a']} - {q['b']} are spread again")
         fast = sorted(top[str(v['engine'])] for v in mine)[len(mine) // 2]
         for v in mine:
