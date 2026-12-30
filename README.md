@@ -24,7 +24,7 @@ Nothing has to be installed first: Python, the game client and its graphics are 
 
 There is no download for a Mac with an Intel processor: a library the bot needs (numba) is no longer made for it.
 A release has the Linux and macOS files only when their test passed. Version 0.1.0 has only the Windows file;
-the first files for Linux and macOS come with version 0.2.0. Until then you can build it yourself, see below.
+Linux and macOS files come with version 0.2.0 and later. If the file for your system is missing, you can build it yourself, see below.
 
 Releases are early test versions, marked *Pre-release* on the releases page.
 
