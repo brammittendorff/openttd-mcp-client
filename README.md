@@ -154,6 +154,15 @@ first gather in the depots. If the money for track and trains together is not th
 every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
 as they are, and the log says why. `data/renewal.json` remembers open work.
 
+**When money lies idle** (more than fifteen times the largest loan above the reserve) an improvement may take fifteen years to earn its price back, and
+worn out trains are replaced whatever that earns: those past their maximum age, or less than 40% reliable. Worn out trains that rest without work are sold.
+
+**Longer platforms** (`trainbot/longer.py`, `trainbot/front.py`). The bot makes the platforms of a line as long as the server allows trains to be, and then runs
+fewer, longer trains there. Behind the platforms this happens while the trains run. When something stands there, the points on the other side move
+outwards by up to four tiles; for that the trains of the line wait in their depots, about half a year of the game, at no more than three jobs at once.
+If the game refuses the new piece, the old points are laid again. It is not possible for the end of a single track, for a station with a
+separate way in and out, and where the land or the town does not allow it. The log names the reason.
+
 **Traffic jams** (`trainbot/jams.py`): the growth loop also looks every two game days for trains that block each other. Waiting for cargo, a
 platform or a breakdown is normal. For a real jam it takes one mild step at a time and looks at the result: start a stopped train that stands
 in the way, let a train leave with the load it has, lay a missing piece of track again, turn a train round, or pass a red signal when the client
@@ -244,7 +253,7 @@ at worst 22 days, once behind a breakdown. They went on by themselves each time;
 
 ## Tests
 
-`python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py` and `test_renewal.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
+`python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py`, `test_renewal.py` and `test_front.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
 `tests\smoke.ps1` unpacks the zip and tests it from start to finish against a throwaway server on this PC. GitHub runs it for every change.
 
 ## Licence
