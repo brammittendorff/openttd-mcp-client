@@ -40,6 +40,16 @@ _watch = {}        # one Watch per move; a restarted bot begins a new one
 
 
 LOADED = 40  # days
+HANDOVER = 120  # days after the first delivery in which the old trains leave one by one. Then all go: while they take the cargo the last new ones never get a load
+def call_in(b, vs, most):
+    """Send up to `most` of these trains to a depot. How many really go: the game refuses a train that is not near one. Empty ones go first,
+    then those that have just begun to load, because the depot lies beside the way out of the station."""
+    ready = [v for v in vs if not v['stopped'] and not v['to_depot']]; went = 0
+    for v in [v for v in ready if not v['load'] and not v['loading']] + sorted((v for v in ready if v['loading'] and v['load'] < .5 * v.get('room', 0)), key=lambda v: v['load']):
+        if went < most and b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}}).get('ok'): went += 1
+    return went
+
+
 OVER = 'done', 'undone', 'closed'  # closed: the source is gone, see gather.closures
 def path(): return config.DATA / 'moves.json'
 def load(): return json.loads(path().read_text(encoding='utf-8')) if path().exists() else {'moves': [], 'asked': {}}
@@ -153,12 +163,9 @@ def _step(c, state, m, q):
             # One old train goes for every new one that has its load, so the source is served all the time. One look in two days misses no load: a trip takes weeks.
             loaded = q['loaded'] = sorted({*q.get('loaded', []), *(v['id'] for v in mine if v['last_station'] == new['stations'][1] or v['last_station'] == new['stations'][0] and v['load'] and not v['loading'])})
             vs = trains(world, old); gone = sum(v['to_depot'] or v['stopped'] for v in vs); due = -(-len(vs) * len(loaded) // max(1, len(mine), new.get('trains') or 0)) - gone
-            empty = [v for v in vs if not v['load'] and not v['loading'] and not v['stopped'] and not v['to_depot']][:max(0, due)]
-            if empty:
-                b = strategy.crew(c, 0, 0); w.log(f"{old['a']}: {len(loaded)} of {len(mine)} new trains have had their load, so {len(empty)} old ones go to their depot")
-                for v in empty: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            if due > 0 and (went := call_in(strategy.crew(c, 0, 0), vs, due)): w.log(f"{old['a']}: {len(loaded)} of {len(mine)} new trains have had their load, so {went} old ones go to their depot")
             if first and 'first' not in q: q['first'] = day
-            first = first and (len(loaded) >= len(mine) or day - q['first'] > PATIENCE); save(m)
+            first = first and (len(loaded) >= len(mine) or day - q['first'] > HANDOVER); save(m)
         if first: old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
         elif day - q['day'] > PATIENCE and 'first' not in q: undo(c, state, m, q, 'nothing arrived over the main line')
         return
@@ -166,7 +173,7 @@ def _step(c, state, m, q):
         b = strategy.crew(c, 0, 0); left = [v for v in trains(world, old) if not (v['stopped'] and v['in_depot'])]
         for v in left:
             # Empty if possible. A look comes only now and then and easily misses that moment, so after a while a load is given up.
-            if not v['to_depot'] and (not v['load'] or day - q['day'] > LOADED): b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            if not v['to_depot'] and (not v['load'] or v['loading'] and v['load'] < .5 * v.get('room', 0) or day - q['day'] > LOADED): b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
         if left:
             if day - q['day'] > PATIENCE: undo(c, state, m, q, 'the old trains did not reach their depot')
             return

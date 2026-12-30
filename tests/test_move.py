@@ -19,7 +19,7 @@ OLD, NEW, HOST = [10, 11], [12, 2], [1, 2]
 class Game:
     """Old line 2 with one train, main line 1, and the hooked line 3 as soon as it is built."""
     def __init__(self):
-        self.day, self.posts, self.closed = 0, [], 0
+        self.day, self.posts, self.closed, self.far = 0, [], 0, set()  # far: trains that are not near a depot
         self.trains = [self.train(1, OLD, profit_last=20_000), self.train(9, HOST)]
         self.state = {'main': 1, 'lines': [{'id': 1, 'state': 'running', 'double': True, 'src': 5, 'dst': 6, 'cargo': 1, 'stations': HOST, 'a': 'M', 'b': 'P', 'expected': 1},
                                            {'id': 2, 'state': 'running', 'double': False, 'src': 7, 'dst': 8, 'cargo': 1, 'stations': OLD, 'a': 'Old mine', 'b': 'Q', 'expected': 30_000}]}
@@ -33,7 +33,9 @@ class Game:
         return types.SimpleNamespace(trains=[dict(v) for v in self.trains], status=self.status(), engines=[{'id': 1, 'speed': 100}], industries=[{'id': 7, 'produces': [[1, 100, 60]]}],
                                      stations=[{'id': i, 'tile': [0, 0], 'w': 1, 'h': 1} for i in (1, 2, 10, 11, 12)])
     def _post(self, cmd):
-        self.posts.append(cmd['name']); v = next(v for v in self.trains if v['id'] == cmd['args']['vehicle']); v['to_depot'] = not v['to_depot']
+        v = next(v for v in self.trains if v['id'] == cmd['args']['vehicle'])
+        if v['id'] in self.far: return {'ok': False, 'error': 'unable to find route to local depot'}
+        self.posts.append(cmd['name']); v['to_depot'] = not v['to_depot']; return {'ok': True}
     def _start(self, i): self.posts.append('start'); next(v for v in self.trains if v['id'] == i).update(stopped=False, in_depot=False, to_depot=False)
 
     def build(self, c, option, state, wait=False):
@@ -105,6 +107,14 @@ class Moving(unittest.TestCase):
         guests[0].update(load=50, last_station=OLD[0]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.old()), (2, 'running'))
         guests[0].update(load=0, last_station=NEW[1]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.old()), (2, 'running'))  # the second new one has not had its load yet
         guests[1].update(load=50, last_station=OLD[0]); self.g.pass_days(30); self.assertEqual((self.g.posts.count('to_depot'), self.phase()), (4, 'trial')); self.g.pass_days(150); self.assertEqual((self.phase(), self.old()), ('done', 'moved'))
+
+    def test_old_trains_far_from_a_depot_do_not_keep_the_cargo_for_ever(self):
+        self.begin(); m = move.load(); m['moves'][-1]['whole'] = True; move.save(m); new = move.line(self.g.state, 3); new['stations'] = [OLD[0], NEW[1]]
+        guests = [v for v in self.g.trains if v['stops'] == NEW]
+        for v in guests: v.update(stops=new['stations'], load=0, last_station=65535)
+        old = self.g.trains[0]; old['load'] = 0; self.g.trains.append(dict(old, id=100, loading=True, load=10, room=300)); self.g.far = {1}  # the empty one is refused, the one that has just begun to load goes
+        guests[0].update(load=0, last_station=NEW[1]); self.g.pass_days(30); self.assertTrue(self.g.trains[-1]['stopped']); self.assertFalse(old['stopped']); self.assertEqual(self.old(), 'running')
+        self.g.pass_days(move.HANDOVER); self.assertEqual(self.old(), 'moving'); self.g.far = set(); self.g.pass_days(30); self.assertEqual(self.phase(), 'trial')  # the second new one never had a load
 
     def test_a_train_that_is_never_seen_empty_goes_with_its_load(self):
         self.begin(); self.g.pass_days(120); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
