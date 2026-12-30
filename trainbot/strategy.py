@@ -874,7 +874,6 @@ def train_options(world, state, closed=()):
         if not mine or not wagon or no_lane(world, q): continue
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], fits(q, plan, state)
         wish = world.wishes.get(q['id'])  # its trains are being replaced: new ones are of the new kind at once
-        if wish and wish.get('trains', 0) and wish['trains'] < len(mine): continue  # one would buy what the other sells
         if not q['double'] and (wish or q['id'] in world.renewing): continue  # a train on its way to the depot would lose its way by the new one-way lanes
         cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
         today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
@@ -895,7 +894,9 @@ def train_options(world, state, closed=()):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
         carried = sum(v.get('room') or cap for v in mine) * 365 / trip
-        if q['id'] in world.midway and economy.cover(carried, made) >= .6: continue  # its trains are being changed: only far too little room cannot wait for that
+        # While its trains are being changed one would buy what the other sells. Not where loads wait or there is far too little room: there none is sold either,
+        # and a factory that waited half a year for the job to end lost the goods of four trains.
+        if (q['id'] in world.midway or wish and 0 < wish.get('trains', 0) < len(mine)) and waiting < 2 * cap and economy.cover(carried, made) >= .6: continue
         q.pop('stuck', None)
         spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting / 2; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.

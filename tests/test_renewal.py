@@ -269,10 +269,12 @@ class Renewal(unittest.TestCase):
 
     def test_no_extra_trains_while_a_job_wants_fewer(self):
         g = self.g; g.goods = [3000, 40]; g.money = 3_000_000; state = strategy.load(); q = state["lines"][0]; q["added"] = 0; q["adds"] = []; w_ = world.World(g); w_.trains = w_.trains[:2]
+        cover = strategy.economy.cover; self.addCleanup(setattr, strategy.economy, "cover", cover); room = lambda much: setattr(strategy.economy, "cover", lambda *a: much); room(.7)
         buys = lambda: [o for o in strategy.train_options(w_, state) if o.data["line"] == q["id"]]; self.assertTrue(buys())
-        w_.wishes = {q["id"]: {"engine": q["train"]["engine"], "wagon": q["train"]["wagon"], "wagons": 1, "trains": 1}}; self.assertFalse(buys())
-        w_.wishes = {}; w_.midway = {q["id"]}; self.assertTrue(buys())  # far too little room cannot wait
-        cover = strategy.economy.cover; strategy.economy.cover = lambda *a: .7; self.addCleanup(setattr, strategy.economy, "cover", cover); self.assertFalse(buys())
+        w_.wishes = {q["id"]: {"engine": q["train"]["engine"], "wagon": q["train"]["wagon"], "wagons": 1, "trains": 1}}; w_.midway = {q["id"]}; self.assertTrue(buys())  # so much waits that none is sold either
+        rows = next(s for s in w_.stations if s["id"] == q["stations"][0])["cargo"]; rows[0][1] = 0; rows[0][2] = 10; self.assertFalse(buys())
+        room(.5); self.assertTrue(buys())  # far too little room cannot wait
+        room(.7); w_.wishes = {}; self.assertFalse(buys()); w_.midway = set(); self.assertTrue(buys())
 
     def test_a_sale_is_called_off_when_the_rating_falls_meanwhile(self):
         renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; self.assertLess(o.data["todo"]["1"]["trains"], self.n); wish = renewal._wish(o.data["todo"]["1"])
