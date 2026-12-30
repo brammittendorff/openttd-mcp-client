@@ -162,7 +162,9 @@ class Remedies(Base):
         g, state = Valley(trains=2, heap=1400, rating=41, made=300), self.line(); self.small(g, 1); self.watched(g, state); w_ = world.World(g); found = r.sources(g, w_, state); see = lambda why: r.more_trains(g, w_, state, found, why)
         self.assertLess(economy.cover(found[0].capacity(), found[0].made), r.SHORT); o = see({})[0].data["offer"]; w_.renewing = w_.midway = {1}; why = {}
         self.assertEqual(see(why), []); self.assertIn("its trains are being replaced first", why[7])  # other rails: nobody knows yet which train it becomes
-        w_.wishes = {1: {"engine": o.engine["id"], "wagon": o.wagon["id"], "wagons": 1}}; self.assertEqual(len(see({})), 1); w_.midway = set(); self.assertEqual(see({}), [])
+        w_.wishes = {1: {"engine": o.engine["id"], "wagon": o.wagon["id"], "wagons": 1}}; self.assertEqual(len(see({})), 1); short, r.SHORT = r.SHORT, 0
+        try: self.assertEqual(see({}), []); w_.midway = set(); self.assertEqual(len(see({})), 1)  # it takes more than a year: no reason to wait any longer
+        finally: r.SHORT = short
 
     def small(self, g, wagons):
         for v in g.fleet: v.update(room=30 * wagons, units=[[2, 1, 0]] + [[5, 1, 30]] * wagons)
