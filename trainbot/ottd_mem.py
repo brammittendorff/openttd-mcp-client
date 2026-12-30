@@ -5,6 +5,8 @@ from ctypes import wintypes as W
 
 import psutil
 
+from gamedata import MemError
+
 k32 = C.WinDLL("kernel32", use_last_error=True)
 psapi = C.WinDLL("psapi", use_last_error=True)
 k32.OpenProcess.restype = W.HANDLE
@@ -15,10 +17,6 @@ psapi.EnumProcessModules.argtypes = [W.HANDLE, C.POINTER(W.HMODULE), W.DWORD, C.
 
 # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ: no write rights are ever requested.
 ACCESS = 0x0400 | 0x0010
-
-
-class MemError(RuntimeError):
-    pass
 
 
 class Process:

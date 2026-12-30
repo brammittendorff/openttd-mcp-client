@@ -4,8 +4,7 @@ from typing import Literal
 
 from fastmcp import FastMCP
 
-from player_game import Game
-from ottd_mem import MemError
+from player_game import Game, MemError
 
 mcp = FastMCP("openttd", instructions=(
     "Live, read-only view of the user's running OpenTTD 16.0 client, multiplayer included. It cannot issue commands. "

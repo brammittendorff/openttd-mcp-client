@@ -1,4 +1,4 @@
-"""Client for the automation link in the custom OpenTTD build (bridge.cpp): JSON lines over loopback TCP."""
+"""Client for the automation link in the custom OpenTTD build (client/autolink.cpp): JSON lines over loopback TCP."""
 import json
 import os
 import socket
@@ -10,9 +10,10 @@ class BridgeError(RuntimeError):
 
 
 class BridgeClient:
-    """port / token_file default to OTTD_BRIDGE_PORT and OTTD_BRIDGE_TOKEN_FILE (or OTTD_BRIDGE_TOKEN)."""
+    """port / token_file default to OTTD_BRIDGE_PORT and OTTD_BRIDGE_TOKEN_FILE (or OTTD_BRIDGE_TOKEN).
+    view: only look, also while another program gives the commands."""
 
-    def __init__(self, port=None, token_file=None, timeout=20.0):
+    def __init__(self, port=None, token_file=None, timeout=20.0, view=False):
         port = port or os.environ.get("OTTD_BRIDGE_PORT")
         if not port:
             raise BridgeError("No bridge port: pass port or set OTTD_BRIDGE_PORT")
@@ -29,7 +30,7 @@ class BridgeClient:
         except OSError as e:
             raise BridgeError(f"Cannot connect to the bridge on port {port}: {e}") from e
         try:
-            self._exchange({"token": token})
+            self._exchange({"token": token, "view": True} if view else {"token": token})
         except BridgeError as e:
             raise BridgeError(f"Bridge login failed (wrong token, or another client is connected): {e}") from e
 

@@ -21,7 +21,7 @@ from builder import Halt
 
 def connect():
     if not config.SERVER: sys.exit('Set OTTD_SERVER in .env first (copy .env.example).')
-    if not config.TOKEN_FILE.exists(): sys.exit('The bot is not started yet: run start.cmd first.')
+    if not config.TOKEN_FILE.exists(): sys.exit('The bot is not started yet: run start' + config.CMD + ' first.')
     c = BridgeClient(port=config.PORT, token_file=config.TOKEN_FILE); s = c.status()
     if not s.get('in_game'): sys.exit('The bot is not in a game yet. Check the server, the password and data/client.log.')
     if s.get('server_address') != config.SERVER: sys.exit(f"Connected to {s.get('server_address')}, but .env says {config.SERVER}.")
@@ -84,7 +84,7 @@ def main(a):
 if __name__ == '__main__':
     if hasattr(sys.stdout, 'reconfigure'): sys.stdout.reconfigure(encoding='utf-8')
     a = sys.argv[1:]
-    if not a or a[0] not in ('status', 'towns', 'add', 'run', 'upkeep', 'watch', 'play') or (a[0] == 'add' and len(a) < 3): sys.exit(__doc__)
+    if not a or a[0] not in ('status', 'towns', 'add', 'run', 'upkeep', 'watch', 'play') or (a[0] == 'add' and len(a) < 3): sys.exit(__doc__.replace('bot.cmd', 'bot' + config.CMD))
     config.DATA.mkdir(exist_ok=True)
     if a[0] == 'watch': sys.exit(watch.main('--again' in a))
     if watch.STOPPED.exists(): print('The keeper gave up earlier:', watch.STOPPED.read_text(encoding='utf-8'), file=sys.stderr)
