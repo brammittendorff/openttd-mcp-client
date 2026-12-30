@@ -86,6 +86,10 @@ class Gather(unittest.TestCase):
         self.world.spendable = 1; self.step(3); self.assertEqual(gather.load()['groups'], []); self.world.spendable = 10 ** 7; self.at[1, 3] = (10_000, 50_000)
         self.state['lines'][1]['trouble'] = 'Mine 2 has closed'; self.step(); self.assertTrue(self.said('Mine 2 has closed')); self.assertEqual(gather.load()['groups'][0]['todo'], [3])
 
+    def test_a_line_that_is_being_worked_on_is_asked_again_soon(self):
+        self.world.renewing = {2}; self.step(); self.assertEqual([r['todo'] for r in gather.load()['groups']], [[3]]); gather.save({'groups': [], 'asked': gather.load()['asked']}); self.world.renewing = set()
+        self.day = 30; self.step(); self.assertEqual(gather.load()['groups'], []); self.day = 61; self.step(); self.assertEqual(gather.load()['groups'][0]['todo'], [2, 3])
+
     def test_old_trains_are_sold_only_after_the_move_is_done_and_only_from_a_depot(self):
         self.step(3); self.state['lines'][1]['state'] = 'moved'; self.phase('trial'); self.vs[1].update(stopped=True, in_depot=True); gather.retire(self, self.state); self.assertEqual(self.sold, [])
         self.phase('done'); self.vs[1].update(in_depot=False, to_depot=True); gather.retire(self, self.state); self.assertEqual(self.sold, []); self.vs[1]['in_depot'] = True; gather.retire(self, self.state); self.assertEqual(self.sold, [('sell', 2)])

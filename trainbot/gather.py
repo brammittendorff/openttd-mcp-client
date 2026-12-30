@@ -14,6 +14,7 @@ run goes on. For the growth loop: step(c, state) at every look, after closures(c
 A source can close at any time. A branch that is not in use yet is then taken away again; one in use gives its trains to the other sources of the same
 main line and is closed when the last train has left it. Before a move, a small source counts only for the years it probably still has.
 """
+import copy
 import functools
 import json
 import sys
@@ -35,7 +36,8 @@ YEARS = 15         # over which the price of a change is spread
 LOSS = .05         # of what a source earns now, that it may lose for sharing. One that loses more stays apart
 PLATFORMS = 4      # of the shared station. More do not raise the flow (docs/stations.md), but trains of several sources unload side by side
 AGAIN = 360        # days before the lines of a cargo are compared again
-TRIED = 2          # destinations that are really planned; the others only get an estimate
+SOON = 60          # days, when a line could not be judged because something is being done to it
+TRIED = 3          # destinations that are really planned; the others only get an estimate
 
 
 def path(): return config.DATA / 'gather.json'
@@ -117,8 +119,10 @@ def compare(c, world, state, lines, say):
 def plan_one(c, world, state, main, q, say):
     """The best real branch for this source onto the main line, delivering at the shared station, or None."""
     import strategy
-    m = json.loads((config.DATA / f"mainline_{main['id']}.json").read_text(encoding='utf-8')); own = move.station(c, world, q); best = None; fast = strategy.fast_only(world, strategy.pace(world, state, main)[0])
-    for at in ([own, None] if own else [None]):
+    m = json.loads((config.DATA / f"mainline_{main['id']}.json").read_text(encoding='utf-8')); own = move.station(c, world, q); best = None; choices = [None]
+    if own: near = copy.copy(own); own.far = 10 ** 6; choices = [own, near, None]
+    fast = strategy.fast_only(world, strategy.pace(world, state, main)[0])
+    for at in choices:
         try: found = hook.hook_options(c, fast, m, [q['src']], say, 1, {q['src']: at}, goal=main['stations'][1])
         except Halt as h: say(f"{q['a']}: {h.reason}"); break
         for o in found:
@@ -271,6 +275,7 @@ def step(c, state):
         if day - g['asked'].get(str(k), -AGAIN) < AGAIN: continue
         g['asked'][str(k)] = day; save(g)
         if sum(q['cargo'] == k and q['state'] == 'running' and not isinstance(q['src'], str) for q in state['lines']) < 2: continue
+        if any(q['cargo'] == k and q['state'] == 'running' and fit(world, q) and there(world, q) for q in state['lines']): g['asked'][str(k)] = day - AGAIN + SOON
         for r in plan(c, world, state, k, w.log):
             main = r['main']; g['groups'].append({'cargo': k, 'main': main['id'], 'todo': [q['id'] for q, *_ in r['take']], 'taken': [], 'apart': {str(n): t for n, t in r['apart'].items()}, 'total': round(r['total']), 'real': r['real'], 'day': day})
             if main['dst'] is not None: state.setdefault('goals', {})[str(k)] = [main['dst'], *(i for i in state.get('goals', {}).get(str(k), []) if i != main['dst'])]
