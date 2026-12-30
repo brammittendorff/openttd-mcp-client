@@ -203,6 +203,11 @@ class Renewal(unittest.TestCase):
         for v in self.g.veh.values(): v["load"] = 0
         self.play(o); self.assertEqual((len(self.healthy()), len(self.g.sold)), (k, had - k))
 
+    def test_trains_too_many_that_cannot_be_sold_are_paid_for(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; cheap = o.price; k = o.data["todo"]["1"]["trains"]; self.assertLess(k, self.n)
+        renewal.do(self.g, o, strategy.load()); m = renewal.load(); m["jobs"][0]["from"] -= 400 * 74; m["sent"] = {}; renewal.save(m); renewal.step(self.g, strategy.load())
+        self.assertGreater(renewal.load()["jobs"][0]["price"], cheap); self.play(); wish = renewal._wish(o.data["todo"]["1"]); self.assertEqual({v["units"][1:].__len__() for v in self.healthy()}, {wish[2]}); self.assertEqual((len(self.healthy()), self.g.sold), (self.n, []))
+
     def test_platforms_grow_at_both_ends_and_longer_trains_follow(self):
         import longer
         g = self.g; g.money = 30_000_000; g.gone = set(); lines = strategy.load(); before = [s["length"] for s in renewal._plan(self.line)["stations"]]
