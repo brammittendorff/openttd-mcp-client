@@ -862,7 +862,7 @@ def fits(q, plan, state):
 
 def train_options(world, state, closed=()):
     """More trains where cargo piles up or is lost although trains run. The price of a single line includes the second lane, which it needs first."""
-    out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places()
+    out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places(); closed = {*closed, *options.ask('move', 'busy', default=())}  # a line that moves gets its trains from there
     for q in state['lines']:
         if q['state'] != 'running' or q.get('trouble') or q['src'] not in here or q['id'] in closed or q.get('settle'): continue
         mine = trains_of(world, q); wagon = next((e for e in world.engines if e['id'] == q['train']['wagon']), None)

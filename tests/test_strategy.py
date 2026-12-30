@@ -598,6 +598,11 @@ class FirstLine(unittest.TestCase):
         plan = json.loads((config.DATA / "line_1.json").read_text()); b = strategy.crew(g, 0, 0); b.use(plan)
         self.assertEqual([s for s in plan["steps"] if s["name"] == "track" and not b.exists(s)], [])
 
+    def test_a_line_that_moves_gets_no_trains_or_second_lane(self):
+        import move
+        g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; state = strategy.load()
+        self.assertTrue(strategy.train_options(world.World(g), state)); old = move.busy; move.busy = lambda: {state["lines"][0]["id"]}; self.addCleanup(setattr, move, "busy", old); self.assertEqual(strategy.train_options(world.World(g), state), [])
+
     def test_no_room_for_the_second_lane_keeps_the_single_line(self):
         g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         x, y = json.loads((config.DATA / "mainline_1.json").read_text())["lanes"]["back"][20][:2]; g.row(x, y)[0] = 0x30  # a house
