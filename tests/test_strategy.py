@@ -206,6 +206,7 @@ class FirstLine(unittest.TestCase):
 
     def test_a_second_mine_joins_the_first_line_instead_of_getting_its_own(self):
         import gather, hook
+        gather.EARLY = True; self.addCleanup(setattr, gather, 'EARLY', False)
         g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (45, 45), [(1, 160, 0)]), industry(2, "Plant", (125, 78), takes=[1])]); joined = []
         def options_(c, w_, main, ids, say, most, whole=None, goal=None):
             at = next(i for i in g.works if i["id"] == ids[0]); return [type("O", (), {"cargo": 1, "src": at, "profit": 80_000, "capital": 40_000, "reason": "near", "offer": type("F", (), {"need": 40_000, "worth": 60_000, "net": 80_000, "capital": 40_000, "payback": .5})})] if not joined else []
@@ -227,6 +228,7 @@ class FirstLine(unittest.TestCase):
 
     def test_a_single_line_gets_its_second_lane_when_another_source_can_join(self):
         import gather, hook
+        gather.EARLY = True; self.addCleanup(setattr, gather, 'EARLY', False)
         g = self.single_line(); q = strategy.load()["lines"][0]; self.assertFalse(q["double"]); g.works.append(industry(7, "Mine C", (45, 45), [(1, 200, 0)])); g.money = 9_000
         old = hook.hook_options; hook.hook_options = lambda *a, **k: []; self.addCleanup(setattr, hook, "hook_options", old); self.assertFalse(gather.join(g, strategy.load())); self.assertFalse(strategy.load()["lines"][0]["double"])
         self.assertEqual(gather.load()["refused"][f"7,1,{q['id']}"]["how"], "money"); self.assertTrue(gather.held(strategy.load(), 7, 1, q["dst"])); gather.save({"groups": [], "asked": {}})

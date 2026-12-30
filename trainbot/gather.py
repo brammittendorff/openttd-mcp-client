@@ -248,8 +248,8 @@ BETTER = .7        # a source waits when another one, the time to save for it in
 SAVING = 60        # days: how long the bot saves at most for a source that can join, and only when nothing on offer pays back faster
 SHORT = 30         # tiles between the stations: a shorter line has no room for the switches of a branch
 HOLD = 2           # years: a source whose branch pays back within this gets no line of its own to another place meanwhile
-SHARE = True       # False: new sources get lines of their own, to measure what sharing costs or brings
-EARLY = True       # False: sources join, and are held back, only once the loan is repaid or cash lies idle
+SHARE = True       # False: every source keeps a line of its own, to measure what sharing costs or brings
+EARLY = False      # True: sources join from the first loan on. That costs growth in the first years; else they wait until the loan is repaid or cash lies idle
 REFUSED = 90       # days before a source that cannot join is asked again
 
 
@@ -435,6 +435,7 @@ def step(c, state):
     """One piece of work: sell what is replaced, move the next source, or compare the lines of one cargo."""
     import strategy
     retire(c, state)
+    if not SHARE: return
     if move.open_move(move.load(), True) or any(q['state'] == 'building' for q in state['lines']): return
     s = c.status(); day = strategy.day_of(s); g = load()
     if s.get('paused') or not any(r['todo'] for r in g['groups']) and all(day - g['asked'].get(k, -AGAIN) < AGAIN for k in {str(q['cargo']) for q in state['lines']}): return

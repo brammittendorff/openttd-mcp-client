@@ -240,6 +240,9 @@ compares each destination as the shared one for all of them and brings the sourc
 lines together are expected to earn at least as much as now over 15 years, the cost included, even if one of them loses a little. A source that would
 make the whole worse stays apart, and the log says why with the figures. A small source counts only for the years it probably exists.
 
+A young company builds separate lines, because sharing from the first loan on made it grow more slowly in tests. Once the loan is repaid or cash
+lies idle, new sources join the main line of their cargo too, each as soon as nothing else on offer pays back faster.
+
 The shared station gets up to four platforms first. The old line runs on until the first train of the new one is on its way with a load; its trains
 are sold only with `OTTD_RENEW` on, otherwise they wait in their depot. When a source closes, its trains go to another source on the same main line that
 lacks trains, and its branch is closed. A branch that was not in use yet is taken away.
