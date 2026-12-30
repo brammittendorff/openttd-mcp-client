@@ -305,6 +305,12 @@ class Watching(Base):
         r.judge([s], 200); self.assertIn("something else comes next", self.said[-1]); n = r.notes(); self.assertFalse(r.open_to(n, s, "better trains")); self.assertTrue(r.open_to(n, s, "trains"))
         r.judge([s], 200 + r.REST); self.assertTrue(r.open_to(r.notes(), s, "better trains"))
 
+    def test_new_trains_are_judged_from_the_day_they_came(self):
+        g, state = Valley(rating=41, heap=1400, trains=3), self.line(); self.watched(g, state); s = self.only(g, state); s.rating, s.seen = 45, 100; s.line = s.line | {"settle": {"more": 3}}
+        r.keep(r.notes() | {"tried": [{"station": 7, "cargo": s.cargo, "line": 1, "kind": "trains", "day": 0, "before": 40, "expected": 80}]}); r.judge([s], 400); self.assertEqual((len(r.notes()["tried"]), r.notes()["failed"]), (1, {}))
+        s.line = {k: v for k, v in s.line.items() if k != "settle"} | {"added": 410}; r.judge([s], 400 + r.CHECK); self.assertEqual(len(r.notes()["tried"]), 1)
+        r.judge([s], 411 + r.CHECK); self.assertEqual((r.notes()["tried"], list(r.notes()["failed"])), ([], ["7 trains"]))
+
     def test_why_nothing_is_done_and_the_line_of_the_year(self):
         g, state = Valley(rating=68, made=6), self.line(); g.loads = True; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])
         self.assertIn("It stays below 75%: a statue costs 100,000 for", self.said[-2]); self.assertIn("ratings 1950: 1 sources, 68% on average; 0 at 80% or more, 0 from 75 to 80%, 1 below. Worst: Mine (Coal) 68%, no statue.", self.said[-1])

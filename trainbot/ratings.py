@@ -249,6 +249,7 @@ def judge(found, today, busy=()):
     n = notes(); by = {s.station: s for s in found}; left = []
     for t in n.get('tried', []):
         s = by.get(t['station'])
+        if s and t['kind'] == 'trains': t['day'] = max(t['day'], s.line.get('added', 0) if not s.line.get('settle') else today)  # behind a second lane or a passing place they come later
         if today - t['day'] < CHECK or t['line'] in busy or s and s.seen < KNOWN: left.append(t); continue  # its trains are still being changed
         if not s or t['cargo'] != s.cargo: continue
         good = s.rating - t['before'] >= .5 * (t['expected'] - t['before'])
