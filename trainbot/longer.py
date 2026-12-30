@@ -114,7 +114,7 @@ def options(c, state, years=4):
         if fronts:
             sids = {f['station'] for f in fronts}; there = [b for b in lines if sids & set(b.q['stations'])]
             idle = sum(max(0, b.net(*b.usual, memory['real'].get(str(b.q['id']), .8))) * (1.5 * b.days + 30) / 365 for b in there)  # until the last train is in
-            must = rich and cost + idle <= SMALL * world.money
+            must = rich and room >= now + 2 and cost + idle <= SMALL * world.money  # nobody stops trains for a single tile
             if not must and gain * years <= cost + idle: LATER[q['id']] = world.status['tick']; continue
             waiting = True  # one new one at a look
             data |= {'kind': 'front', 'lines': [b.q['id'] for b in there], 'todo': {}, 'fronts': fronts}; text += f"; the trains of {len(there)} lines wait meanwhile, which costs about {idle:,.0f}"
