@@ -165,8 +165,8 @@ and says where somebody has to look. Only trains on lines the bot built are touc
 **Station ratings** (`trainbot/ratings.py`): the rating is the part of the production a station gets, and above 60% and 80% an industry also grows more
 often than it shrinks. A line where a 112 km/h train always loads stops at 69%: the rest comes from a statue in the town the station is named after (10%),
 a faster engine, or a train of less than three years old. The bot keeps an average of every source, says once a year why one stays under 75%, and buys
-a statue when the extra cargo of all its stations in that town pays it back. It also adds trains where none loads for long or a heap lies and both
-stations can handle more. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%. `data/ratings.json` is its memory.
+a statue when the extra cargo of all its stations in that town pays it back. Where none loads for long or a heap lies it
+first makes the trains as long as the platforms allow, and adds trains when both stations can handle more; a line with one train then gets its second lane. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%. `data/ratings.json` is its memory.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
 `tests/private_world.py` starts a private test world on your own PC.

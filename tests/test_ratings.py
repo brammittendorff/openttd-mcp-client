@@ -30,14 +30,16 @@ class Valley(Island):
         self.goods, self.today, self.loads, self.statue_error, self.asked = {7: [1, heap, rating, False]}, [1950, 1, 1], False, "", []
         self.st = [{"id": 7, "name": "Downham Mines", "tile": [24, 20], "w": 3, "h": 2}, {"id": 8, "name": "Down Woods", "tile": [116, 100], "w": 3, "h": 2}]
         self.fleet = [{"id": 50 + i, "primary": True, "tile": [60 + i, 60], "stops": [7, 8], "engine": 2, "room": 120, "load": 0, "loading": False, "last_station": 8, "stopped": False, "crashed": False, "speed": 90,
-                       "running": 2000, "profit": 9000, "profit_last": 9000, "age": 4000, "order": 0, "orders": 3, "length": 40} for i in range(trains)]
+                       "running": 2000, "profit": 9000, "profit_last": 9000, "age": 4000, "order": 0, "orders": 3, "length": 40, "max_age": 5490, "reliability": 80, "units": [[2, 1, 0]] + [[5, 1, 30]] * 4} for i in range(trains)]
 
     def status(self): return super().status() | dict(zip(("year", "month", "day"), self.today)) | {"climate": 0}
+    def engines(self): return [e | {"for_sale": True} for e in super().engines()]
     def stations(self): return [s | {"cargo": [self.goods[s["id"]]] if s["id"] in self.goods else []} for s in self.st]
     def vehicles(self): return [v | ({"loading": True, "last_station": 7} if self.loads and i == 0 else {}) for i, v in enumerate(self.fleet)]
 
     def call(self, op, **a):
-        if op == "engines": return {"engines": self.engines()}
+        if op == "engines": return {"engines": [e | {"for_sale": True} for e in self.engines()]}
+        if op == "railtypes": return {"types": [[True, 0] for _ in a["list"]]}
         return super().call(op, **a)
 
     def cmd(self, name, a, test=True):
@@ -146,6 +148,33 @@ class Remedies(Base):
         try: self.assertEqual(self.trains(g, state), [])
         finally: jams.advice = old
         g = Valley(trains=12, heap=100, rating=35, made=100); self.watched(g, state); self.assertEqual(self.trains(g, state), [])  # a bunch
+
+    def small(self, g, wagons):
+        for v in g.fleet: v.update(room=30 * wagons, units=[[2, 1, 0]] + [[5, 1, 30]] * wagons)
+
+    def longer(self, g, state): w_ = world.World(g); return r.longer(g, w_, state, r.sources(g, w_, state))
+
+    def test_longer_trains_where_small_ones_leave_cargo_behind(self):
+        g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.small(g, 1); self.watched(g, state); (o,) = self.longer(g, state)
+        job = o.data["todo"]["1"]; self.assertEqual((job["engine"], job["wagon"], o.data["lines"]), (2, 5, [1])); self.assertTrue(1 < job["wagons"] <= 5)  # what fits three tiles
+        self.assertEqual(o.price, 12 * 1000 * (job["wagons"] - 1)); self.assertGreater(o.gain, 0)
+        import renewal
+        done = []; old, renewal.do = renewal.do, lambda c, option, st: done.append(option.data["lines"])
+        try: r.do(g, o, state)
+        finally: renewal.do = old
+        self.assertEqual(done, [[1]])
+
+    def test_no_longer_trains_where_they_are_long_or_wait_for_cargo(self):
+        g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.small(g, 5); self.watched(g, state); self.assertEqual(self.longer(g, state), [])
+        g = Valley(trains=1, heap=20, rating=45, made=30); self.watched(g, state); self.assertEqual(self.longer(g, state), [])  # one train is away for as long, whatever its length
+
+    def test_a_heap_shows_what_the_trains_really_do(self):
+        g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.watched(g, state); s = self.only(g, state); self.assertLess(s.real, 1); self.assertAlmostEqual(s.capacity(), max(.3 * s.paper, 300 * 12 * s.rating / 100), delta=1)
+        g = Valley(trains=12, heap=40, rating=69, made=300); self.watched(g, state); self.assertEqual(self.only(g, state).real, 1)
+
+    def test_between_towns_it_is_the_time_between_two_trains(self):
+        self.assertGreater(r.pickup_mean(10), r.pickup_mean(40)); self.assertEqual(r.pickup_mean(5), 130)
+        s = Explain.source(self, trains=2, rating=30, made=60); s.line = LINE | {"src": "t3"}; more = [r.after(s, n, 40, 90) for n in (1, 3)]; self.assertFalse(more[1][1]); self.assertGreater(more[1][0], more[0][0])
 
     def test_a_second_train_brings_the_second_lane_with_it(self):
         g, state = Valley(trains=1, heap=60, rating=35, made=100), self.line(double=False, track_cost=30_000); self.watched(g, state); (o,) = self.trains(g, state)

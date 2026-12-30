@@ -2,7 +2,7 @@
 
   look(c, state)            call it on every round of the loop: remembers how each source did over the last half year
   explain(source)           points per part, the largest lack in words, and what every remedy would add
-  options(c, state, years)  for options.py: a statue, or trains so that one is always loading, where the rating stays under GOAL and it pays
+  options(c, state, years)  for options.py: a statue, longer trains, or more of them so that one is always loading, where the rating stays under GOAL and it pays
   do(c, option, state)      builds one
 
 The rating is a number up to 255. Every 2.5 days it moves at most 2 points towards the sum of these parts:
@@ -17,7 +17,7 @@ So a source where a train of 112 km/h always loads stops at 69%. Only a statue, 
 The rating is the part of the production we get. Above 60% carried an industry grows more often than it shrinks, above 80% much more often.
 Platforms are not offered here: every station has two, and stations.py enlarges one when trains wait for it.
 """
-import json
+import dataclasses, json
 from dataclasses import dataclass, field
 
 import config, economy
@@ -35,6 +35,9 @@ NOTES = config.DATA / 'ratings.json'
 # -- the formula --------------------------------------------------------------
 def speed_points(speed): return max(0, (min(255, int(speed)) - 85) // 4)
 def pickup_points(days): return next((p for d, p in ((3, 130), (6, 95), (12, 50), (21, 25)) if days / STEP <= d), 0)
+def pickup_mean(gap):
+    """The average between two trains that fill at once and leave: `gap` days with nobody there."""
+    return sum(pickup_points(gap * (n + .5) / 20) for n in range(20)) / 20
 def waiting_points(heap, stops=1): return next((p for n, p in ((100, 40), (300, 30), (600, 10), (1000, 0), (1500, -35)) if heap // (stops + 1) <= n), -90)
 def age_points(years): return {0: 33, 1: 20, 2: 10}.get(max(0, int(years)), 0)
 
@@ -71,9 +74,20 @@ class Source:
         """Trains enough on paper, and still none loads for long: they drive behind each other. jams.py spreads them, more trains would not help."""
         return self.trains > 2 and self.capacity() >= 1.5 * self.made * 12
 
+    @property
+    def paper(self):
+        """Units a year its trains can take when nothing holds them up."""
+        return self.trains * self.load / self.trip * 365
+
+    @property
+    def real(self):
+        """What the trains really do of that. Where a heap lies for months they take no more than comes in, whatever was calculated."""
+        if self.heap < max(200, 2 * self.load) or not self.paper: return 1
+        return max(.3, min(1, self.made * 12 * self.rating / 100 / self.paper))
+
     def capacity(self, more=0, load=None, trip=None):
-        """Units a year its trains can take."""
-        return (self.trains * self.load / self.trip + more * (load or self.load) / (trip or self.trip)) * 365
+        """Units a year its trains can take, with so many more."""
+        return self.real * (self.paper + more * (load or self.load) / (trip or self.trip) * 365)
 
     def carried(self, percent, more=0, load=None, trip=None):
         out = self.made * 12 * min(100, percent) / 100
@@ -213,7 +227,8 @@ def more_trains(world, state, found):
     for s in found:
         if s.rating >= GOAL or s.seen < KNOWN: continue
         q, p = s.line, s.parts; f = config.DATA / f"line_{q['id']}.json"
-        if isinstance(q['src'], str) or p['pickup'] > 100 and p['waiting'] > 25 or s.bunched or q.get('no_double') or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
+        town = isinstance(q['src'], str)
+        if s.which or p['pickup'] > 100 and p['waiting'] > 25 or s.bunched or q.get('no_double') or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
         if today - max([q.get('added', 0), *q.get('adds', [])]) < s.trip or not jams.advice(q['id'], line=q)['add_trains'] or strategy.stuck(world, q): continue  # the last ones must show first what they do
         plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); track = 0 if q['double'] else strategy.track_cost(q); least, _ = strategy.pace(world, state, q)
         limit = min([world.slots, 3, q.get('room', 99) - s.trains])
@@ -227,36 +242,74 @@ def more_trains(world, state, found):
             wish = world.wishes.get(q['id'])
             if wish and (o.engine['id'], o.wagon['id']) != (wish['engine'], wish['wagon']): continue
             for n in range(1, limit + 1):
-                percent, enough = after(s, n, load, trip); _, money = s.money(percent, n, load, trip)
+                percent, enough = after(s, n, load, trip); money = s.money(percent, n, load, trip)[1] * (1 + town)  # people travel both ways
                 gain = money - n * (o.engine['running'] + o.wagons * o.wagon['running'] + o.train_cost / max(5, o.engine['life'] / 365)); price = n * o.train_cost + track
                 worth = gain - o.rate * price
                 if gain > 0 and price <= world.spendable and (best is None or worth > best[0]): best = worth, gain, price, n, o, percent
                 if enough: break
         if best:
-            import dataclasses
             _, gain, price, n, o, percent = best
             out.append(Option('trains', f"{s.name} keeps a rating of {s.rating:.0f}%, {explain(s)['lack']}: {n} more {o.engine['name']} with {o.wagons} {o.wagon['name']}, for about {percent:.0f}%" + ('' if q['double'] else ', and the second lane'), price, gain, s.trip, 'ratings',
                               {'line': q['id'], 'offer': dataclasses.replace(o, trains=n, capital=price, net=gain)}))
     return out
 
 
+def longer(c, world, state, found):
+    """More wagons where the trains take too little. The platforms have room for them and a wagon costs a tenth of an engine, while one line has
+    only so many trains. renewal.py judges this by what trains can do on paper; here a heap that stays for months counts."""
+    import renewal, strategy
+    from options import Option
+    out = []; poor = {s.line['id']: s for s in found if s.rating < GOAL and s.seen >= KNOWN and not isinstance(s.line['src'], str) and not s.bunched and (s.parts['pickup'] <= 100 or s.parts['waiting'] <= 25)}
+    if not poor or not strategy.renews(state): return out
+    for a in renewal.look(c, world, state):
+        s, (e0, g, n0) = poor.get(a.q['id']), a.usual
+        if not s or a.q['id'] in world.renewing or a.q.get('settle') or a.q.get('adding') or not g['for_sale']: continue
+        least, best = min(a.specs[v['engine']]['speed'] for v in a.trains), None; was = days(world, a, e0, g, n0)
+        for e in [e0] if e0['for_sale'] else [e for e in world.engines if renewal.pulls(e, a.railtype) and e['speed'] >= e0['speed']]:
+            wear = 0 if e is e0 else len(a.trains) * e['cost'] / renewal.life(e)
+            for n in range(n0, int((a.room - e['length'] * (2 if e['dual'] else 1)) // g['length']) + 1):
+                load = n * g['capacity']
+                if load < 1.2 * s.load: continue
+                new = dataclasses.replace(s, load=load, trip=s.trip * days(world, a, e, g, n) / was); factor = s.real; new.heap, room = 0, factor * new.paper
+                full = min(100, (s.speed + s.age + STATUE * s.statue + 170) / 2.55); enough = room * (1 - 1 / s.trains) >= s.made * 12 * full / 100
+                percent = full if enough else s.rating; more = max(0, min(room, s.made * 12 * percent / 100) - s.carried(s.rating))
+                if s.grows and more: more += (growth(percent) - growth(s.rating)) * s.carried(s.rating)
+                price = sum(a.change(v, e, g, n, False) for v in a.trains); gain = economy.income(s.cargo_row, SURE * more, s.distance, new.trip / 2) - wear - len(a.trains) * n * g['cost'] / 15
+                if gain > 0 and e['speed'] >= least and price and price <= world.spendable and (best is None or gain - .15 * price > best[0]): best = gain - .15 * price, gain, price, e, n, percent
+                if enough: break
+        if best:
+            _, gain, price, e, n, percent = best
+            out.append(Option('better trains', f"{s.name} keeps a rating of {s.rating:.0f}%, {explain(s)['lack']}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {n0}" + (f', for about {percent:.0f}%' if percent > s.rating + 1 else ''), price, gain, a.days, 'ratings',
+                              {'kind': 'trains', 'lines': [a.q['id']], 'todo': {str(a.q['id']): {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}}))
+    return out
+
+
+def days(world, a, e, g, n):
+    """Days for a round with this train, the weight of its cargo on the slopes included."""
+    own = e['weight'] * (2 if e['dual'] else 1); full = g['weight'] + g['capacity'] * a.cargo['weight'] / 16; tonnes = own + n * full
+    up, flat = economy.speed_on(e, tonnes, min(tonnes, own + full), world.limits['slope']), economy.speed_on(e, tonnes, 0, world.limits['slope'])
+    return a.distance * 1.1 / (economy.TILES_A_DAY * .9) * (1 / max(1, .85 * flat + .15 * up) + 1 / e['speed']) + 8
+
+
 def after(s, more, load, trip):
-    """(rating in percent with so many trains more, is that enough). Enough: one more than it takes to carry all there is at that rating, so one always loads (as in jams.supported)."""
+    """(rating in percent with so many trains more, is that enough). Enough: one more than it takes to carry all there is at that rating, so one always loads (as in jams.supported).
+    Never in a town: there trains do not wait for a full load."""
     p = s.parts; fixed = p['speed'] + p['statue'] + p['age']; full = (fixed + 130 + 40) / 2.55
-    if s.capacity(more, load, trip) - load * 365 / trip >= s.made * 12 * min(100, full) / 100: return min(100, full), True
-    gap = 365 / max(s.capacity(more, load, trip) / s.load, .1)  # the heap stays, trains fill at once and leave
-    return min(100, max(s.rating, (fixed + max(p['pickup'], pickup_points(gap / 2)) + p['waiting']) / 2.55)), False
+    if not isinstance(s.line['src'], str) and s.capacity(more, load, trip) - load * 365 / trip >= s.made * 12 * min(100, full) / 100: return min(100, full), True
+    gap = 365 / max(s.real * 365 * (s.trains / s.trip + more / trip), .1)  # the heap stays, trains fill at once and leave
+    return min(100, max(s.rating, (fixed + max(p['pickup'], pickup_mean(gap)) + p['waiting']) / 2.55)), False
 
 
 def options(c, state, years=4):
     from world import World
     world = World(c); found = sources(c, world, state); tell([(s, explain(s)) for s in found if s.seen >= KNOWN], day_of(world.status))
-    return [o for o in statues(c, world, found) + more_trains(world, state, found) if o.payback < years]
+    return [o for o in statues(c, world, found) + longer(c, world, state, found) + more_trains(world, state, found) if o.payback < years]
 
 
 def do(c, option, state):
     import strategy
     if option.kind == 'trains': return strategy.add_trains(c, option, state)
+    if option.kind == 'better trains': import renewal; return renewal.do(c, option, state)
     from world import World
     world = World(c); town = option.data['town']; there = lambda: next((t.get('statue') for t in c.call('towns')['towns'] if t['id'] == town), False)
     if there(): return 0
