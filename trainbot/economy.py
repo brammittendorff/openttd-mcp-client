@@ -14,6 +14,12 @@ def income(cargo, amount, distance, days):
     return amount * distance * max(31, 255 - over - late) * cargo['payment'] / 2 ** 21
 
 
+def cover(units, made, goal=.75):
+    """The part of what a source gives at a good rating that trains can take, which carry so many units a year. made: what it makes a month.
+    Everybody who buys, lengthens or sells trains asks this, so that one does not sell what another finds too little."""
+    return units / max(1, made * 12 * goal)
+
+
 def speed_on(engine, tonnes, on_slope, slope):
     """Steady speed in km/h of a train of `tonnes` with `on_slope` tonnes on a ramp of `slope` percent."""
     v = engine['speed']

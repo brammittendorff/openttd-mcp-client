@@ -206,7 +206,20 @@ class Remedies(Base):
     def test_a_second_train_brings_the_second_lane_with_it(self):
         g, state = Valley(trains=1, heap=60, rating=35, made=100), self.line(double=False, track_cost=30_000); self.watched(g, state); (o,) = self.trains(g, state)
         self.assertEqual(o.price, 30_000 + o.data["offer"].trains * o.data["offer"].train_cost); self.assertIn("second lane", o.text)
-        state["lines"][0]["no_double"] = True; self.assertEqual(self.trains(g, state), [])
+        import strategy as s_; state["lines"][0]["no_double"] = s_.day_of(world.World(g).status) - 100; self.assertEqual(self.trains(g, state), [])
+        state["lines"][0]["no_double"] = True; self.assertEqual(len(self.trains(g, state)), 1)  # an older note: something else may be possible by now
+        old, s_.add_trains = s_.add_trains, lambda *a: 0
+        try: r.do(g, o, state)
+        finally: s_.add_trains = old
+        self.assertFalse(r.notes().get("tried"))  # no lane, no train: there is nothing to judge
+
+    def test_far_too_few_trains_need_no_half_year_of_waiting(self):
+        s = Explain.source(self, trains=1, made=300, rating=30); today = 1000; n = {"today": today, "tried": [{"station": s.station, "kind": "trains", "day": today - int(s.trip) - 5}], "failed": {f"{s.station} trains": 900}}
+        self.assertLess(s.capacity(), .4 * 300 * 12); self.assertTrue(r.open_to(n, s, "trains")); n["tried"][0]["day"] = today - 5; self.assertFalse(r.open_to(n, s, "trains"))
+        s.made = 20; n["tried"][0]["day"] = today - 100; self.assertFalse(r.open_to(n, s, "trains"))
+
+    def test_one_train_gets_longer_only_when_its_load_lies_ready(self):
+        import renewal as m; ok = lambda **k: m.fills(1, 3, 5, 100, 2, 60, (60, 40), (60, 40), **k); self.assertFalse(ok()); self.assertFalse(ok(meets=110)); self.assertTrue(ok(meets=150))
 
 
 class Waiting(Base):

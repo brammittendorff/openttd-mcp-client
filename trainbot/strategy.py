@@ -589,9 +589,32 @@ def orders(line, plan):
     return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z} | end}]
 
 
-def keep_single(line, reason, state):
+LANE_REST = 730   # days before a second lane that found no room is tried again
+
+
+def no_lane(world, q):
+    """Did its second lane find no room lately? Older notes say only True: those may be tried at once."""
+    return bool(q.get('no_double')) and day_of(world.status) - int(q['no_double']) < LANE_REST
+
+
+def around(c, world, b, line, failures):
+    """Another way for the second lane when something stands on the planned one. Returns (plan, estimate) or None; the first lane stays as it is."""
+    plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8'))
+    if 'mainline' not in plan: return None
+    sites = [w.site_of(s) for s in plan['stations']]; grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); blocked = set()
+    speed = max((e['speed'] for e in world.engines if e['id'] == line['train']['engine']), default=0); old = sum(p[4] + 1 for p in plan['mainline']['lanes']['out'])
+    for attempt in range(8):
+        blocked |= {tuple(f['tile']) for f in failures}; new = planner.second_lane(grid, plan, sites, blocked, world.bridges, speed)
+        if not new or sum(p[4] + 1 for p in new['mainline']['lanes']['back']) > 1.4 * old + 20: return None
+        stands(world, new, line); e = b.estimate([q for q in new['steps'] if q['name'] != 'station'])
+        if not e['failures']: return (new, e) if e['cost'] <= 2 * track_cost(line) + 30_000 else None
+        if {tuple(f['tile']) for f in e['failures']} <= blocked: return None
+        failures = e['failures']
+
+
+def keep_single(line, reason, state, today=0):
     w.log(f"{line['a']} - {line['b']}: no room for the second lane ({reason}), it stays single track")
-    line.pop('doubling', None); line.update(state='running', double=False, trains=1, no_double=True); save(state)
+    line.pop('doubling', None); line.update(state='running', double=False, trains=1, no_double=today or True); save(state)
 
 
 def stands(world, plan, line):
@@ -609,7 +632,11 @@ def build(c, line, state):
     b = crew(c, 0, world.reserve); b.use(plan); b.pick = line['train']
     ours = trains_of(world, line) if 'stations' in line else []
     e = b.estimate(steps); todo = e['cost'] * 1.06 + 150 * e['unpriced']
-    if e['failures'] and line.get('doubling'): keep_single(line, e['failures'][0]['error'], state); return
+    if e['failures'] and line.get('doubling'):
+        if not (new := around(c, world, b, line, e['failures'])): keep_single(line, e['failures'][0]['error'], state, day_of(world.status)); return
+        plan, e = new; steps = [q for q in plan['steps'] if q['name'] != 'station']; todo = e['cost'] * 1.06 + 150 * e['unpriced']; b.use(plan)
+        f = config.DATA / f"mainline_{line['id']}.json"; f.write_text(json.dumps(json.loads(f.read_text(encoding='utf-8')) | plan['mainline']), encoding='utf-8')
+        (config.DATA / f"line_{line['id']}.json").write_text(json.dumps(plan), encoding='utf-8'); w.log(f"{line['a']} - {line['b']}: the second lane goes around what stands in its way, for about {todo:,.0f}")
     if e['failures'] and not any(b.exists(q) for q in steps if q['name'] == 'station'): line['state'] = 'given up'; line['reason'] = e['failures'][0]['error']; save(state)
     if e['failures']: raise Halt('failed', e['failures'][0]['error'], tile=e['failures'][0]['tile'])
     trains = max(0, line['trains'] - sum(not v['stopped'] for v in ours)) * line['train_cost']
@@ -629,7 +656,7 @@ def build(c, line, state):
                 raise
     r = b.build(dict(plan, steps=steps)); w.log('track', r['status'], 'built', r.get('built'), 'spent', r['spent'], r.get('reason', ''))
     if r['status'] != 'done':
-        if r['status'] == 'failed' and line.get('doubling'): lines.scrap(b); keep_single(line, r.get('reason'), state); return
+        if r['status'] == 'failed' and line.get('doubling'): lines.scrap(b); keep_single(line, r.get('reason'), state, day_of(world.status)); return
         if r['status'] == 'failed': scrap(b, plan); line['state'] = 'given up'; line['reason'] = r.get('reason'); save(state)
         raise Halt(r['status'], r.get('reason'), tile=r.get('avoid'))
     f = config.DATA / f"mainline_{line['id']}.json"; main = json.loads(f.read_text(encoding='utf-8'))
@@ -707,6 +734,7 @@ def watch(c, state, last):
             if full: q['per_train'] = [*q.get('per_train', []), [s['year'], len(trains_of(world, q)), round(sum(full) / len(full))]][-3:]; save(state)
     row = {'year': s['year'], 'month': s['month'], 'cash': world.money, 'loan': world.loan, 'trains': len(world.trains), 'income': y['income'],
            'costs': y['costs'], 'built': y['built'], 'result_last_year': old['result'],
+           'delivered': world.delivered,  # units of all cargo: this quarter, then the four before it
            'train_profit': sum(v['profit'] for v in world.trains), 'train_profit_last': sum(v['profit_last'] for v in world.trains)}
     with open(config.DATA / 'history.jsonl', 'a', encoding='utf-8') as f: f.write(json.dumps(row) + '\n')
     waiting = ', '.join(f"{g[1]} waiting at {q['a']} ({g[2]}% rating)" for q in state['lines'] if q.get('stations') for g in goods.get(q['stations'][0], []) if g[0] == q['cargo'])
@@ -844,7 +872,7 @@ def train_options(world, state, closed=()):
                     if o.double == q['double'] and o.net * patience(world) > o.capital and o.need <= world.spendable]
             if good: o = max(good, key=lambda o: o.worth); out.append(options.Option('trains', f"{q['a']} - {q['b']} has no trains left: {o.trains} new {o.engine['name']} with {o.wagons} {o.wagon['name']}", o.capital, o.net, o.first, data={'line': q['id'], 'offer': o}))
             continue
-        if not mine or not wagon or q.get('no_double'): continue
+        if not mine or not wagon or no_lane(world, q): continue
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], fits(q, plan, state)
         wish = world.wishes.get(q['id'])  # its trains are being replaced: new ones are of the new kind at once
         if not q['double'] and (wish or q['id'] in world.renewing): continue  # a train on its way to the depot would lose its way by the new one-way lanes
@@ -866,7 +894,11 @@ def train_options(world, state, closed=()):
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
-        q.pop('stuck', None); carried = sum(v.get('room') or cap for v in mine) * 365 / trip
+        carried = sum(v.get('room') or cap for v in mine) * 365 / trip
+        # While its trains are being changed one would buy what the other sells. Not where loads wait or there is far too little room: there none is sold either,
+        # and a factory that waited half a year for the job to end lost the goods of four trains.
+        if (q['id'] in world.midway or wish and 0 < wish.get('trains', 0) < len(mine)) and waiting < 2 * cap and economy.cover(carried, made) >= .6: continue
+        q.pop('stuck', None)
         spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting / 2; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
         least, slow = pace(world, state, q)
@@ -895,7 +927,7 @@ def add_trains(c, option, state):
     world = World(c); plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); cap = o.wagons * o.wagon['capacity']
     line['train'] = {'engine': o.engine['id'], 'wagon': o.wagon['id'], 'wagons': o.wagons}; line['train_cost'] = o.train_cost
     if not line['double'] and trains_of(world, line):
-        w.log('It gets its second lane first.'); line.update(state='building', doubling=True, double=True, trains=len(trains_of(world, line)) + o.trains, added=day_of(world.status)); save(state)
+        w.log('It gets its second lane first.'); line.pop('no_double', None); line.update(state='building', doubling=True, double=True, trains=len(trains_of(world, line)) + o.trains, added=day_of(world.status)); save(state)
         build(c, line, state); return
     stands(world, plan, line)
     b = crew(c, o.trains * o.train_cost * 1.5 + 5_000, world.reserve); b.use(plan); b.pick = line['train']

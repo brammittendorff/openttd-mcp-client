@@ -543,6 +543,35 @@ def _line_signals(pieces, line, length, slots=()):
     return out
 
 
+def second_lane(grid, plan, sites, blocked=(), bridges=None, speed=0):
+    """The plan of a single line with another second lane, or None: something was built on the land of the planned one, so it goes around that.
+    The first lane lies there already and stays. sites: the Site of both stations."""
+    main, rt, (a, b) = plan["mainline"], plan["railtype"], sites
+    n, (kind, free, over) = main["train_length"], masks(grid, blocked)
+    out = [{"kind": "bridge", "tile": (x, y), "end": step((x, y), d, k + 1), "span": k, "d": d, "e": d} if k else
+           {"kind": "track", "tile": (x, y), "track": int(TRACK[d, e]), "d": d, "e": e} for x, y, d, e, k in main["lanes"]["out"]]
+    for x, y in a.footprint() + b.footprint() + [t for p in out if p["kind"] == "bridge" for t in piece_tiles(p)]:
+        free[y, x] = over[y, x] = False
+    allow, half = allowed(grid, free), {UPPER: LOWER, LOWER: UPPER, LEFT: RIGHT, RIGHT: LEFT}
+    for p in out:
+        x, y = p["tile"]
+        if p["kind"] == "track":
+            allow[y, x] = 1 << half[p["track"]] if p["track"] in half and DOUBLE_OK[grid["slope"][y, x]] and (x, y) not in blocked else 0
+    far = np.full(free.shape, APART, np.int64)
+    for x, y in beside(out):
+        if 0 <= y < far.shape[0] and 0 <= x < far.shape[1]:
+            far[y, x] = 0
+    back = find_line(grid, kind, allow, over, b.at(n + 7, 1), b.d, a.at(n + 6, 0), (a.d + 2) % 4, extra=far)
+    if back is None:
+        return None
+    slots = junction_slots(grid, out, back, n)
+    keep = [s for s in plan["steps"] if s["line"] != "back" and not (s["line"] == "out" and s["name"] == "signal")]
+    steps = [s for s in keep if s["name"] != "signal"] + _line_steps(back, rt, "back", bridges, speed) + [s for s in keep if s["name"] == "signal"]
+    steps += _line_signals(out, "out", n, [s["out"] for s in slots]) + _line_signals(back, "back", n, [s["back"] for s in slots])
+    lane = [[*map(int, p["tile"]), int(p["d"]), int(p["e"]), p["span"] if p["kind"] == "bridge" else 0] for p in back]
+    return plan | {"steps": steps, "mainline": main | {"lanes": main["lanes"] | {"back": lane}, "slots": slots}}
+
+
 def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), names=("A", "B"), radius=30, tries=6,
                sites=None, bridges=None, speed=0):
     """Plan a route. Pass tiles that failed a dry run in `blocked` and call again to plan around them.

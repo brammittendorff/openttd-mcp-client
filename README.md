@@ -198,6 +198,9 @@ The bot adds the choices the game cannot make. It names a follower for an engine
 for better ones when that pays back. Only to make trains longer, it stops them in their depot, a third of the line at most; one that is left there
 is started again after a few days and reported in the log.
 
+`OTTD_LONGER=0` in `.env` stops the bot from making the platforms of running lines longer, `OTTD_ELECTRIC=0` from putting them under the wire. Trains are sold as
+too many only when the others can take all that is made, every rating of the line is 75% or more, no train load waits and none was bought within a year.
+
 Rails: for electric rail the track goes first, the old trains keep running on it. For monorail and maglev all trains of all lines that share the rails
 first gather in the depots. If the money for track and trains together is not there by then, they simply drive on. Otherwise the track is converted and
 every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
