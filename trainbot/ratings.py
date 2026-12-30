@@ -28,6 +28,7 @@ from builder import Halt
 
 STATUE_YEARS = 6           # a statue must earn its price back in this time
 GOAL, AIM = 75, 80         # percent: below GOAL something must happen; between the two, where production grows most, only what pays in half the time
+FILL = 25                  # days in which a longer train must fill
 FALL, WITHIN, POOR = 8, 45, 50   # percent down in so many days: a rating can lose 9.4 a month at most; below POOR with a train load waiting and none loading
 QUIET, CHECK, REST = 180, 180, 730   # days: between two alarms of one source; until a remedy is judged; before one that failed is tried again
 STATUE, STEP = 26, 2.5     # points; days between two ratings
@@ -252,8 +253,26 @@ def judge(found, today, busy=()):
         if not s or t['cargo'] != s.cargo: continue
         good = s.rating - t['before'] >= .5 * (t['expected'] - t['before'])
         w.log(f"rating {s.name}, {s.cargo_row['name']}: after {t['kind']} it is {s.rating:.0f}%, expected {t['expected']:.0f}%, before {t['before']:.0f}%." + ('' if good or s.rating >= AIM else ' That did not do enough, so something else comes next.'))
+        if t.get('was') and s.rating < t['before'] - 2: n.setdefault('back', {})[str(t['line'])] = t['was'] + [t['before']]
         if not good and s.rating < AIM: n.setdefault('failed', {})[f"{t['station']} {t['kind']}"] = today
     n['tried'] = left; n['failed'] = {k: d for k, d in n.get('failed', {}).items() if today - d < REST}; keep(n)
+
+
+def back(c, world, state, found):
+    """The old number of wagons again, where longer trains made it worse."""
+    import renewal
+    from options import Option
+    n, out = notes(), []; wanted = n.get('back', {})
+    if not wanted: return out
+    for a in renewal.look(c, world, state):
+        if not (old := wanted.get(str(a.q['id']))) or a.q['id'] in world.renewing or a.q.get('trouble'): continue
+        (e, g, now), (wagon, cars, before) = a.usual, old; s = next((s for s in found if s.line['id'] == a.q['id']), None)
+        if not g or g['id'] != wagon or now <= cars or not s or s.rating >= before: del wanted[str(a.q['id'])]; continue  # it is another train by now, or it recovered
+        if 'unknown' in str(c.cmd('shorten', {'vehicle': a.trains[0]['id'], 'keep': cars}, test=True).get('error')): continue  # an older client cannot do this
+        gain = max(500, s.money(before)[1])
+        out.append(Option('shorter trains', f"{s.name} fell from {before:.0f}% to {s.rating:.0f}% with longer trains, so they get {cars} {g['name']} again instead of {now}", sum(a.change(v, e, g, cars, False) for v in a.trains), gain, a.days, 'ratings',
+                          {'kind': 'trains', 'lines': [a.q['id']], 'todo': {str(a.q['id']): {'engine': e['id'], 'wagon': wagon, 'wagons': cars, 'most': True}}, 'expect': [[s.station, s.rating, before]]}))
+    keep(n | {'back': wanted}); return out
 
 
 def open_to(n, s, kind):
@@ -336,6 +355,15 @@ def more_trains(world, state, found, why):
     return out
 
 
+def fits(s, load, before, after):
+    """Is a longer train sure enough to do good? In 1951 one steam train with 12 instead of 4 oil wagons brought a rating of 68 down to 35%, where
+    paper promised 89 (of 46 such cases 36 became worse, from 64 to 49% on average): it takes months to fill, crawls up the hills and is away all that time. So only for a line with more trains, only what fills
+    soon, or from a heap that lies there, and only when the engine is as fast with it."""
+    a_day = s.made * s.rating / 100 / 30.4
+    waits = not isinstance(s.line['src'], str) or s.station in s.line.get('waits', [])
+    return s.trains > 1 and (not waits or load <= FILL * a_day or s.heap >= 2 * load) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
+
+
 def longer(c, world, state, found, why):
     """More wagons where the trains take too little. The platforms have room for them and a wagon costs a tenth of an engine, while one line has
     only so many trains. renewal.py judges this by what trains can do on paper, and never for lines between towns; here a heap that stays for months counts."""
@@ -346,26 +374,32 @@ def longer(c, world, state, found, why):
     for a in renewal.look(c, world, state):
         both, (e0, g, n0) = poor.get(a.q['id']), a.usual
         if not both or a.q['id'] in world.renewing or a.q.get('settle') or a.q.get('adding') or not g['for_sale']: continue
-        s = both[0]; least, best = min(a.specs[v['engine']]['speed'] for v in a.trains), None; was = days(world, a, e0, g, n0)
+        s = both[0]; least, best = min(a.specs[v['engine']]['speed'] for v in a.trains), None; was, pace = days(world, a, e0, g, n0), speeds(world, a, e0, g, n0)
         for e in [e0] if e0['for_sale'] else [e for e in world.engines if renewal.pulls(e, a.railtype) and e['speed'] >= e0['speed']]:
             wear = 0 if e is e0 else len(a.trains) * e['cost'] / renewal.life(e)
             for n in range(n0, int((a.room - e['length'] * (2 if e['dual'] else 1)) // g['length']) + 1):
                 load = n * g['capacity']
-                if load < 1.2 * s.load: continue
+                if load < 1.2 * s.load or n > a.q.get('most', 99) or n > 1.7 * n0 and n > n0 + 1 or not fits(s, load, pace, speeds(world, a, e, g, n)): continue
                 trip = s.trip * days(world, a, e, g, n) / was; money, rows = better(both, s.trains, load, trip)
                 price = sum(a.change(v, e, g, n, False) for v in a.trains); gain = money - wear - len(a.trains) * n * g['cost'] / 15
                 if gain > 0 and e['speed'] >= least and price and price <= world.spendable and (best is None or gain - .15 * price > best[0]): best = gain - .15 * price, gain, price, e, n, rows
-        if not best: why.setdefault(s.station, []).append('longer trains would not pay or do not fit the platforms')
+        if not best: why.setdefault(s.station, []).append('longer trains would not pay, fill too slowly, or do not fit the platforms')
         if best:
             _, gain, price, e, n, rows = best; percent = rows[0][2]
             out.append(Option('better trains', f"{s.name} keeps a rating of {s.rating:.0f}%, {explain(s)['lack']}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {n0}" + (f', for about {percent:.0f}%' if percent > s.rating + 1 else ''), price, gain, a.days, 'ratings',
-                              {'kind': 'trains', 'lines': [a.q['id']], 'todo': {str(a.q['id']): {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}, 'expect': rows}))
+                              {'kind': 'trains', 'lines': [a.q['id']], 'todo': {str(a.q['id']): {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}, 'expect': rows, 'was': [g['id'], n0]}))
     return out
+
+
+def speeds(world, a, e, g, n):
+    """Loaded, on the flat and with half of the train on a slope: (km/h, km/h). 0 when the engine cannot get it up at all."""
+    own = e['weight'] * (2 if e['dual'] else 1); freight = world.limits.get('freight_weight', 1) if a.cargo['freight'] else 1; full = g['weight'] + g['capacity'] * a.cargo['weight'] / 16 * freight; tonnes = own + n * full
+    return economy.speed_on(e, tonnes, 0, world.limits['slope']), economy.speed_on(e, tonnes, own + (n + 1) // 2 * full, world.limits['slope'])
 
 
 def days(world, a, e, g, n):
     """Days for a round with this train, the weight of its cargo on the slopes included."""
-    own = e['weight'] * (2 if e['dual'] else 1); full = g['weight'] + g['capacity'] * a.cargo['weight'] / 16; tonnes = own + n * full
+    own = e['weight'] * (2 if e['dual'] else 1); full = g['weight'] + g['capacity'] * a.cargo['weight'] / 16 * (world.limits.get('freight_weight', 1) if a.cargo['freight'] else 1); tonnes = own + n * full
     up, flat = economy.speed_on(e, tonnes, min(tonnes, own + full), world.limits['slope']), economy.speed_on(e, tonnes, 0, world.limits['slope'])
     return a.distance * 1.1 / (economy.TILES_A_DAY * .9) * (1 / max(1, .85 * flat + .15 * up) + 1 / e['speed']) + 8
 
@@ -391,7 +425,9 @@ def better(all_, trains, load, trip):
         percent, room = model(s, trains, load, trip); percent = min(100, s.rating + max(0, percent - model(s, s.trains, s.load, s.trip)[0])); was = s.carried(s.rating)
         extra = max(0, min(room, s.made * 12 * percent / 100) - was)
         if s.grows and extra: extra += (growth(percent) - growth(s.rating)) * was
-        money += economy.income(s.cargo_row, SURE * extra, s.distance, trip / 2); rows.append([s.station, s.rating, percent])
+        # What is loaded first waits in the train until it is full, and is paid less for that.
+        aboard = lambda load, trip: trip / 2 + (0 if isinstance(s.line['src'], str) else max(0, load - s.heap) / max(.1, s.made * s.rating / 100 / 30.4) / 2); pay = lambda units, days: economy.income(s.cargo_row, units, s.distance, days)
+        now, then = aboard(s.load, s.trip), aboard(load, trip); money += pay(SURE * extra, then) + pay(was, then) - pay(was, now); rows.append([s.station, s.rating, percent])
     return money, rows
 
 
@@ -453,7 +489,7 @@ def options(c, state, years=4):
     from world import World
     import jams
     world = World(c); today, found, why = day_of(world.status), sources(c, world, state), {}; known = [s for s in found if s.seen >= KNOWN]; judge(found, today, jams.renewing())
-    out = statues(c, world, state, found, why) + waiting(c, world, state, found, why) + longer(c, world, state, found, why) + more_trains(world, state, found, why)
+    out = statues(c, world, state, found, why) + back(c, world, state, found) + waiting(c, world, state, found, why) + longer(c, world, state, found, why) + more_trains(world, state, found, why)
     # Under GOAL all that pays is good; from there to AIM only what pays back in half the time.
     out = [o for o in out if o.payback < years * (1 if min(b for _, b, _ in o.data['expect']) < GOAL else .5)]
     for o in out:
@@ -466,11 +502,15 @@ def do(c, option, state):
     import renewal, strategy
     from world import World
     world = World(c); today, found = day_of(world.status), {s.station: s for s in sources(c, world, state)}
-    spent = strategy.add_trains(c, option, state) if option.kind == 'trains' else renewal.do(c, option, state) if option.kind == 'better trains' else wait(c, option, state, world) if option.kind == 'waiting' else statue(c, option, world)
+    if option.kind == 'shorter trains':  # and it stays at that
+        q = next(q for q in state['lines'] if q['id'] == option.data['lines'][0]); q['most'] = option.data['todo'][str(q['id'])]['wagons']; strategy.save(state)
+    spent = strategy.add_trains(c, option, state) if option.kind == 'trains' else renewal.do(c, option, state) if option.kind in ('better trains', 'shorter trains') else wait(c, option, state, world) if option.kind == 'waiting' else statue(c, option, world)
     n = notes()
     for sid, before, expected in option.data['expect']:
         if sid not in found: continue
-        n.setdefault('tried', []).append({'station': sid, 'cargo': found[sid].cargo, 'line': found[sid].line['id'], 'kind': option.kind, 'day': today, 'before': before, 'expected': expected})
+        n.setdefault('tried', []).append({'station': sid, 'cargo': found[sid].cargo, 'line': found[sid].line['id'], 'kind': option.kind, 'day': today, 'before': before, 'expected': expected} | ({'was': option.data['was']} if option.data.get('was') else {}))
+    if option.kind == 'shorter trains': n.get('back', {}).pop(str(option.data['lines'][0]), None)
+    for sid, *_ in option.data['expect']:
         # The rating moves for a month, and what was seen before says nothing about after.
         if m := n.get('seen', {}).get(str(sid)): m.update({'days': 0, 'from': today + 45, 'day': today + 45} | ({'rating': expected} if option.kind == 'statue' else {}))
     keep(n); return spent
