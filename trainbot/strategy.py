@@ -1068,7 +1068,7 @@ def grow(c, state, memory):
     s = c.status()
     if s.get('paused'): return
     options.ask('stations', 'look', c, state)
-    options.ask('ratings', 'look', c, state)
+    if options.ask('ratings', 'look', c, state): memory.pop('looked', None)  # a rating falls fast: do not wait for the next look
     if renews(state): options.ask('renewal', 'step', c, state)
     elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
     options.ask('move', 'step', c, state); moved = options.ask('move', 'busy', default=set())

@@ -125,16 +125,16 @@ class Remedies(Base):
         (o,) = r.options(g, state, 12); self.assertEqual((o.kind, o.data["town"], o.price), ("statue", 4, 100_000)); self.assertGreater(o.gain, 0); self.assertTrue(all(test for _, test in g.asked))
         o.maker = "ratings"; options.do(g, o, state); self.assertTrue(g.places[1]["statue"]); self.assertFalse(g.places[0]["statue"]); self.assertEqual(sum(not t for _, t in g.asked), 1)
         self.assertEqual(r.do(g, o, state), 0); self.assertEqual(sum(not t for _, t in g.asked), 1)  # never twice
-        self.assertGreater(r.notes()["seen"]["7"]["from"], 0); self.assertEqual(r.statues(g, world.World(g), r.sources(g, world.World(g), state)), [])
+        self.assertGreater(r.notes()["seen"]["7"]["from"], 0); self.assertEqual(r.statues(g, world.World(g), r.sources(g, world.World(g), state), {}), [])
 
     def test_no_statue_that_does_not_pay_or_is_refused(self):
         g, state = Valley(rating=68, made=6), self.line(); g.loads = True; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])
-        g = Valley(rating=78); g.loads = True; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])  # good enough
+        g = Valley(rating=81); g.loads = True; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])  # good enough
         g = Valley(rating=68); g.loads = True; g.statue_error = "no suitable place"; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])
         g.statue_error = ""; found = r.options(g, state, 12); g.statue_error = "no suitable place"
         with self.assertRaises(Halt): r.do(g, found[0], state)
 
-    def trains(self, g, state): w_ = world.World(g); return r.more_trains(w_, state, r.sources(g, w_, state))
+    def trains(self, g, state): w_ = world.World(g); return r.more_trains(w_, state, r.sources(g, w_, state), {})
 
     def test_trains_where_a_heap_lies(self):
         g, state = Valley(trains=3, heap=1400, rating=41, made=300), self.line(); self.watched(g, state)
@@ -152,7 +152,7 @@ class Remedies(Base):
     def small(self, g, wagons):
         for v in g.fleet: v.update(room=30 * wagons, units=[[2, 1, 0]] + [[5, 1, 30]] * wagons)
 
-    def longer(self, g, state): w_ = world.World(g); return r.longer(g, w_, state, r.sources(g, w_, state))
+    def longer(self, g, state): w_ = world.World(g); return r.longer(g, w_, state, r.sources(g, w_, state), {})
 
     def test_longer_trains_where_small_ones_leave_cargo_behind(self):
         g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.small(g, 1); self.watched(g, state); (o,) = self.longer(g, state)
@@ -180,6 +180,47 @@ class Remedies(Base):
         g, state = Valley(trains=1, heap=60, rating=35, made=100), self.line(double=False, track_cost=30_000); self.watched(g, state); (o,) = self.trains(g, state)
         self.assertEqual(o.price, 30_000 + o.data["offer"].trains * o.data["offer"].train_cost); self.assertIn("second lane", o.text)
         state["lines"][0]["no_double"] = True; self.assertEqual(self.trains(g, state), [])
+
+
+class Watching(Base):
+    def at(self, g, state, day, rating, heap=None):
+        g.today = [1950 + day // 360, day % 360 // 30 + 1, day % 30 + 1]; g.goods[7][2] = rating; g.goods[7][1] = g.goods[7][1] if heap is None else heap; return r.look(g, state)
+
+    def test_a_fast_fall_sounds_the_alarm_long_before_the_average_does(self):
+        g, state = Valley(rating=90), self.line(); (config.DATA / "jams.json").write_text(json.dumps({"tick": 1000, "trains": {}, "jams": []}))
+        for d in range(200): self.assertFalse(self.at(g, state, d, 90))
+        rang = next(d for d in range(200, 260) if self.at(g, state, d, max(40, round(90 - (d - 200) * .31))))  # as fast as the game lets a rating fall
+        self.assertLessEqual(rang - 200, 35); self.assertIn("rating alarm Mine - Plant", self.said[-1]); self.assertGreater(r.notes()["seen"]["7"]["rating"], r.GOAL); m = jams.load(); self.assertEqual((m["tick"], m["urgent"]), (1000 - 2 * jams.DAY, {"1": 1000}))
+        n = len(self.said); [self.at(g, state, d, 60) for d in range(rang + 1, rang + 100)]; self.assertEqual(len(self.said), n)  # once is enough
+        [self.at(g, state, d, 85) for d in range(rang + 100, rang + 200)]; self.assertTrue(any(self.at(g, state, d, 70) for d in range(rang + 200, rang + 203)))  # it had recovered: this is news
+
+    def test_a_low_rating_with_cargo_and_nobody_loading(self):
+        g, state = Valley(rating=45, heap=300), self.line(); self.assertFalse(any(self.at(g, state, d, 45) for d in range(10))); self.assertTrue(any(self.at(g, state, d, 45) for d in range(10, 13)))
+        for f in config.DATA.glob("ratings.json"): f.unlink()
+        self.assertFalse(any(self.at(g, state, d, 45, 20) for d in range(40))); g.loads = True; self.assertFalse(any(self.at(g, state, d, 45, 300) for d in range(40, 80)))
+        old, jams.renewing = jams.renewing, lambda: {1}; g.loads = False
+        try: self.assertFalse(any(self.at(g, state, d, 45, 300) for d in range(80, 110))); self.assertIn("being replaced", self.said[-1])
+        finally: jams.renewing = old
+
+    def test_a_remedy_is_judged_after_half_a_year(self):
+        g, state = Valley(rating=68), self.line(); g.loads = True; self.watched(g, state); (o,) = r.options(g, state, 12); r.do(g, o, state); (t,) = r.notes()["tried"]; self.assertEqual((t["kind"], t["station"]), ("statue", 7))
+        s = self.only(g, state); s.rating, s.seen = 78, 100; r.judge([s], t["day"] + 100); self.assertEqual(len(r.notes()["tried"]), 1); r.judge([s], t["day"] + 180, {1}); self.assertEqual(len(r.notes()["tried"]), 1)
+        r.judge([s], t["day"] + 181); self.assertIn("after statue it is 78%, expected 79%", self.said[-1]); self.assertEqual((r.notes()["tried"], r.notes()["failed"]), ([], {}))
+
+    def test_what_did_not_help_makes_room_for_something_else(self):
+        g, state = Valley(trains=3, heap=1400, rating=41, made=300), self.line(); self.watched(g, state); s = self.only(g, state)
+        r.keep(r.notes() | {"tried": [{"station": 7, "cargo": 1, "line": 1, "kind": "better trains", "day": 0, "before": 40, "expected": 70}]}); self.assertFalse(r.open_to(r.notes(), s, "trains"))
+        r.judge([s], 200); self.assertIn("something else comes next", self.said[-1]); n = r.notes(); self.assertFalse(r.open_to(n, s, "better trains")); self.assertTrue(r.open_to(n, s, "trains"))
+        r.judge([s], 200 + r.REST); self.assertTrue(r.open_to(r.notes(), s, "better trains"))
+
+    def test_why_nothing_is_done_and_the_line_of_the_year(self):
+        g, state = Valley(rating=68, made=6), self.line(); g.loads = True; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])
+        self.assertIn("It stays below 75%: a statue costs 100,000 for", self.said[-2]); self.assertIn("ratings 1950: 1 sources, 68% on average; 0 at 80% or more, 0 from 75 to 80%, 1 below. Worst: Mine (Coal) 68%, no statue.", self.said[-1])
+        n = len(self.said); r.options(g, state, 12); self.assertEqual(len(self.said), n)
+
+    def test_between_goal_and_aim_only_what_pays_twice_as_fast(self):
+        g, state = Valley(rating=76, made=300), self.line(); g.loads = True; self.watched(g, state); (o,) = r.options(g, state, 1000); years = o.payback
+        self.assertEqual(r.options(g, state, 1.5 * years), []); self.assertEqual(len(r.options(g, state, 2.1 * years)), 1)
 
 
 if __name__ == "__main__":

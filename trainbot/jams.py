@@ -26,6 +26,7 @@ TRIES, REST = 5, 120         # steps for one jam; days of rest after that
 SOON = 180                   # days: what comes back this soon was not solved
 AGAIN = 3 * 365              # a jam at the same place within this time is a pattern
 SAMPLES, OFTEN = 10, 7       # looks remembered, and how many of them must show a bunch
+HURRY = 3                    # as OFTEN, for a line whose rating falls fast
 HELD_UP = 4                  # of those looks: at the others the trains behind a slow engine are loading
 BUNCH, SPREAD = .5, .3       # largest part of the round without a train: above it they run in a bunch, below it they are spread again
 MISSING = 30                 # more missing pieces than this is no damage but a changed line: hands off
@@ -44,6 +45,12 @@ def load():
     except (OSError, ValueError): return {}
 def save(m):
     tmp = path().with_suffix('.tmp'); tmp.write_text(json.dumps(m), encoding='utf-8'); os.replace(tmp, path())
+def hurry(line_id):
+    """The rating of this line falls: look at the next step whatever the time, and believe a bunch sooner for two months."""
+    m = load()
+    if m.get('tick'): m.setdefault('urgent', {})[str(line_id)] = m['tick']; m['tick'] = max(0, m['tick'] - LOOK * DAY); save(m)
+
+
 def parked(): m = load(); return {int(i) for k in ('parked', 'held') for i in m.get(k, {})}
 
 
@@ -439,7 +446,7 @@ def spacing(c, m, V, state, tick):
         waits = next((g[1] for g in stations[q['stations'][0]]['cargo'] if g[0] == q['cargo']), 0); room = sum(v['room'] for v in mine) / len(mine)
         # Without cargo that waits a bunch at the source is a queue, and the number of trains is the trouble.
         b['seen'] = [*b['seen'], hole >= BUNCH and waits >= 2 * room][-SAMPLES:]
-        if not b['on'] and sum(b['seen']) >= OFTEN:
+        if not b['on'] and sum(b['seen']) >= (HURRY if tick - m.get('urgent', {}).get(str(q['id']), -10 ** 9) < 60 * DAY else OFTEN):
             b['on'] = tick; w.log(f"jam: the {len(mine)} trains of {q['a']} - {q['b']} run in one bunch, {hole:.0%} of the round is empty and {waits} waits at {q['a']}. They leave one by one now.")
         elif b['on'] and hole <= SPREAD:
             b.update(on=0, seen=[]); w.log(f"jam: the trains of {q['a']} - {q['b']} are spread again")
