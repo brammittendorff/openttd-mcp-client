@@ -1221,6 +1221,8 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
+        if picks and act and versus == math.inf and memory is not None and (goal := options.ask('gather', 'saving', state, world)) and goal[0] <= options.SEPARATE * picks[0].offer.payback and picks[0].offer.need > .3 * world.spendable:
+            _, days, r = goal; memory['short'] = max(1_000, r['need'] - world.spendable); say(f"Saving about {days:.0f} days so that {r['a']} can join the main line: {r['cost']:,}, earns about {r['net']:,} a year and is back in {r['payback']} years; {picks[0].src['name']} - {picks[0].dst['name']} for {picks[0].offer.capital:,.0f} would take {picks[0].offer.payback:.1f}."); say('Nothing is built.'); break
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:
             if not built: say('Nothing is built.')

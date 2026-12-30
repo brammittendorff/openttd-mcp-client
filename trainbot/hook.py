@@ -233,7 +233,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
 
     def sites(q, cargo, load):
         def f(blocked, n):
-            kind, free, _ = planner.masks(grid, blocked); got = strategy.industry_sites(c, grid, free, kind, q, near(q), n, cargo, load, tries=120, keep=12)
+            kind, free, _ = planner.masks(grid, blocked); got = strategy.industry_sites(c, grid, free, kind, q, near(q), n, cargo, load, tries=120, keep=12, far=load, slopes=True)
             for s in got: s.town = q['name']
             return got
         return f
@@ -266,6 +266,10 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
             own = (whole or {}).get(i['id']); L = min(L, own.length) if own else L
             name = f"{i['name']} - {j['name']}"; S = plan_line(c, grid, world.status, M, rt, sites(i, cargo, True), to_b, end, span, L, own)
             if isinstance(S, str): say(f'{name}: {S}'); continue
+            if not own:  # a station farther away reaches the source with one joined tile
+                kind, free, _ = planner.masks(grid, tiles_of(S['steps']))
+                if bad := strategy.put_feet(c, {'railtype': rt, 'steps': S['steps'], 'mainline': {'lanes': {}}, 'stations': S['sites'][:1]}, kind, free, cargo, i, j): say(f'{name}: {bad}'); continue
+                S['cost'] += strategy.FOOT * ('foot' in S['sites'][0])
             r = S['summary']; far = distance(S, world.stations); S['fits'] = L = min(r['length'], L); S['room'] = room = min(r['room'], busy.room(r, speed, L, (M.b if to_b else M.a) if shared else None))
             if room < 1: say(f'{name}: {busy.full}'); continue
             o = Option(cargo, i, j, S, [o for o in economy.offers(world, rt, cargo, amount, far, r['round_trip'] / 2, lambda double: S['cost'] if double else 10 ** 9, L, room)
@@ -359,6 +363,10 @@ class Hook(Worker):
         if not self.dry:
             ids = [station_at(self.c, s['tile'])['id'] for s in self.S['sites']]; self.S['dest'] = self.S['dest'] if len(ids) == 1 else ids[1]
             self.S['stations'] = [ids[0], self.S['dest']]; self._save()
+            if self.S['sites'][0].get('foot'):
+                import strategy
+                at = self.S.get('guest'); src = next((i['id'] for i in World(self.c).industries if i['name'] == at), None); pick, self.b.pick = getattr(self.b, 'pick', None), None
+                strategy.lay_feet(self.b, {'railtype': self.S['railtype'], 'steps': self.S['steps'], 'mainline': {'lanes': {}}, 'stations': self.S['sites'][:1]}, {'id': 0, 'stations': ids[:1], 'a': at, 'b': self.S['names'][-1], 'cargo': self.S['cargo'], 'src': src, 'dst': src}); self.b.pick = pick; self._save()
         return r
 
     def guests(self, vehicles, known=None):
@@ -406,7 +414,9 @@ class Hook(Worker):
 
     def drop(self):
         if self.guests(self.c.vehicles()): raise Halt('refused', 'this line has trains in a depot; they are never sold by the bot, so the branch stays. Sell them yourself first')
-        return super().drop()
+        r = super().drop(); foot = self.S['sites'][0].get('foot')
+        if foot and not self.dry and self.b._tile(foot)[0] >> 4 == 5 and any(s['id'] == self.S['stations'][0] for s in self.c.stations()): self.b._post({'name': 'clear', 'args': {'tile': list(foot)}})  # its joined tile
+        return r
 
 
 def towns(c, line):

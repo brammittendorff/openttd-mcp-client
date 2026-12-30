@@ -208,7 +208,7 @@ class FirstLine(unittest.TestCase):
         import gather, hook
         g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (45, 45), [(1, 160, 0)]), industry(2, "Plant", (125, 78), takes=[1])]); joined = []
         def options_(c, w_, main, ids, say, most, whole=None, goal=None):
-            at = next(i for i in g.works if i["id"] == ids[0]); return [type("O", (), {"cargo": 1, "src": at, "profit": 80_000, "capital": 40_000, "reason": "near", "offer": type("F", (), {"need": 40_000, "worth": 60_000})})] if not joined else []
+            at = next(i for i in g.works if i["id"] == ids[0]); return [type("O", (), {"cargo": 1, "src": at, "profit": 80_000, "capital": 40_000, "reason": "near", "offer": type("F", (), {"need": 40_000, "worth": 60_000, "net": 80_000, "capital": 40_000, "payback": .5})})] if not joined else []
         def build(c, o, state): joined.append(o.src["name"]); state["lines"].append({"id": 9, "state": "running", "src": o.src["id"], "dst": 2, "cargo": 1, "double": True, "hook": "h", "main": 1, "a": o.src["name"], "b": "Plant", "stations": [8, state["lines"][0]["stations"][1]], "expected": 1, "trains": 1, "train": {}}); strategy.save(state)
         for m, n, v in ((hook, "hook_options", options_), (hook, "hook", build), (gather, "widen", lambda *a: None)): old = getattr(m, n); setattr(m, n, v); self.addCleanup(setattr, m, n, old)
         self.start(g); q = strategy.load()["lines"]; self.assertEqual([(x["src"], x["dst"], bool(x.get("hook"))) for x in q], [(q[0]["src"], 2, False), (1 - q[0]["src"], 2, True)]); self.assertEqual(len(joined), 1)

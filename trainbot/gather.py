@@ -327,12 +327,13 @@ def join(c, state):
     """Hook the best open source of the same cargo onto a main line. True when one was built."""
     import strategy
     g = load(); refused = g.setdefault('refused', {}); world = World(c); day = strategy.day_of(world.status); taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - strategy.stranded(state['lines']); best = None
+    for k in [k for k, r in refused.items() if day - r['day'] >= (30 if r['how'] == 'money' else REFUSED) or r['how'] == 'money' and world.spendable >= r.get('need', 0)]: del refused[k]  # the money is there: ask again at once
+    rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), .5 * world.most_loan)
     for m in shared(state):
         f = config.DATA / f"mainline_{m['id']}.json"
         if not f.exists() or m['id'] in world.renewing: continue
         main = json.loads(f.read_text(encoding='utf-8')); key = lambda i: f"{i},{m['cargo']},{m['id']}"
         if set(main['built']) != {'out', 'back'}: continue
-        for k in [k for k, r in refused.items() if day - r['day'] >= (10 if r['how'] == 'money' else REFUSED)]: del refused[k]
         near = {i['id']: (i, a) for cargo, i, j, a in world.routes() if cargo == m['cargo'] and j['id'] == m['dst'] and (i['id'], cargo) not in taken and key(i['id']) not in refused}
         if not near: continue
         if not m.get('wide') and world.spendable > 5_000: m['wide'] = True; strategy.save(state); widen(c, state, m, w.log, 2, .15 * world.spendable); world = World(c)
@@ -343,17 +344,20 @@ def join(c, state):
                 if text.startswith(near[i][0]['name']): said[i] = text
         for i in ids: refused[key(i)] = {'day': day, 'how': 'no way', 'why': 'its branch could not be planned'}  # stands when planning breaks off, so no source waits forever
         save(g)
-        try: found = hook.hook_options(c, strategy.fast_only(world, strategy.pace(world, state, m)[0]), main, ids, note, JOINERS, goal=m['stations'][1])
+        try: found = hook.hook_options(c, strategy.fast_only(rich, strategy.pace(world, state, m)[0]), main, ids, note, JOINERS, goal=m['stations'][1])
         except Halt as h: w.log(f"{m['a']} - {m['b']} takes no other lines now: {h.reason}"); continue
         found = {o.src['id']: o for o in found if o.cargo == m['cargo']}
         for i in ids:
             o, why = found.get(i), said.get(i, 'no reason given')
-            if o and o.offer.need <= world.spendable and o.profit * strategy.patience(world) > o.capital:
+            pays = [x for x in getattr(o, 'offers', None) or [o.offer] if x.net * strategy.patience(world) > x.capital] if o else []; now = [x for x in pays if x.need <= world.spendable]
+            if now:
+                o.offer = max(now, key=lambda x: x.worth)  # the rest of its trains follow
                 refused.pop(key(i))
                 if best is None or o.offer.worth > best[0].offer.worth: best = o, m
                 continue
-            how = 'money' if (o and o.offer.need > world.spendable) or not o and 'not enough money' in why else 'poor' if o else 'no way'
-            refused[key(i)] = {'day': day, 'how': how, 'why': why}; w.log(f"{near[i][0]['name']} does not join {m['a']} - {m['b']} now: {why}")
+            how = 'money' if pays or not o and 'not enough money' in why else 'poor' if o else 'no way'; refused[key(i)] = {'day': day, 'how': how, 'why': why}
+            if pays: least = min(pays, key=lambda x: x.need); refused[key(i)].update(need=round(least.need), payback=round(least.payback, 2), a=near[i][0]['name'], main=m['id'], cost=round(least.capital), net=round(least.net)); why += f". {least.need:,.0f} is needed, there is {world.spendable:,.0f}"
+            w.log(f"{near[i][0]['name']} does not join {m['a']} - {m['b']} now: {why}")
     if not best: laid = second_lane(c, world, state, refused, day, taken); save(g); return laid
     save(g); o, m = best; w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
     try: hook.hook(c, o, state)
@@ -364,6 +368,15 @@ def join(c, state):
         g = load(); g.setdefault('refused', {})[f"{o.src['id']},{o.cargo},{m['id']}"] = {'day': day, 'how': 'no way', 'why': h.reason}; save(g); return False
     if sum(q['state'] == 'running' and q.get('stations', [0])[-1] == m['stations'][1] for q in state['lines']) >= 3 and not m.get('wider') and World(c).spendable > 20_000: m['wider'] = True; strategy.save(state); widen(c, state, m, w.log, PLATFORMS, .2 * World(c).spendable)
     return True
+
+
+def saving(state, world):
+    """The branch worth saving for: (payback with the wait, days, what), or None. It is preferred to a line of its own that pays back a little sooner."""
+    import strategy
+    daily = strategy.daily(world); open_ = {m['id'] for m in shared(state)}; taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}
+    rows = [(r['payback'] + days / 365, days, r) for k, r in load().get('refused', {}).items() if r['how'] == 'money' and r.get('need') and r['main'] in open_ and tuple(map(int, k.split(',')[:2])) not in taken
+            and daily > 0 and (days := max(0, r['need'] - world.spendable) / daily) <= strategy.SAVE]
+    return min(rows, key=lambda r: r[0], default=None)
 
 
 def step(c, state):
