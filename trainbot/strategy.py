@@ -15,7 +15,7 @@ import accept, builder, config, economy, lines, link, options, planner
 import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
-from world import World, is_town, remember
+from world import World, is_town, remember, stranded
 
 GOOD = .15        # a main line should earn at least this part of its price every year by itself
 STATE = config.DATA / 'play.json'
@@ -453,7 +453,7 @@ NEAR = 30         # tiles: a source this close to the main line can be hooked on
 def joining(world, state, main):
     """Ids of the sources without a line that could join a main line for the money there is, the most promising first."""
     lane = np.array([p[:2] for p in main['lanes']['out']]); ends = [s['tile'] for s in main['stations'][:2]]; rt = main['railtype']; best = {}
-    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}; price = state.get('track_price', 300)
+    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - stranded(state['lines']); price = state.get('track_price', 300)
     for g, i, j, amount in world.routes():
         if (i['id'], g) in taken or min(apart(j, {'tile': t}) for t in ends) > 25: continue
         away = int(np.abs(lane - np.array(i['tile'])).sum(1).min())
@@ -562,10 +562,10 @@ def open_line(world, choice, state):
 
 
 def orders(line, plan):
-    """Wait for a full load at the first station (not in a town, where people wait at both ends), pass the depot for service, unload at the other end."""
-    a, z = line['stations']; full = {} if isinstance(line['src'], str) else {'full_load': True}
+    """Wait for a full load at the first station, pass the depot for service, unload at the other end. Between towns the trains wait only where ratings.py found that it pays."""
+    a, z = line['stations']; full, end = ({'full_load': True} if i in (line.get('waits', []) if isinstance(line['src'], str) else [a]) else {} for i in (a, z))
     service = [] if cut_off(plan) else [{'name': 'order_service', 'args': {'tile': plan['stations'][0].get('service') or plan['stations'][0]['depot']}}]
-    return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z}}]
+    return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z} | end}]
 
 
 def keep_single(line, reason, state):
@@ -674,6 +674,7 @@ def watch(c, state, last):
             w.log(f"{q['a']} - {q['b']}: {trouble}. It gets no more trains; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
         if 'no income' in trouble and not config.STOP.exists() and accept.apart_from_source(c, world, q):
             options.ask(None, accept.widen, c, world, q, crew, day_of(s), True); save(state)
+        if not trouble and s['month'] == 1 and not config.STOP.exists(): options.ask(None, accept.strengthen, c, world, q, crew)
         if 'does not accept' in trouble and not config.STOP.exists():
             options.ask(None, accept.widen, c, world, q, crew, day_of(s))
             if q.get('refused') and q['dst'] in (goal := state.get('goals', {}).get(str(q['cargo']), [])): goal.remove(q['dst'])
@@ -1068,7 +1069,7 @@ def grow(c, state, memory):
     s = c.status()
     if s.get('paused'): return
     options.ask('stations', 'look', c, state)
-    options.ask('ratings', 'look', c, state)
+    if options.ask('ratings', 'look', c, state): memory.pop('looked', None)  # a rating falls fast: do not wait for the next look
     if renews(state): options.ask('renewal', 'step', c, state)
     elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
     options.ask('move', 'step', c, state); moved = options.ask('move', 'busy', default=set())
