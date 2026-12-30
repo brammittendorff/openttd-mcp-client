@@ -133,7 +133,9 @@ jobs:
       - name: Package
         run: python package.py
       - name: Smoke test of the package
-        run: python tests/smoke.py
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo loginctl enable-linger "$USER"; export XDG_RUNTIME_DIR=/run/user/$(id -u); sleep 3; fi
+          python tests/smoke.py --sign-in
         timeout-minutes: 30
       # Only after the smoke test: a release takes what is uploaded here.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

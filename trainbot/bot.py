@@ -86,6 +86,7 @@ if __name__ == '__main__':
     a = sys.argv[1:]
     if not a or a[0] not in ('status', 'towns', 'add', 'run', 'upkeep', 'watch', 'play') or (a[0] == 'add' and len(a) < 3): sys.exit(__doc__.replace('bot.cmd', 'bot' + config.CMD))
     config.DATA.mkdir(exist_ok=True)
+    if not config.WINDOWS: strategy.print = lambda *x, **k: print(*(str(t).replace('bot.cmd', 'bot.sh') for t in x), **k)   # its texts name the Windows command
     if a[0] == 'watch': sys.exit(watch.main('--again' in a))
     if watch.STOPPED.exists(): print('The keeper gave up earlier:', watch.STOPPED.read_text(encoding='utf-8'), file=sys.stderr)
     if not (w.H / 'queue.json').exists(): (w.H / 'queue.json').write_text('[]')

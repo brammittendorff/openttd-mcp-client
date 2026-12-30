@@ -1,7 +1,7 @@
 """Tests the ready-made Linux or macOS package from start to finish against a throwaway server on this computer (127.0.0.1 only).
 No other game or server is contacted. Windows has smoke.ps1.
 
-usage: python3 tests/smoke.py [ARCHIVE] [--game-port 3981] [--link-port 47981] [--seed 12345] [--dir DIR] [--keep]"""
+usage: python3 tests/smoke.py [ARCHIVE] [--game-port 3981] [--link-port 47981] [--seed 12345] [--dir DIR] [--keep] [--sign-in]"""
 import argparse, json, os, re, secrets, shutil, signal, socket, stat, subprocess, sys, tarfile, time, urllib.error, urllib.request
 from pathlib import Path
 
@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 a.add_argument("archive", nargs="?", type=Path); a.add_argument("--game-port", type=int, default=3981); a.add_argument("--link-port", type=int, default=47981)
 a.add_argument("--seed", type=int, default=12345); a.add_argument("--dir", type=Path, default=ROOT / "build"); a.add_argument("--keep", action="store_true")
+a.add_argument("--sign-in", action="store_true", help="also really turn on the start at sign-in for this user, and off again; for a computer that is thrown away")
 a = a.parse_args()
 archive = a.archive or next(ROOT.glob("openttd-trainbot-*.tar.gz"))
 GAME, ADMIN, MAP, LINK = a.game_port, a.game_port + 1, a.game_port + 2, a.link_port
@@ -240,7 +241,7 @@ def main():
     ok(read(P / "data" / "client" / "secrets.cfg") == player, "the bot kept its own key")
     # Like a new company in a real game: no limits in .env, so the bot looks at the world, borrows and builds a first line with trains.
     settings(password, 1)
-    r = tool("bot", "play", seconds=300); print("\n".join(r[1].splitlines()[-4:]))
+    r = tool("bot", "play", seconds=300); ok("bot.cmd" not in r[1], "texts name bot.sh"); print("\n".join(r[1].splitlines()[-4:]))
     ok(r[0] == 0, "bot.sh play says what it would do")
     r = tool("bot", "play", "--build", "--once", seconds=900); print("\n".join(r[1].splitlines()[-8:]))
     ok(r[0] == 0 and "track done" in r[1] and "trains done" in r[1], "bot.sh play --build builds a line and starts its trains")
@@ -277,6 +278,12 @@ def main():
     if shutil.which(check[0]):
         q = subprocess.run(check, capture_output=True, text=True); ok(q.returncode == 0, f"the system accepts {f.name} {(q.stdout + q.stderr)[-300:] if q.returncode else ''}")
     ok(tool("autostart", "--remove", "--folder", str(SRV))[0] == 0 and not f.exists(), "autostart.sh --remove removes it")
+    if a.sign_in:
+        r = tool("autostart"); ok(r[0] == 0, f"autostart.sh is accepted by the system: {r[1]}")
+        ok('"company": 0' in status('"company": 0')[1], "the system starts the keeper, and that brings the bot into its company")
+        r = tool("autostart", "--remove"); ok(r[0] == 0, f"autostart.sh --remove: {r[1]}")
+        ok(until(lambda: not [c for c in processes().values() if "bot.py" in c], 20), "the keeper is gone")
+        stop()
     print("SMOKE TEST PASSED")
 
 

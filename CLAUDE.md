@@ -24,9 +24,6 @@ A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows, 
    One town line instead: `bot.cmd add "A" "B" 6`, `bot.cmd run`, then `bot.cmd run --build`.
 5. Halt at once: create `data\STOP`. Stop the client: `stop.cmd`. Live map: `map.cmd`.
 
-`start.cmd` leaves a client running. A tool that captures its output through a pipe can wait until that client stops, so send the output to a
-file, or start it in the background.
-
 ## Layout
 
 | Path | What |
