@@ -276,6 +276,38 @@ def shared(state):
     return [q for q in state['lines'] if q['state'] == 'running' and q['double'] and not q.get('hook') and not q.get('trouble') and q['dst'] is not None and not isinstance(q['src'], str) and (q['id'] == state.get('main') or q['id'] in state.get('mains', []))]
 
 
+def singles(state):
+    """Freight lines with one lane, whose second lane can still be laid so that others can join."""
+    return [q for q in state['lines'] if q['state'] == 'running' and not q['double'] and not q.get('hook') and not q.get('no_double') and not q.get('trouble') and q['dst'] is not None and not isinstance(q['src'], str)
+            and not any(m['cargo'] == q['cargo'] and m['dst'] == q['dst'] for m in shared(state))]
+
+
+def second_lane(c, world, state, refused, day, taken):
+    """Lay the second lane of a single line when another source of its cargo would then pay for lane and branch. True when it was laid."""
+    import planner, strategy
+    best = None
+    for m in singles(state):
+        f = config.DATA / f"mainline_{m['id']}.json"
+        if not f.exists() or m['id'] in world.renewing or m['id'] in move.busy(): continue
+        main = json.loads(f.read_text(encoding='utf-8')); lane = np.array([p[:2] for p in main['lanes']['out']]); tile = state.get('track_price', 300)
+        for g, i, j, amount in world.routes():
+            key = f"{i['id']},{g},{m['id']}"
+            if g != m['cargo'] or j['id'] != m['dst'] or (i['id'], g) in taken or key in refused or (far := strategy.apart(i, j)) < 20: continue
+            off = int(np.abs(lane - np.array(i['tile'])).sum(1).min()); price = strategy.track_cost(m) + tile * (2.9 * off + 60)
+            pays = lambda w_: [o for o in economy.offers(w_, main['railtype'], g, amount, far, 1.15 * far, lambda double: price, main['train_length']) if o.double and o.net * strategy.patience(world) > o.capital]
+            if off <= hook.FAR and (now := [o for o in pays(world) if o.need <= world.spendable]):
+                o = max(now, key=lambda o: o.worth)
+                if best is None or o.worth > best[0]: best = o.worth, m, i
+                continue
+            rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), 10 * world.most_loan)
+            refused[key] = {'day': day, 'how': 'no way' if off > hook.FAR else 'money' if pays(rich) else 'poor', 'why': f"a second lane for {m['a']} - {m['b']} and a branch cost about {price:,.0f}"}
+    if not best: return False
+    _, m, i = best; w.log(f"{m['a']} - {m['b']} gets its second lane, so that {i['name']} can join it.")
+    m.update(state='building', doubling=True, double=True, trains=len(move.trains(world, m))); strategy.save(state); strategy.build(c, m, state)
+    if m['double'] and m['id'] not in state.setdefault('mains', []): state['mains'].append(m['id']); strategy.save(state)
+    return m['double']
+
+
 def held(state, src, cargo, dst):
     """Whether this source must not get a line of its own to this place: it can join a main line, or nobody has looked yet."""
     refused = load().get('refused', {})
@@ -285,6 +317,9 @@ def held(state, src, cargo, dst):
         if not f.exists() or set(json.loads(f.read_text(encoding='utf-8')).get('built', [])) != {'out', 'back'}: continue
         if r is None: return True
         if r['how'] == 'money' or r['how'] == 'poor' and dst == m['dst']: return True
+    for m in singles(state):
+        r = refused.get(f"{src},{cargo},{m['id']}")
+        if m['cargo'] == cargo and dst == m['dst'] and r and r['how'] == 'money': return True
     return False
 
 
@@ -319,9 +354,8 @@ def join(c, state):
                 continue
             how = 'money' if (o and o.offer.need > world.spendable) or not o and 'not enough money' in why else 'poor' if o else 'no way'
             refused[key(i)] = {'day': day, 'how': how, 'why': why}; w.log(f"{near[i][0]['name']} does not join {m['a']} - {m['b']} now: {why}")
-    save(g)
-    if not best: return False
-    o, m = best; w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
+    if not best: laid = second_lane(c, world, state, refused, day, taken); save(g); return laid
+    save(g); o, m = best; w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
     try: hook.hook(c, o, state)
     except Halt as h:
         if h.status in ('stopped', 'refused'): raise

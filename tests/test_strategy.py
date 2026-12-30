@@ -219,6 +219,13 @@ class FirstLine(unittest.TestCase):
         self.assertEqual((state["main"], state["goals"]), (1, {"1": [2]})); self.assertIn("track_price", state); self.assertEqual(g.loan, 300_000); self.assertGreaterEqual(g.money, 8000)
         self.assertEqual(json.loads((config.DATA / "line_1.json").read_text())["stations"][0]["length"], 7)
 
+    def test_a_single_line_gets_its_second_lane_when_another_source_can_join(self):
+        import gather, hook
+        g = self.single_line(); q = strategy.load()["lines"][0]; self.assertFalse(q["double"]); g.works.append(industry(7, "Mine C", (45, 45), [(1, 200, 0)])); g.money = 9_000
+        old = hook.hook_options; hook.hook_options = lambda *a, **k: []; self.addCleanup(setattr, hook, "hook_options", old); self.assertFalse(gather.join(g, strategy.load())); self.assertFalse(strategy.load()["lines"][0]["double"])
+        self.assertEqual(gather.load()["refused"][f"7,1,{q['id']}"]["how"], "money"); self.assertTrue(gather.held(strategy.load(), 7, 1, q["dst"])); gather.save({"groups": [], "asked": {}})
+        g.money = 400_000; self.assertTrue(gather.join(g, strategy.load())); q = strategy.load()["lines"][0]; self.assertEqual((q["state"], q["double"], strategy.load()["mains"]), ("running", True, [q["id"]]))
+
     def test_a_single_line_when_no_double_one_can_be_paid(self):
         g = Island(money=-160_000); self.start(g); self.assertFalse(any(x["double"] for x in strategy.load()["lines"])); self.assertNotIn("main", strategy.load())
 
