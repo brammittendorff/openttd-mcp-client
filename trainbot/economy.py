@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 TILES_A_DAY = .036          # per km/h: a train at 100 km/h covers 3.6 tiles a day
 HORIZON = 730               # days: money that starts coming in later than this is hardly worth waiting for
-TOWN_WAIT = True            # between towns, too, a train waits until it is full: so one is always loading, and the rating stays high
+TOWN_WAIT = False           # True: between towns every train waits until it is full. Off: ratings.py lets them wait only where people come fast enough
 PERIOD = 2.5                # days in one transit period of the cargo payment
 
 
