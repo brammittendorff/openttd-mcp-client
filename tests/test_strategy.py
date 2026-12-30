@@ -325,6 +325,19 @@ class FirstLine(unittest.TestCase):
         try: self.assertIsNone(strategy.again(g, world.World(g), d, False))
         finally: strategy.reserved = real
 
+    def test_no_line_is_begun_where_the_council_refuses_a_station(self):
+        self.apart(); self.addCleanup(strategy.ANGRY.clear)
+        g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; d = strategy.choose(g, world.World(g), self.said.append)[0][0]; keep, dry = g.cmd, strategy.lines.Pipe.estimate
+        x, y = d.plan["stations"][0]["tile"]; town = {"id": 3, "name": "Town", "population": 2000, "tile": [x, y], "supply": [], "rating": -910}; g.places = [town]; room = [98]; planted = []
+        strategy.lines.Pipe.estimate = lambda *a: {"failures": [], "cost": 1000, "unpriced": 0}; self.addCleanup(setattr, strategy.lines.Pipe, "estimate", dry)
+        def plant(c, w_, t, crew): n, room[0] = room[0], 0; planted.append(n); town["rating"] += 7 * n; return n
+        plant, accept.plant = accept.plant, plant; self.addCleanup(setattr, accept, "plant", plant)
+        g.cmd = lambda name, a, test=True: {"ok": False, "error": "local authority refuses to allow this"} if name == "station" and town["rating"] <= -200 else keep(name, a, test)
+        ask = lambda: strategy.again(g, world.World(g), d); had = len(g.posts); real, strategy.w.log = strategy.w.log, lambda *a: said.append(" ".join(map(str, a))); said = []; self.addCleanup(setattr, strategy.w, "log", real)
+        self.assertIsNone(ask()); self.assertIsNone(ask()); self.assertEqual((planted, sum("council" in s for s in said), len(g.posts)), ([98, 0], 1, had))  # trees once, said once, nothing built
+        town["rating"] = -190; self.assertIsNotNone(ask()); strategy.ANGRY.clear()
+        town["rating"], room[0] = -300, 20; self.assertIsNotNone(ask()); self.assertEqual(planted[2:], [20])  # here the trees were enough
+
     def test_a_kept_route_is_dropped_when_we_built_there_since(self):
         self.apart()
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; pick = lambda: strategy.choose(g, world.World(g), self.said.append)[0][0]
