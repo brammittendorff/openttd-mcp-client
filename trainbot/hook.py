@@ -67,17 +67,19 @@ def branch(net, site, M, to_b, over=.8, join_before=None, leave_after=None):
 
 
 class Own:
-    """The station of a line that exists already. Its branches leave and join the old track close to it, so nothing is built at the source."""
+    """The station of a line that exists already. Its branches leave and join the old track close to it, so nothing is built at the source.
+    far: how many tiles from the station they may do so; a line that already runs towards the main line uses its own track much longer."""
+    far = 70
 
     def __init__(self, info, line, first): self.town, self.info, self.line, self.first, self.length = info['town'], info, line, first, info['length']
 
     def branch(self, net, M, to_b, join_before=None, leave_after=None):
         O = self.line; ways = ('out', 'back') if self.first == O.a else ('back', 'out'); X, Y = (f'{M.id} out', f'{M.id} back') if to_b else (f'{M.id} back', f'{M.id} out'); x, y = net.lines[X], net.lines[Y]
         away, home = (net.lines[f'{O.id} {v}'] for v in ways)
-        off = [w for w in net.leave(f'{O.id} {ways[0]}', cost=1.5 * away['pos']) if away['pos'][w[5][1]] <= 70]
+        off = [w for w in net.leave(f'{O.id} {ways[0]}', cost=1.5 * away['pos']) if away['pos'][w[5][1]] <= self.far]
         one = off and net.link(f'{self.town} out', off, net.join(X, None, join_before, cost=.8 * (x['pos'][-1] - x['pos'])))
         if not one: return None
-        left = home['pos'][-1] - home['pos']; on = {k: v for k, v in net.join(f'{O.id} {ways[1]}', cost=1.5 * left).items() if left[v[1][1]] <= 70}
+        left = home['pos'][-1] - home['pos']; on = {k: v for k, v in net.join(f'{O.id} {ways[1]}', cost=1.5 * left).items() if left[v[1][1]] <= self.far}
         two = on and net.link(f'{self.town} in', net.leave(Y, leave_after, cost=.8 * y['pos']), on)
         return (one, two) if two and two['pos'][-1] >= net.L + 2 else None
 
