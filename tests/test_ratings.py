@@ -192,30 +192,37 @@ class Remedies(Base):
 
 
 class Waiting(Base):
-    def ends(self, g, state, trains, made):
-        out = [Explain.source(self, trains=trains, rating=50, made=n, heap=15, loading=.2, speed=10, load=40, trip=90) for n in made]
+    def ends(self, state, made, trains=4, load=50, trip=80):
+        out = [Explain.source(self, trains=trains, rating=50, made=n, heap=15, loading=.2, speed=14, load=load, trip=trip) for n in made]
         for s, i in zip(out, (7, 8)): s.station, s.line = i, state["lines"][0]
         return out
 
-    def test_trains_between_towns_wait_where_a_load_comes_in_time(self):
-        import strategy
-        g, state = Valley(), self.line(src="t3", dst="t4"); told = {}; real = g.cmd; w_ = world.World(g); q = state["lines"][0]
+    def client(self, g):
+        told, real = {}, g.cmd
         def cmd(name, a, test=True):
             if name != "order_load": return real(name, a, test)
-            if told.get(a["station"]): return {"ok": False, "error": "unknown"}  # shared by all trains
+            if told.get(a["station"], False) == a["full"]: return {"ok": False, "error": "unknown"}  # shared by all trains
             if not test: told[a["station"]] = a["full"]; g.today[2] += 1
             return {"ok": True, "cost": 0, "posted": not test}
-        g.cmd = cmd; o, = r.waiting(g, w_, state, self.ends(g, state, 3, (25, 20)), {}); self.assertEqual([e[0] for e in o.data["expect"]], [7, 8]); self.assertGreater(o.gain, 0); self.assertGreater(o.data["expect"][0][2], 65)
-        self.assertEqual(r.wait(g, o, state, w_), 0); self.assertEqual((told, q["waits"]), ({7: True, 8: True}, [7, 8])); self.assertEqual(r.waiting(g, w_, state, self.ends(g, state, 3, (25, 20)), {}), [])
-        plan = {"stations": [{"depot": [1, 1]}] * 2, "mainline": {}}; old, strategy.cut_off = strategy.cut_off, lambda p: False
-        try: self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q, plan)], [True, None, True]); q["waits"] = [8]; self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q, plan)], [None, None, True]); self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q | {"src": 0}, plan)], [True, None, None])
-        finally: strategy.cut_off = old
+        g.cmd = cmd; return told
 
-    def test_not_where_trains_would_queue_or_the_client_cannot(self):
-        g, state, why = Valley(), self.line(src="t3", dst="t4"), {}; w_ = world.World(g); real = g.cmd
-        g.cmd = lambda name, a, test=True: {"ok": True, "cost": 0} if name == "order_load" else real(name, a, test)
-        o, = r.waiting(g, w_, state, self.ends(g, state, 4, (45, 10)), why); self.assertEqual([e[0] for e in o.data["expect"]], [7]); self.assertIn("too few people", why[8][0])
-        g.cmd = lambda name, a, test=True: {"ok": False, "error": "unknown command"} if name == "order_load" else real(name, a, test); self.assertEqual(r.waiting(g, w_, state, self.ends(g, state, 3, (25, 20)), {}), [])
+    def test_a_small_town_does_not_keep_trains_from_a_large_one(self):
+        both = self.ends(self.line(src="t3"), (94, 17), 3, 40, 102); free, small = r.shuttle(both, 3, 40, 102, set()), r.shuttle(both, 3, 40, 102, {8})
+        self.assertLess(small[0][0], free[0][0] - 10); self.assertGreater(small[1][0], free[1][0] + 15); self.assertLess(sum(u for _, u in small), sum(u for _, u in free))
+        g, state = Valley(), self.line(src="t3", dst="t4"); self.client(g); why = {}; self.assertEqual(r.waiting(g, world.World(g), state, self.ends(state, (94, 17), 3, 40, 102), why), []); self.assertIn("would cost the other end more", why[7][0])
+
+    def test_trains_wait_where_the_line_gains_and_stop_when_it_does_not(self):
+        import strategy
+        g, state = Valley(), self.line(src="t3", dst="t4"); told = self.client(g); w_ = world.World(g); q = state["lines"][0]; far = lambda both: [setattr(s, "distance", 140) for s in both] and both
+        o, = r.waiting(g, w_, state, far(self.ends(state, (120, 80), 4, 80, 80)), {}); self.assertGreater(o.gain, 1000); self.assertEqual(r.wait(g, o, state, w_), 0); self.assertEqual((q["waits"], sorted(i for i, f in told.items() if f)), (o.data["waits"], o.data["waits"])); self.assertTrue(q["waits"])
+        plan = {"stations": [{"depot": [1, 1]}] * 2, "mainline": {}}; old, strategy.cut_off = strategy.cut_off, lambda p: False
+        try: q["waits"] = [8]; self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q, plan)], [None, None, True]); self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q | {"src": 0}, plan)], [True, None, None])
+        finally: strategy.cut_off = old
+        told[8] = True; o, = r.waiting(g, w_, state, far(self.ends(state, (250, 17), 3, 40, 102)), {}); self.assertNotIn(8, o.data["waits"]); r.wait(g, o, state, w_); self.assertFalse(told[8])
+
+    def test_an_older_client_cannot(self):
+        g, state = Valley(), self.line(src="t3", dst="t4"); both = self.ends(state, (120, 80), 4, 80, 80); [setattr(s, "distance", 140) for s in both]; real = g.cmd
+        g.cmd = lambda name, a, test=True: {"ok": False, "error": "unknown command"} if name == "order_load" else real(name, a, test); self.assertEqual(r.waiting(g, world.World(g), state, both, {}), [])
 
 
 class House(Base):
