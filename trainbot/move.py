@@ -152,6 +152,11 @@ def _step(c, state, m, q):
         gone = q.get('whole') and any(v['last_station'] == new['stations'][0] and v['load'] and not v['loading'] for v in mine)
         if gone or any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
         elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'nothing arrived over the main line')
+        elif q.get('whole') and new['stations'][0] == old['stations'][0] and not q.get('thinned'):
+            # Twelve old trains in the queue at the mine would keep the first new one waiting for most of a year. A few keep the old line going.
+            vs = trains(world, old); out = [v for v in vs if not v['load'] and not v['loading'] and not v['stopped'] and not v['to_depot']][:max(0, len(vs) - max(2, len(vs) // 4))]; b = strategy.crew(c, 0, 0)
+            for v in out: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            q['thinned'] = True; save(m); w.log(f"{old['a']}: {len(out)} of {len(vs)} old trains go to their depot, so that the new ones get their turn at the station")
         return
     if q['phase'] in ('changing', 'parking'):
         b = strategy.crew(c, 0, 0); left = [v for v in trains(world, old) if not (v['stopped'] and v['in_depot'])]

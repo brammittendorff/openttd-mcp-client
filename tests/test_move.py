@@ -103,6 +103,13 @@ class Moving(unittest.TestCase):
         self.g.pass_days(12); self.assertEqual((self.phase(), self.old()), ('changing', 'running'))
         new[0].update(load=50); self.g.pass_days(12); self.assertEqual((self.phase(), self.old()), ('trial', 'moving')); self.g.pass_days(150, 10_000); self.assertEqual((self.phase(), self.old()), ('done', 'moved'))  # less than before, but the whole counts
 
+    def test_old_trains_in_the_queue_make_room_at_a_shared_loading_station(self):
+        self.begin(); m = move.load(); m['moves'][-1]['whole'] = True; move.save(m); new = move.line(self.g.state, 3); new['stations'] = [OLD[0], NEW[1]]
+        for v in self.g.trains:
+            if v['stops'] == NEW: v.update(stops=new['stations'], load=0)
+        old = self.g.trains[0]; old['load'] = 0; self.g.trains += [dict(old, id=100 + i) for i in range(7)]; self.g.pass_days(6)
+        self.assertEqual((self.g.posts.count('to_depot'), self.old()), (6, 'running')); self.g.pass_days(30); self.assertEqual(self.g.posts.count('to_depot'), 6)
+
     def test_a_train_that_is_never_seen_empty_goes_with_its_load(self):
         self.begin(); self.g.pass_days(120); self.assertEqual((self.phase(), self.g.posts), ('trial', ['to_depot']))
 
