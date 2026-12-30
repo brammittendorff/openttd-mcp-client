@@ -452,7 +452,7 @@ def _fleet(c, q): return [v for v in c.vehicles() if v['primary'] and v['stops']
 
 def _forgotten(c, memory):
     """The safety net: a train that we stopped and nobody works on any more drives again. True when there was one."""
-    held = {i for j in memory['jobs'] if j['kind'] == 'rail' and j.get('stage') != 'engines' for i in j['lines']}; done = False
+    held = {i for j in memory['jobs'] if j['kind'] == 'front' or j['kind'] == 'rail' and j.get('stage') != 'engines' for i in j['lines']}; done = False
     if not memory['sent']: return False
     tick, vs = c.status()['tick'], [v for v in c.vehicles() if v['primary']]; _follow(vs, memory)
     for i, r in list(memory['sent'].items()):
@@ -512,7 +512,8 @@ def _work(c, job, memory, state, reserve):
     left = job['price'] * 1.25 + 5_000 - job['spent']
     if left < 0 and job['kind'] == 'trains': job['from'] = -10 ** 9; left = 0  # it became dearer than planned: what is replaced stays, and the rules for the game are taken back
     b = _crew(c, left, reserve); b.job, b.memory = job, memory
-    try: status = {'trains': _trains, 'rail': _rail}[job['kind']](c, b, job, memory, state)
+    import front
+    try: status = {'trains': _trains, 'rail': _rail, 'front': front.work}[job['kind']](c, b, job, memory, state)
     except Halt as h:
         status = h.status
         if job.get('last') != h.reason: job['last'] = h.reason; w.log('renewal halted:', status, h.reason)

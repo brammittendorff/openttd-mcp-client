@@ -201,6 +201,7 @@ def design(c, plan, which, longest=None, land=None):
     info, s = plan['stations'][which], c.status(); limits = s['limits']; longest = longest or limits['train_length']
     place = Place(info); land = land or Land(c, place); t = land[tuple(info['tile'])]
     if t[0] >> 4 != planner.STATION or t[2] not in {q['id'] for q in c.stations()}: raise NoRoom('our station is not there')
+    if info.get('front'): raise NoRoom('its points were moved, see front.py')
     if info.get('kind'):  # built earlier: the shape is fixed
         return {k: info[k] for k in ('kind', 'full_length', 'low', 'high', 'stages')}
     best = candidates(c, info, land, t[2], limits['station_spread'], longest)
