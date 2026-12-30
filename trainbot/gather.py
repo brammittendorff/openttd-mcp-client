@@ -244,6 +244,7 @@ def closures(c, state):
 
 # -- from the start: the same cargo joins before anything gets a line of its own ----
 JOINERS = 4        # sources that are really planned at one look
+BETTER = .7        # a source waits when another one, the time to save for it included, pays back in this share of its time
 REFUSED = 90       # days before a source that cannot join is asked again
 
 
@@ -368,7 +369,9 @@ def join(c, state):
             if pays: least = min(pays, key=lambda x: x.need); refused[key(i)] |= needs(least, near[i][0], m); why += f". {least.need:,.0f} is needed, there is {world.spendable:,.0f}"
             w.log(f"{near[i][0]['name']} does not join {m['a']} - {m['b']} now: {why}")
     if not best: laid = second_lane(c, world, state, refused, day, taken); save(g); return laid
-    save(g); o, m = best; w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
+    save(g); o, m = best; wait = saving(state, world)
+    if wait and wait[2]['a'] != o.src['name'] and wait[0] < BETTER * o.offer.payback: w.log(f"{o.src['name']} could join now, but {wait[2]['a']} pays back much faster and the money for it is there in about {wait[1]:.0f} days."); return False
+    w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
     try: hook.hook(c, o, state)
     except Halt as h:
         if h.status in ('stopped', 'refused'): raise

@@ -1225,7 +1225,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     if act and 'track_price' not in load():
         grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
-        if act and versus == math.inf and options.ask('gather', 'join', c, state): built += 1; continue
+        if act and versus == math.inf and options.ask('gather', 'join', c, state): built += 1; say('A source has joined a main line.'); continue
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]

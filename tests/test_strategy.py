@@ -219,6 +219,12 @@ class FirstLine(unittest.TestCase):
         self.assertEqual((state["main"], state["goals"]), (1, {"1": [2]})); self.assertIn("track_price", state); self.assertEqual(g.loan, 300_000); self.assertGreaterEqual(g.money, 8000)
         self.assertEqual(json.loads((config.DATA / "line_1.json").read_text())["stations"][0]["length"], 7)
 
+    def test_a_round_of_the_growth_loop_ends_well_after_a_source_joined(self):
+        import gather
+        g = self.two_mines(); left = [True]; real = strategy.choose; strategy.choose = lambda *a, **k: ([], "No line can be built with this money."); self.addCleanup(setattr, strategy, "choose", real)
+        for n, v in (("join", lambda c, state: bool(left and left.pop())), ("ready", lambda *a: False)): old = getattr(gather, n); setattr(gather, n, v); self.addCleanup(setattr, gather, n, old)
+        g.money = 60_000; strategy.grow(g, strategy.load(), {}); self.assertEqual(left, [])
+
     def test_a_single_line_gets_its_second_lane_when_another_source_can_join(self):
         import gather, hook
         g = self.single_line(); q = strategy.load()["lines"][0]; self.assertFalse(q["double"]); g.works.append(industry(7, "Mine C", (45, 45), [(1, 200, 0)])); g.money = 9_000
