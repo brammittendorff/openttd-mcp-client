@@ -1134,6 +1134,7 @@ def grow(c, state, memory):
             if q['double'] and 'main' not in state: state['main'] = q['id']; w.log(f"Main line: {q['a']} - {q['b']}. Everything that can be hooked on goes there.")
             if not isinstance(q['src'], str) and str(q['cargo']) not in state.get('goals', {}): set_goal(state, q['cargo'], q['dst'])
         save(state)
+    if options.ask('gather', 'ready', state, world) and options.ask('gather', 'join', c, state): looked_after(memory); return
     closed = shut(c, state)
     options.ask(None, rooms, c, world, state, memory)
     rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in train_options(world, state, closed) if not turned_down(world, memory, o)]

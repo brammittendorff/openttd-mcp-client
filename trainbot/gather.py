@@ -379,6 +379,11 @@ def saving(state, world):
     return min(rows, key=lambda r: r[0], default=None)
 
 
+def ready(state, world):
+    """Whether the money that a source waited for to join is there now."""
+    return bool((s := saving(state, world)) and s[1] <= 0)
+
+
 def step(c, state):
     """One piece of work: sell what is replaced, move the next source, or compare the lines of one cargo."""
     import strategy
