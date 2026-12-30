@@ -52,6 +52,11 @@ class Workless(base.Jams):
         self.other(); self.g.train(1, [10, 10], loading=True, last_station=1); self.rest(5, 40); self.goods(s1=(80, 0), s3=(50, 200)); self.days(6)
         self.assertEqual(self.names(), ['share_orders', 'start_stop']); self.assertEqual(self.g.trains[5]['stops'], [3, 4]); self.assertEqual(jams.parked(), set())
 
+    def test_not_more_than_fit_between_passing_places(self):
+        q = self.other(double=False, loops=[1]); self.g.train(1, [10, 10], loading=True, last_station=1).train(21, [60, 50], speed=60, stops=[3, 4], units=[[7, 1, 0], [9, 1, 60]], length=48).train(22, [70, 50], speed=60, stops=[3, 4], units=[[7, 1, 0], [9, 1, 60]], length=48)
+        self.rest(5, 40); self.goods(s1=(80, 0), s3=(50, 900)); self.days(6); self.assertNotIn('share_orders', self.names())  # three fit with one place
+        q['loops'] = [1, 2]; self.days(6); self.assertIn('share_orders', self.names())
+
     def test_not_to_a_line_where_it_cannot_work(self):
         self.g.train(1, [10, 10], loading=True, last_station=1); self.goods(s1=(80, 0), s3=(50, 200)); q = self.other(); f = self.dir / 'line_2.json'; whole = f.read_text(); plan = json.loads(whole)
         def tried(**k): self.g.sent.clear(); self.rest(5, 40, **k); self.days(3); return self.names()
