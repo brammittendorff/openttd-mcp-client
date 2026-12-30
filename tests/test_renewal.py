@@ -40,6 +40,9 @@ class Yard(Island):
         super().__init__(money=money, **kw)
         self.types, self.groups, self.rules, self.months, self.modern, self.gone, self.sold, self.date = {}, {500}, {}, 6, False, set(), [], 1; self.fast = {}; self.auto, self.limit, self.swaps = 0, 0, 0; self.halt = False
 
+    goods = [0, 85]  # waiting, and the rating
+    def stations(self): return [s | {"cargo": [[1, *self.goods, 0]]} for s in super().stations()]
+
     def catalogue(self):
         rows = [engine(1, "Slow", 64, 300, 8000, 800), engine(2, "Quick", 112, 1000, 15000, 2000), wagon(5, "Hopper", 1), wagon(6, "Log car", 7)]
         if self.modern:
@@ -254,6 +257,27 @@ class Renewal(unittest.TestCase):
         for v in self.g.veh.values(): v["load"] = 0
         def bought(c, b, q, mine, ready, job, memory, tick): job["count"]["1"] = had - 1; return old(c, b, q, mine, ready, job, memory, tick)  # one of them came after the work began
         renewal._surplus = bought; self.n = k + 1; self.play(o); self.assertEqual((len(self.healthy()), len(self.g.sold)), (k + 1, had - k - 1))
+
+    def test_no_train_is_too_many_while_the_line_needs_them(self):
+        renewal.FEWER = .5; g = self.g; g.modern = True; state = strategy.load(); q = state["lines"][0]; today = strategy.day_of(g.status())
+        look = lambda: renewal.look(g, world.World(g), state)[0]; few = lambda: any(renewal.Line.enough(a, *best[2:5], k) for a in [look()] for k in renewal.counts(self.n - 1))
+        best = look().fresh(0, 1); self.assertTrue(few())
+        for goods, added in (([0, 74], 0), ([500, 90], 0), ([0, 90], today - 300)):
+            g.goods, q["added"] = goods, added; self.assertFalse(few(), (goods, added)); self.assertEqual((look().fresh(0, 1) or [0] * 6)[5] in (0, self.n), True)
+        g.goods, q["added"] = [0, 90], today - 400; self.assertTrue(few())
+        g.works[0]["produces"][0][1] = 0; self.assertIsNone(look().fresh(0, 1)); self.assertFalse(few())  # nothing made, nothing sold
+
+    def test_no_extra_trains_while_a_job_wants_fewer(self):
+        g = self.g; g.goods = [3000, 40]; g.money = 3_000_000; state = strategy.load(); q = state["lines"][0]; q["added"] = 0; q["adds"] = []; w_ = world.World(g); w_.trains = w_.trains[:2]
+        buys = lambda: [o for o in strategy.train_options(w_, state) if o.data["line"] == q["id"]]; self.assertTrue(buys())
+        w_.wishes = {q["id"]: {"engine": q["train"]["engine"], "wagon": q["train"]["wagon"], "wagons": 1, "trains": 1}}; self.assertFalse(buys())
+        w_.wishes = {}; w_.midway = {q["id"]}; self.assertTrue(buys())  # far too little room cannot wait
+        cover = strategy.economy.cover; strategy.economy.cover = lambda *a: .7; self.addCleanup(setattr, strategy.economy, "cover", cover); self.assertFalse(buys())
+
+    def test_a_sale_is_called_off_when_the_rating_falls_meanwhile(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; self.assertLess(o.data["todo"]["1"]["trains"], self.n); wish = renewal._wish(o.data["todo"]["1"])
+        for v in self.g.veh.values(): v["load"] = 0
+        self.g.goods = [0, 60]; self.play(o); self.assertEqual((self.g.sold, len(self.healthy())), ([], self.n)); self.assertEqual({len(v["units"]) - 1 for v in self.healthy()}, {wish[2]})
 
     def test_trains_too_many_that_cannot_be_sold_stay(self):
         renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; wish = renewal._wish(o.data["todo"]["1"]); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)

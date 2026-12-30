@@ -43,6 +43,8 @@ SLOW = 20         # seconds to wait for a batch of commands
 CROWD = .5        # what one more train on the track costs the others, as a part of its running costs
 FILL = 25         # days in which a longer train must fill
 MORE = 1.7        # so many times as long at once, or one wagon more
+GOOD = 75         # percent: with a lower rating at a station of the line no train is one too many
+LATELY = 365      # days after an extra train in which none is sold
 SPARE = 1.25      # fewer trains must be able to carry this much more than there is
 FEWER = .5        # smallest part of the trains of a line that longer ones may replace all of them with, at once
 DEPOT_ORDER = 1   # every line: load, pass the depot, unload
@@ -120,13 +122,28 @@ def fills(trains, n0, n, load, a_day, heap, before, after, meets=0):
     return (trains > 1 or there) and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load or there) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
 
 
+def loads(q, stations):
+    """[cargo, waiting, rating, ...] at each station where the line loads: between towns that is at both ends."""
+    return [g for i in q['stations'][:1 + isinstance(q['src'], str)] for s in stations if s['id'] == i for g in s.get('cargo', ()) if g[0] == q['cargo']]
+
+
+def tight(q, rows, trains, status):
+    """Why none of its trains is one too many, whatever paper says, or None. rows: loads()."""
+    if not rows: return 'nothing known about its cargo'
+    if (low := min(g[2] for g in rows)) < GOOD: return f'a rating of {low}%'
+    if (heap := max(g[1] for g in rows)) >= max((v['room'] for v in trains), default=1): return f'{heap} waiting'
+    if status['year'] * 365 + status['month'] * 30 + status['day'] - max([q.get('added', -10 ** 9), *q.get('adds', [])]) < LATELY: return 'a train bought in the last year'
+    return None
+
+
 class Line:
     """A running line with its trains and what it takes to judge them."""
     def __init__(self, world, q, specs, railtype):
         self.q, self.world, self.specs, self.railtype, self.plan = q, world, specs, railtype, _plan(q)
         rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
         self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = self.plan['stations'][0]['length'] * 16
-        lies, self.rating = next(((g[1], g[2] or 50) for s in world.stations if s['id'] == q['stations'][0] for g in s.get('cargo', ()) if g[0] == q['cargo']), (0, 50)); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
+        rows = loads(q, world.stations); self.tight = tight(q, rows, self.trains, world.status)
+        lies, self.rating = max((g[1] for g in rows), default=0), min((g[2] or 50 for g in rows), default=50); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
         self.most = q.get('most', 99)  # ratings.py found that longer trains did harm here
         self.paces, self.short = {}, lies if lies >= 3 * full > 0 else None
         src = next((i for i in world.industries if i['id'] == q['src']), None)
@@ -185,7 +202,7 @@ class Line:
     def fresh(self, railtype, real, years=PAYBACK, rebuild=False):
         """The best other train for this line: (extra profit, price, engine, wagon, wagons, trains), or None. rebuild: nothing of the old train can stay."""
         e0, g0, n0 = self.usual
-        if g0 is None or not self.trains: return None
+        if g0 is None or not self.trains or not self.made: return None  # without cargo every plan is only cheaper than the last
         now, k0, best = self.net(e0, g0, n0, real), len(self.trains), None; ks = [k0] if rebuild else counts(k0)
         keep = [g0] if usable(g0, railtype) and g0['for_sale'] else []; new = self.cars(railtype)
         for g in keep + ([new] if new and new is not g0 else []):
@@ -230,7 +247,7 @@ class Line:
     def enough(self, e, g, n, k):
         """Can k such trains do with fewer what all of them do now, with room to spare? Without it no train waits at the source, its rating falls and with it the cargo."""
         if k >= len(self.trains): return True
-        if self.made and economy.cover(takes(self.world, self.cargo, e, g, n, k, self.distance), self.made) < 1: return False
+        if self.tight or not self.made or economy.cover(takes(self.world, self.cargo, e, g, n, k, self.distance), self.made, 1) < 1: return False
         can = lambda *t: yearly(self.world, self.cargo, *t, self.distance, 10 ** 9)[0]; now = can(*self.usual, len(self.trains))
         return can(e, g, n, k) >= min(now, SPARE * yearly(self.world, self.cargo, e, g, n, k, self.distance, self.made)[0]) if self.short is None else can(e, g, n, k) >= now
 
@@ -252,6 +269,13 @@ def look(c, world, state):
     specs = {e['id']: e for e in c.call('engines', all=True)['engines']}
     types = c.call('railtypes', list=[q_plan['stations'][0]['tile'] for q_plan in map(_plan, qs)])['types']
     found = [Line(world, q, specs, t[1]) for q, t in zip(qs, types) if t and t[0] and q['cargo'] in world.cargos]
+    if any(isinstance(a.q['src'], str) for a in found):  # what the towns really gave says more than the guess from the year the line was built
+        import ratings
+        near = {}
+        for s in ratings.sources(c, world, state):
+            if s.made: near.setdefault(s.line['id'], []).append(s.made)
+        for a in found:
+            if isinstance(a.q['src'], str) and a.q['id'] in near: a.made = sum(near[a.q['id']]) / len(near[a.q['id']])
     long = {}  # the platforms at both ends count: a hooked line ends at the station of another line
     for q in qs:
         for i, p in zip(q['stations'], _plan(q)['stations'][:1 if q.get('hook') else 2]): long[i] = min(long.get(i, 99), p['length'])
@@ -659,6 +683,13 @@ def _surplus(c, b, q, mine, ready, job, memory, tick):
     i = str(q['id']); t = job['todo'][i]; gone = job.setdefault('gone', {}); sent = memory['sent']
     more = max(0, len(mine) - job['count'].get(i, len(mine)) + gone.get(i, 0)) if 'trains' in t else 0; goal = t.get('trains', len(mine)) + more; over = len(mine) - goal
     if over <= 0 or len(ready) < goal: return False
+    if why := tight(q, loads(q, c.stations()), mine, c.status()):  # looked at again now: the plan may be years old
+        kind = why.strip('0123456789% ')
+        if t.get('kept') != kind: t['kept'] = kind; w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many on paper, but there is {why}, so none is sold")
+        _follow(mine, memory); held = [v for v in ready if str(v['id']) in sent]
+        for v in held:
+            if v['stopped'] and v['in_depot']: _go(b, v['id'], memory)
+        return bool(held) and len(ready) == len(mine)  # one may still be on its way to the depot
     since = t.setdefault('ready', tick)
     if tick - since > 365 * DAY:
         t['trains'] = len(mine) - more; save(memory); w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they stay"); return False
