@@ -10,6 +10,7 @@ import os
 import builder
 import config
 import jams
+import routes
 
 DAY, YEAR = 74, 365 * 74      # ticks
 STILL_DAYS, LOST_DAYS = 90, 200
@@ -116,7 +117,11 @@ def run(client, fix, log=print):
         try:
             v = b._vehicle(vid)
             if v and v["stopped"] and v["tile"] == state["trains"][str(vid)]["here"][0]:
-                b._start(vid)
+                if not v.get("in_depot"):
+                    b._start(vid)
+                elif not routes.wake(client, b, v):
+                    log(f"train {vid} stays in its depot: none of its stations can be reached from there")
+                    continue
                 log(f"started train {vid}")
         except builder.Halt as h:
             if h.status != "failed" and b.posted == posted:  # halted before anything was sent
