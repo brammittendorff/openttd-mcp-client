@@ -16,7 +16,7 @@ Only use the bot on servers where the owner and the other players are fine with 
 
 You need 64-bit Windows 10 or 11. Nothing else has to be installed: Python, the game client and its graphics are in the zip.
 
-> There is no release yet, so there is nothing to download. Until there is one, use [Build it yourself](#build-it-yourself).
+Releases are early test versions, marked *Pre-release* on the releases page.
 
 1. Download `openttd-trainbot-win64.zip` from the [releases page](https://github.com/brammittendorff/openttd-mcp-client/releases).
 2. Unpack it in a folder of your own, for example `C:\Games`. Do not run it from inside the zip.
