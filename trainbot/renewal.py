@@ -192,15 +192,20 @@ def options(c, state, years=PAYBACK):
         if a.q['id'] in busy or a.q.get('trouble'): continue
         best, e0, n0 = a.fresh(a.railtype, real, years), a.usual[0], a.usual[2]; old = sum(map(worn, a.trains))
         if old and swims and (new := best or a.successor(a.railtype, real)) and any(worn(v) and v['engine'] != new[2]['id'] for v in a.trains):  # one that keeps its type is renewed by the game itself
-            gain, price, e, g, n = new
+            gain, price, e, g, n = new; keep = []
+            if not best:  # nothing earns more, so the good trains among them stay as they are
+                bad = {v['engine'] for v in a.trains if worn(v)}; keep = sorted({v['engine'] for v in a.trains if a.specs[v['engine']]['for_sale']} - bad)
+                price = sum(a.change(v, e, g, n, False) for v in a.trains if v['engine'] not in keep)
             out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {old} of {len(a.trains)} trains are worn out. {e['name']} with {n} {g['name']} instead of {e0['name']} with {n0}", price, gain, a.days,
-                              data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}}, must=True))
+                              data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n, 'keep': keep}}}, must=True))
         elif best:
             gain, price, e, g, n = best
             out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {len(a.trains)} x {e['name']} with {n} {g['name']} instead of {e0['name']} with {n0}", price, gain, a.days,
                               data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n}}}))
         wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL)]
-    save(memory); return out + rails(c, world, lines, wanted, busy, memory['real'], years, state, memory['refused'])
+    save(memory); wired = rails(c, world, lines, wanted, busy, memory['real'], years, state, memory['refused'], {o.data['lines'][0]: o for o in out})
+    under = {i for o in wired if o.data['railtype'] == ELECTRIC for i in o.data['lines']}  # these get their new trains together with the wire
+    return [o for o in out if o.data['lines'][0] not in under] + wired
 
 
 def heir(a, real):
@@ -271,8 +276,9 @@ def piece_price(c, net, target, busy=()):
     return max(cost.values(), default=0)
 
 
-def rails(c, world, lines, wanted, busy, known, years, state, refused):
-    """Whole networks that would earn more on other rails."""
+def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=()):
+    """Whole networks that would earn more on other rails. plain: {line: what better trains on the old rails would do}. The wire must beat that,
+    with every price spread over fifteen years, else a network would be converted for what the next diesel does as well."""
     good = {}
     for a, t, real in wanted:  # cheap test first: would better trains alone pay, without the track?
         best = a.fresh(t, real, years, rebuild=t != ELECTRIC)
@@ -294,25 +300,29 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused):
             for b in mine:
                 real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, years, rebuild=t != ELECTRIC)
                 if not best and t != ELECTRIC: break  # this line would have to come along at a loss
+                if not best and t == ELECTRIC and b.q['id'] in plain: best = b.successor(t, real)  # worn out anyway
                 if best: gain += best[0]; price += best[1]; todo[str(b.q['id'])] = {'engine': best[2]['id'], 'wagon': best[3]['id'], 'wagons': best[4]}; names.append(best[2]['name'])
                 if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * (3 * b.days + 30) / 365  # measured: until the last train is in
             else:
-                if gain > (price + idle) / years:
+                rest = [plain[b.q['id']] for b in mine if b.q['id'] in plain] if t == ELECTRIC else []
+                if gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
-                                      f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}))
+                                      f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest)))
     return out
 
 
 def hindrance(world, net, mine, target, state):
     """Why these rails cannot be converted, or None. mine: the lines on them that would be converted together."""
     known = [b.q['stations'] for b in mine]; ids = {b.q['id'] for b in mine}
+    if any('job' in n for i, n in stations.notes().items() if int(i) in net.stations): return 'a station on them is being rebuilt'
+    if target == ELECTRIC:  # every train runs on under the wire, so only work that is going on right now stands in the way
+        if any(S['state'] in ('linking', 'switching', 'returning', 'building') and _touches(S, net) for S in _merges()): return 'a branch on them is being built'
+        return next((f"{q['a']} - {q['b']} is on them too and is being built" for q in state['lines'] if q['state'] == 'building' and any(tuple(p['tile']) in net.tiles for p in _tracks(q))), None)
     if any(v['stops'] not in known for v in world.trains if set(v['stops']) & set(net.stations) or tuple(v['tile']) in net.tiles): return 'other trains use them too'
     for q in state['lines']:  # one that is not finished, has trouble or has no trains yet would be left behind on the old rails
         if q['id'] not in ids and (set(q.get('stations') or ()) & set(net.stations) or any(tuple(p['tile']) in net.tiles for p in _tracks(q))): return f"{q['a']} - {q['b']} is on them too and is not running"
     if any(b.q.get('trouble') for b in mine): return 'one of the lines on them has trouble'
     if any(S['state'] not in ('planned', 'dropped', 'on_trunk') and _touches(S, net) for S in _merges()): return 'a branch on them is not finished'
-    if any('job' in n for i, n in stations.notes().items() if int(i) in net.stations): return 'a station on them is being rebuilt'
-    if target == ELECTRIC: return None
     if net.crossing: return 'there is a level crossing'
     if any(v.get('orders', 3) != 3 for b in mine for v in b.trains): return 'not every train passes a depot by its orders'
     parks = {b.q['id']: tuple(park(b.plan['stations'][0])) for b in mine}
@@ -540,7 +550,7 @@ def _trains(c, b, job, memory, state):
     for q in state['lines']:
         i = str(q['id'])
         if i not in job['todo']: continue
-        wish = _wish(job['todo'][i]); rest = jams.parked(); mine = [v for v in _fleet(c, q) if v['id'] not in rest]; job['count'].setdefault(i, len(mine)); wrong = [v for v in mine if not _right(v, wish, kinds)]
+        wish = _wish(job['todo'][i]); rest = jams.parked(); mine = [v for v in _fleet(c, q) if v['id'] not in rest and v['engine'] not in job['todo'][i].get('keep', ())]; job['count'].setdefault(i, len(mine)); wrong = [v for v in mine if not _right(v, wish, kinds)]
         price = lambda v: (v['engine'] != wish[0]) * kinds[wish[0]]['cost'] + sum(u != wish[1] for u in _cars(v, kinds)) * kinds[wish[1]]['cost']
         was = job.setdefault('old', {}).get(i, {}); now = {str(v['id']): [price(v), v['value'] if v['engine'] != wish[0] else 0] for v in wrong}
         for k in was.keys() - now.keys(): job['spent'] += was[k][0]; job['sold'] = job.get('sold', 0) + was[k][1]; w.log(f"renewal: {q['a']} - {q['b']}: train {k} is replaced, {len(wrong)} to go")
@@ -569,10 +579,10 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
         else: w.log(f"renewal: {q['a']} - {q['b']}: train {v['id']} has {wish[2]} wagons now")
         _go(b, v['id'], memory)
     if job.get('tries', 0) > 3: return
-    free = max(1, len(mine) // 3) - sum(r['line'] == q['id'] for r in sent.values())
+    free = max(1, len(mine) // 3) - sum(r['line'] == q['id'] for r in sent.values()); ids = {v['id'] for v in mine}
     for v in _fleet(c, q):
         if free <= 0: break
-        if str(v['id']) in sent or v['stopped'] or v['id'] in rest or _is(v, wish, kinds): continue
+        if str(v['id']) in sent or v['stopped'] or v['id'] in rest or v['id'] not in ids or _is(v, wish, kinds): continue
         if _passes_depot(v, plan): free -= _send(b, v, q['id'], memory, tick)
 
 
@@ -623,7 +633,7 @@ def _rail(c, b, job, memory, state):
     if job.get('stage') == 'engines': return _trains(c, b, job, memory, state)
     grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])) if t == ELECTRIC or job.get('stage') or _all_in(c, qs, plans) else None
     if t == ELECTRIC:
-        net = network(c, grid, plans[qs[0]['id']]['stations'][0]['tile']); _convert(c, b, net, net.tiles, t); _relabel(qs, t, net)
+        net = network(c, grid, plans[qs[0]['id']]['stations'][0]['tile']); _convert(c, b, net, net.tiles, t); _relabel([q for q in state['lines'] if q in qs or any(tuple(p['tile']) in net.tiles for p in _tracks(q))], t, net)
         job.update(stage='engines', **{'from': c.status()['tick']}); save(memory); return _trains(c, b, job, memory, state)
     parks = {q['id']: list(park(plans[q['id']]['stations'][0])) for q in qs}
     rows = lambda: {q['id']: [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']] for q in qs}

@@ -1113,7 +1113,7 @@ def grow(c, state, memory):
     if rich:  # one look takes a month of the game: all good trains at once, then one piece of building on the lines there are, then new lines
         found = [o for o in found if o not in more]; busy = {o.data['line'] for o in done}; one = 0
         for o in sorted(found, key=lambda o: o.payback):
-            lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.kind == 'better trains'
+            lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.kind in ('better trains', 'better rails')  # neither keeps anything else waiting
             if o.payback >= limit_for(world, o) or o.price * 1.03 + 1_000 > World(c).spendable or lines & busy or not trains and one: continue
             if attempt(c, o, state, memory): done.append(o); busy |= lines; one += not trains
         quiet = []; world = World(c)

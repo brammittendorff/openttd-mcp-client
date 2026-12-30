@@ -146,7 +146,10 @@ class Renewal(unittest.TestCase):
         running = [v for v in self.g.veh.values() if v["primary"] and v["stops"] == self.line["stations"]]
         self.assertGreaterEqual(len(running), self.n); return running
 
-    def options(self, kind="better trains"): return [o for o in renewal.options(self.g, strategy.load()) if o.kind == kind]
+    def options(self, kind="better trains"):
+        gone = self.g.gone; self.g.gone = gone | ({12} if kind == "better trains" else set())  # with that one for sale the wire is the better choice
+        try: return [o for o in renewal.options(self.g, strategy.load()) if o.kind == kind]
+        finally: self.g.gone = gone
     def old(self):
         for v in self.g.veh.values(): v["age"] = 6900
     def names(self): return [n for n, _ in self.g.posts]
@@ -166,6 +169,17 @@ class Renewal(unittest.TestCase):
         for v in self.g.veh.values(): v.update(profit_last=-500, age=4000, reliability=0)
         self.assertFalse([o for o in self.options() if o.must]); self.g.money = 30_000_000; o = self.options()[0]; self.assertEqual((o.must, o.payback), (True, 0)); self.play(o)
         self.assertNotIn(self.line["train"]["engine"], {v["engine"] for v in self.healthy()}); self.assertFalse([o for o in self.options() if o.must])
+
+    def test_good_trains_stay_when_a_worn_out_one_beside_them_is_replaced(self):
+        self.g.modern = True; self.g.money = 30_000_000; vs = list(self.g.veh.values()); bad = vs[0]["engine"]; self.g.gone = {bad}
+        for v in vs: v.update(profit_last=-500)
+        for v in vs[1:]: v["engine"] = 3; v["units"][0][0] = 3
+        vs[0].update(age=7100); o = self.options()[0]; self.assertTrue(o.must)
+        if o.data["todo"]["1"]["keep"]: self.play(o); self.assertEqual({v["engine"] for v in vs[1:]}, {3}); self.assertNotIn(bad, {v["engine"] for v in self.healthy()})
+
+    def test_the_wire_takes_the_place_of_better_trains_for_the_same_line(self):
+        self.g.modern = True; self.g.money = 30_000_000; kinds = [(o.kind, o.data.get("railtype")) for o in renewal.options(self.g, strategy.load())]
+        self.assertIn(("better rails", renewal.ELECTRIC), kinds); self.assertNotIn(("better trains", None), kinds)
 
     def test_a_young_train_that_is_due_for_service_is_not_worn_out(self):
         self.assertFalse(renewal.worn({"age": 900, "max_age": 7000, "reliability": 5})); self.assertTrue(renewal.worn({"age": 7100, "max_age": 7000, "reliability": 80}))
