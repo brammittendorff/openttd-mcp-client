@@ -292,6 +292,11 @@ def act(c, m, j, d, V, rows, state, tick):
         j['tried'].append('repair'); j['acted'] = tick; save(m); done = [t for q in state['lines'] if q['id'] in d['lines'] and (t := repair(c, q, state))]
         for text in done: w.log('jam:', text)
         if done: j['rest'] = tick + (90 * DAY if d['kind'] == 'broken' else 0); return  # a train is lost until it has found its station
+    if d['kind'] == 'broken' and (stray := [i for i in d['trains'] if i in V and V[i]['lost'] and f'other end {i}' not in j['tried']]):
+        # Its track is complete, but not from where it is: the nearest depot can lie on the branch of another line, which leads to only one of its two stations.
+        j['tried'] += [f'other end {i}' for i in stray]; j['acted'] = tick; j['rest'] = tick + 90 * DAY; save(m); b = crew(c)
+        done = [i for i in stray if b._post({'name': 'skip_to', 'args': {'vehicle': i, 'position': next_stop(V[i])}}).get('ok')]
+        w.log(f"jam: trains {', '.join(map(str, done))} of {line['a']} cannot reach their next station from there and drive to the other one first"); return
     if d['kind'] == 'broken' or len(j['tried']) >= TRIES + ('repair' in j['tried']): todo = []
     else: todo = [o for o in options(d, V, rows, state) if o[0] not in j['tried']]
     b = crew(c)

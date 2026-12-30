@@ -20,7 +20,7 @@ from bridge_client import BridgeError
 from builder import Halt
 from world import stranded
 
-PROVIDERS = ['stations', 'renewal', 'move', 'ratings']
+PROVIDERS = ['stations', 'longer', 'renewal', 'move', 'ratings']
 
 
 @dataclass
