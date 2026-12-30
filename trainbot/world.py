@@ -36,6 +36,12 @@ def usual(industry, cargo):
 def is_town(place): return isinstance(place['id'], str)
 
 
+def stranded(lines):
+    """(source, cargo) of lines whose destination takes nothing any more and that no other line of ours serves: those need a new one."""
+    dead = lambda q: bool(q.get('trouble') and q.get('refused')); live = {(q['src'], q['cargo']) for q in lines if q['state'] != 'given up' and not dead(q)}
+    return {(q['src'], q['cargo']) for q in lines if q['state'] == 'running' and dead(q)} - live
+
+
 class World:
     """One look at the game. Take a new one before every decision."""
 
@@ -118,11 +124,13 @@ class World:
     def routes(self):
         """(cargo, producing industry, accepting industry or town, amount a month that nobody carries yet)."""
         towns = [p for p in self.places().values() if is_town(p)]
+        f = config.DATA / 'play.json'; lost = stranded(json.loads(f.read_text(encoding='utf-8'))['lines']) if f.exists() else ()
         f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
         for i in self.industries:
             if i['platform']: continue
             for cargo, made, carried in i['produces']:
                 if i.get('turns'): made = min(made, sum(known.get(f"{i['id']} {cargo}", [])) / 12)  # months before the first delivery count as nothing
+                if (i['id'], cargo) in lost: carried = 0  # its trains only move it to and fro
                 if made <= carried or self.cargos[cargo]['town']: continue
                 for j in self.industries:
                     if j is not i and cargo in j['accepts'] and not j['platform']: yield cargo, i, j, made - carried
