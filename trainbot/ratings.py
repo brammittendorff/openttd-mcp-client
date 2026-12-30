@@ -187,6 +187,18 @@ def tell(found, today):
 
 
 # -- remedies -----------------------------------------------------------------
+def costs_house(c, world, town):
+    """The station that might stop accepting what we bring when this statue is built, or None. The game takes open land among the 25 tiles in
+    the middle of the town, and without that it tears down the house nearest to it, which can be the one a station needs."""
+    (x, y), size = town['tile'], world.status['map']; ox, oy = max(1, x - 2), max(1, y - 2)
+    if any(q[0] >> 4 in (0, 4) and not (len(q) > 7 and q[7] & 16) for q in c.tiles(ox, oy, min(size[0] - 1 - ox, 5), min(size[1] - 1 - oy, 5))): return None  # 16: too steep
+    near = [s for s in world.stations if abs(s['tile'][0] - x) + abs(s['tile'][1] - y) < 40 and any(g[3] for g in s['cargo'])]
+    for s, area in zip(near, c.call('catchment', list=[[*s['tile'], s['w'], s['h']] for s in near])['areas'] if near else ()):
+        for cargo, _, _, taken in s['cargo']:
+            if taken and area['accepts'].get(str(cargo), 0) < 16: return s['name']  # 8 is needed and one house gives up to 8
+    return None
+
+
 def statues(c, world, found):
     """One statue helps every station of its town, for good. The game asks for no good name with the town, only for the money and a tile near its middle."""
     from options import Option
@@ -198,6 +210,7 @@ def statues(c, world, found):
         if gain <= 0: continue
         test = c.cmd('statue', {'town': town['id']}, test=True)
         if not test.get('ok'): continue  # no money, no room in the middle, or a town that does not want us
+        if costs_house(c, world, town): continue  # a house would go that a station needs
         out.append(Option('statue', f"a statue in {town['name']}: 10% more rating for {', '.join(s.name for s in mine)}, {sum(x for _, x, _ in rows):,.0f} more cargo a year", test['cost'], gain - test['cost'] * world.limits['interest'] / 100, 30,
                           'ratings', {'line': f"statue {town['id']}", 'town': town['id']}))
     return out
