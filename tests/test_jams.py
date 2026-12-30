@@ -292,6 +292,18 @@ class Jams(unittest.TestCase):
                 if v['stopped'] is False and v['in_depot']: v.update(in_depot=False, order=2, tile=[60, 10], speed=90); starts.append(self.g.tick // DAY)
         self.assertEqual(self.names().count('to_depot'), 3); self.assertEqual(len(starts), 3); self.assertGreaterEqual(min(b - a for a, b in zip(starts, starts[1:])), 4); self.assertEqual(jams.load()['held'], {})
 
+    def test_holding_trains_back_never_makes_the_round_longer(self):
+        plan = json.loads((self.dir / 'line_1.json').read_text(encoding='utf-8')); straight = jams.trip(self.line, [80]); plan['stats']['distance'] = 300
+        plan['mainline'] = {'lanes': {'out': [[0, 0, 0, 1, 0]] * 400}}; plan['stations'] = [{'length': 5, 'depot': [13, 10]}] * 2; (self.dir / 'line_1.json').write_text(json.dumps(plan))
+        self.assertAlmostEqual(jams.way(plan), 217); self.assertGreater(jams.trip(self.line, [80]), straight)  # 400 diagonal pieces are 200 tiles
+        for i in range(1, 5): self.g.train(i, [12, 12], order=1, load=60, last_station=1)
+        for i in range(1, 5): self.g.trains[i].update(stopped=True, in_depot=True)
+        m = {'spacing': {'1': {'on': 1, 'last': 0, 'seen': [], 'slow': {}}}, 'speeds': {'7': 80}, 'held': {str(i): {'line': 1, 'since': i} for i in range(1, 5)}}; starts = []
+        for day in range(400, 700):
+            V = {v['id']: v for v in self.g.vehicles()}; n = self.names().count('start_stop'); jams.gaps(self.g, m, V, self.state, day * DAY)
+            if self.names().count('start_stop') > n: starts.append(day)
+        drive = 2 * 217 / (.036 * 80 * .9) + 8; self.assertEqual(len(starts), 4); self.assertLessEqual(4 * (starts[1] - starts[0]), drive + 4)
+
     def test_spread_trains_or_no_cargo_are_no_bunch(self):
         for i in range(1, 13): self.g.train(i, [10 + 12 * (i % 6), 10], order=2 * (i > 6), speed=60)
         self.g.waiting = 395; self.assertEqual(self.days(60), [])
