@@ -25,6 +25,7 @@ class Out(BridgeError):
 
 LIMIT = 12                   # commands that may wait at the server
 PATIENCE = 20                # seconds to wait for them
+MOST = 2_000_000             # the game cuts engine_renew_money off here (company_settings.ini)
 OLD = 2000                   # ticks after which a marker counts as passed: somebody else may have changed that setting since
 
 
@@ -161,9 +162,10 @@ class BridgeClient:
         now = q.money if q.money is not None else (s.get("renew") or {}).get("engine_renew_money")
         q.mark = {"tick": s["tick"], "at": time.monotonic(), "value": None}
         if now is not None:
-            r = self._exchange({"op": "cmd", "name": "renew", "args": {"what": "engine_renew_money", "value": now ^ 1}, "test": False})
+            value = now ^ 1 if now < MOST else MOST - 1       # one pound more than the highest amount would never arrive
+            r = self._exchange({"op": "cmd", "name": "renew", "args": {"what": "engine_renew_money", "value": value}, "test": False})
             if r.get("ok") and r.get("posted"):
-                q.mark["value"] = now ^ 1            # else: a client without this command, or no company; then only the time tells
+                q.mark["value"] = value            # else: a client without this command, or no company; then only the time tells
 
     def call(self, op, **kw):
         """Send a query. Raises BridgeError when the game reports an error."""
@@ -207,5 +209,5 @@ class BridgeClient:
         self._room(1)
         r = self._count(lambda: self._exchange(req), 1)
         if name == "renew" and args.get("what") == "engine_renew_money" and r.get("posted"):
-            self.queue.money = args["value"]
+            self.queue.money = min(args["value"], MOST)
         return r
