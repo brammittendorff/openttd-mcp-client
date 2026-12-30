@@ -235,6 +235,12 @@ class Renewal(unittest.TestCase):
             real(name, a, t)
         self.g.apply = watch; self.play(o); self.assertEqual(len(self.g.sold), had - k)
 
+    def test_trains_bought_meanwhile_are_not_sold_as_too_many(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; k = o.data["todo"]["1"]["trains"]; had = self.n; self.assertLess(k, had); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)
+        for v in self.g.veh.values(): v["load"] = 0
+        def bought(c, b, q, mine, ready, job, memory, tick): job["count"]["1"] = had - 1; return old(c, b, q, mine, ready, job, memory, tick)  # one of them came after the work began
+        renewal._surplus = bought; self.n = k + 1; self.play(o); self.assertEqual((len(self.healthy()), len(self.g.sold)), (k + 1, had - k - 1))
+
     def test_trains_too_many_that_cannot_be_sold_stay(self):
         renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; wish = renewal._wish(o.data["todo"]["1"]); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)
         def late(c, b, q, mine, ready, job, memory, tick): job["todo"]["1"].setdefault("ready", tick - 400 * 74); return old(c, b, q, mine, ready, job, memory, tick)

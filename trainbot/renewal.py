@@ -635,19 +635,21 @@ def _trains(c, b, job, memory, state):
 
 def _surplus(c, b, q, mine, ready, job, memory, tick):
     """Longer trains need fewer engines. Only when enough of them are ready the others are sold, short ones first, when they are empty: sold any sooner, the line
-    carried less for years. True while there are any left; after a year it is left at that."""
-    t = job['todo'][str(q['id'])]; goal = t.get('trains', len(mine)); over = len(mine) - goal; sent = memory['sent']
+    carried less for years. True while there are any left; after a year it is left at that.
+    Trains bought since the work began stay on top of the goal: the growth loop had a reason for those."""
+    i = str(q['id']); t = job['todo'][i]; gone = job.setdefault('gone', {}); sent = memory['sent']
+    more = max(0, len(mine) - job['count'].get(i, len(mine)) + gone.get(i, 0)) if 'trains' in t else 0; goal = t.get('trains', len(mine)) + more; over = len(mine) - goal
     if over <= 0 or len(ready) < goal: return False
     since = t.setdefault('ready', tick)
     if tick - since > 365 * DAY:
-        t['trains'] = len(mine); save(memory); w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they stay"); return False
+        t['trains'] = len(mine) - more; save(memory); w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they stay"); return False
     _follow(mine, memory)
     done = {v['id'] for v in ready}
     for v in sorted([v for v in mine if v['stopped'] and v['in_depot'] and str(v['id']) in sent], key=lambda v: v['id'] in done):
         if over <= 0 or v['id'] in done and len(mine) - len(done) >= over: _go(b, v['id'], memory); continue
-        _post(b, 'sell', vehicle=v['id']); sent.pop(str(v['id']), None); over -= 1; job['sold'] = job.get('sold', 0) + v['value']; save(memory)
+        _post(b, 'sell', vehicle=v['id']); sent.pop(str(v['id']), None); over -= 1; gone[i] = gone.get(i, 0) + 1; job['sold'] = job.get('sold', 0) + v['value']; save(memory)
         if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'a train was sold but is still there')
-        w.log(f"renewal: {q['a']} - {q['b']}: train {v['id']} is sold, {t['trains']} longer ones do the work of {job['count'][str(q['id'])]}")
+        w.log(f"renewal: {q['a']} - {q['b']}: train {v['id']} is sold, {goal} longer ones do the work of {job['count'][i] + more}")
     if over <= 0: return False
     free = min(over, max(1, len(mine) // 3)) - sum(r['line'] == q['id'] for r in sent.values()); plan = _plan(q)
     for v in sorted(mine, key=lambda v: (v['id'] in done, not _passes_depot(v, plan), -v['age'])):  # it does not come back, so the way to the depot may be a long one
