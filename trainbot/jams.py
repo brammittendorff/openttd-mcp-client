@@ -29,6 +29,7 @@ AGAIN = 3 * 365              # a jam at the same place within this time is a pat
 SAMPLES, OFTEN = 10, 7       # looks remembered, and how many of them must show a bunch
 HURRY = 3                    # as OFTEN, for a line whose rating falls fast
 HELD_UP = 4                  # of those looks: at the others the trains behind a slow engine are loading
+HOLD = False                 # hold trains of a bunch back to spread them? In a test game the company earned a quarter less with it
 BUNCH, SPREAD = .5, .3       # largest part of the round without a train: above it they run in a bunch, below it they are spread again
 ASTRAY, RETRY = 60, 30       # days lost before a train goes to a depot; days between two tries for one lost train
 MISSING = 30                 # more missing pieces than this is no damage but a changed line: hands off
@@ -507,7 +508,8 @@ def spacing(c, m, V, state, tick):
         # Without cargo that waits a bunch at the source is a queue, and the number of trains is the trouble. A small source never has two loads waiting:
         # there half a load is enough when no train stands at it.
         empty = not any(v['loading'] and v['last_station'] == q['stations'][0] for v in mine); b['seen'] = [*b['seen'], hole >= BUNCH and waits >= room * (.5 if empty else 2)][-SAMPLES:]
-        if not b['on'] and sum(b['seen']) >= (HURRY if tick - m.get('urgent', {}).get(str(q['id']), -10 ** 9) < 60 * DAY else OFTEN):
+        if not HOLD: b.update(on=0)  # what an older version held back leaves by itself, see gaps()
+        elif not b['on'] and sum(b['seen']) >= (HURRY if tick - m.get('urgent', {}).get(str(q['id']), -10 ** 9) < 60 * DAY else OFTEN):
             b['on'] = tick; w.log(f"jam: the {len(mine)} trains of {q['a']} - {q['b']} run in one bunch, {hole:.0%} of the round is empty and {waits} waits at {q['a']}. They leave one by one now.")
         elif b['on'] and hole <= max(SPREAD, 1.6 / len(mine)):  # four trains are never closer than a quarter of the round
             b.update(on=0, seen=[]); w.log(f"jam: the trains of {q['a']} - {q['b']} are spread again")

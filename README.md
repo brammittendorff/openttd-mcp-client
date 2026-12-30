@@ -222,8 +222,8 @@ in the way, let a train leave with the load it has, lay a missing piece of track
 sees that the track ahead is free. When there are more trains than the cargo or the end station can use, the spare ones rest in a depot.
 A train that rests goes back when cargo waits or the rating is low and nobody loads. Otherwise it goes to another line with the same cargo that can
 use and reach it, and after 90 days it is sold, also when its line was moved. Nothing is sold while cargo waits or below a rating of 75%, or with
-`OTTD_RENEW=0`. A train that you stopped yourself stays where it is. Trains of one line that run
-in one bunch leave the source one by one, and an engine that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
+`OTTD_RENEW=0`. A train that you stopped yourself stays where it is. An engine
+that much faster ones queue behind goes to rest. A line that jams gets no more trains; its lasting fix is named in the log. After a few tries the bot stops
 and says where somebody has to look. A train that is lost first gets missing track repaired, then goes to the other end of its line when it can
 reach that, and after 60 days to a depot, where it is sold if it is worn out. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
