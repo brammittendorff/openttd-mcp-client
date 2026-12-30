@@ -122,6 +122,11 @@ class Gather(unittest.TestCase):
     def test_small_sources_count_for_fewer_years(self):
         self.assertLess(gather.lasts(24, 50), 10); self.assertGreater(gather.lasts(24, 85), 14); self.assertGreater(gather.lasts(336, 50), 14.9); self.assertEqual(gather.lasts(5, 85), 0)
 
+    def test_mines_can_wait_until_the_company_has_grown(self):
+        gather.EARLY = False; self.addCleanup(setattr, gather, 'EARLY', True); real = gather.shared; asked = []; gather.shared = lambda s: asked.append(1) or []; self.addCleanup(setattr, gather, 'shared', real); self.world.most_loan = 300_000
+        self.world.loan = 300_000; self.world.spendable = 100_000; self.assertFalse(gather.join(self, self.state)); self.assertEqual(asked, []); self.assertFalse(gather.held(self.state, 12, 1, 21))  # nothing is held back meanwhile
+        self.world.loan = 0; gather.join(self, self.state); self.assertTrue(asked); self.assertTrue(self.state['sharing'])
+
     def test_more_trains_only_while_they_pay_back_sooner_than_anything_else(self):
         O = lambda capital, net: types.SimpleNamespace(capital=capital, net=net, payback=capital / net); offers = [O(35_000, 47_000), O(52_000, 55_000), O(70_000, 56_000)]
         self.assertEqual([gather.enough(offers, x).capital for x in (1.2, 3, math.inf)], [35_000, 52_000, 70_000])

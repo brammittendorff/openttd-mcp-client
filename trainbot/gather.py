@@ -249,13 +249,14 @@ SAVING = 60        # days: how long the bot saves at most for a source that can 
 SHORT = 30         # tiles between the stations: a shorter line has no room for the switches of a branch
 HOLD = 2           # years: a source whose branch pays back within this gets no line of its own to another place meanwhile
 SHARE = True       # False: new sources get lines of their own, to measure what sharing costs or brings
+EARLY = True       # False: sources join, and are held back, only once the loan is repaid or cash lies idle
 REFUSED = 90       # days before a source that cannot join is asked again
 
 
 def first(c, world, found, say=print):
     """The first line, chosen together with the sources of the same cargo that can join it: (choice, why) or None. Joiners are estimates."""
     import planner, strategy
-    if not SHARE: return None
+    if not SHARE or not EARLY: return None
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); free = planner.masks(grid)[1]; tile, rows = {}, []; apart = strategy.apart
     for d in found:
         good = [o for o in d.offers if o.double and o.need <= world.spendable and o.net * strategy.patience(world) > o.capital]; rt = d.plan['railtype']
@@ -344,7 +345,7 @@ def new_rails():
 
 def held(state, src, cargo, dst):
     """Whether this source must not get a line of its own to this place: it can join a main line, or nobody has looked yet."""
-    if not SHARE: return False
+    if not SHARE or not EARLY and not state.get('sharing'): return False
     refused = load().get('refused', {})
     def waits(r, here):  # to another place it may go by itself when joining would take long to pay back
         return r is None or r['how'] in ('money', 'later') and (here or r.get('payback', 0) <= HOLD) or r['how'] == 'poor' and here
@@ -364,6 +365,9 @@ def join(c, state, limit=math.inf):
     import strategy
     if not SHARE: return False
     g = load(); refused = g.setdefault('refused', {}); world = World(c); day = strategy.day_of(world.status); taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - strategy.stranded(state['lines']); best = None
+    if not EARLY and not state.get('sharing'):
+        if world.loan and not strategy.flush(world): return False
+        state['sharing'] = True; strategy.save(state); w.log('The company has grown enough: from now on sources join the main lines of their cargo.')
     for k in [k for k, r in refused.items() if day - r['day'] >= (30 if r['how'] in ('money', 'later') else REFUSED) or r['how'] in ('money', 'later') and world.spendable >= r.get('need', 0) and r.get('payback', 0) <= limit]: del refused[k]  # its turn has come: ask again at once
     for r in refused.values():
         if limit and r.get('need', math.inf) <= world.spendable and r['payback'] > limit and not r.get('told'): r['told'] = True; w.log(f"{r['a']} joins its main line later: it pays back in {r['payback']:.1f} years, something else in {limit:.1f}")
@@ -384,7 +388,11 @@ def join(c, state, limit=math.inf):
         for i in ids: refused[key(i)] = {'day': day, 'how': 'no way', 'why': 'its branch could not be planned'}  # stands when planning breaks off, so no source waits forever
         save(g)
         try: found = hook.hook_options(c, strategy.fast_only(rich, strategy.pace(world, state, m)[0]), main, ids, note, JOINERS, goal=m['stations'][1])
-        except Halt as h: w.log(f"{m['a']} - {m['b']} takes no other lines now: {h.reason}"); continue
+        except Halt as h:
+            if h.status == 'slow':
+                for i in ids: refused.pop(key(i), None)
+                save(g); raise
+            w.log(f"{m['a']} - {m['b']} takes no other lines now: {h.reason}"); continue
         found = {o.src['id']: o for o in found if o.cargo == m['cargo']}
         for i in ids:
             o, why = found.get(i), said.get(i, 'no reason given')
@@ -406,6 +414,7 @@ def join(c, state, limit=math.inf):
     try: hook.hook(c, o, state)
     except Halt as h:
         if off(h, c): raise
+        if h.status == 'slow': raise  # the server had too much to do: no failure, asked again at the next look
         w.log(f"{o.src['name']}: {h.status}, {h.reason}")
         if any(q['src'] == o.src['id'] and q['cargo'] == o.cargo and q['state'] == 'building' for q in state['lines']): raise  # part of it stands: it is finished later
         g = load(); g.setdefault('refused', {})[f"{o.src['id']},{o.cargo},{m['id']}"] = {'day': day, 'how': 'no way', 'why': h.reason}; save(g); return False
