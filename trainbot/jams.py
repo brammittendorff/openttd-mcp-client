@@ -194,7 +194,8 @@ def options(j, V, rows, state):
         for v in sorted(more, key=lambda v: v['load']): do('to_depot', v['id'], 'let it rest in the depot')
     if j['kind'] == 'stopped' and root and line_of(state, root) and root['stopped'] and not root['in_depot']: do('start_stop', j['root'], 'start it, it stands in the way of others')
     if j['kind'] == 'signal':
-        for i in ours: do('pass_signal', i, 'pass the red signal, the track ahead is free')
+        for i in ours:
+            if not line_of(state, V[i]).get('loops'): do('pass_signal', i, 'pass the red signal, the track ahead is free')  # between passing places a wrong guess is a head-on crash
     if j['kind'] in ('ring', 'head-on', 'dead end', 'signal'):
         free = lambda i: rows[i]['behind']['open'] and not rows[i]['behind']['held']
         for i in sorted((i for i in ours if i in rows and free(i)), key=lambda i: (V[i]['load'], i)): do('turn', i, 'turn round, the track behind is free')

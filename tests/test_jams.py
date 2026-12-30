@@ -121,6 +121,11 @@ class Jams(unittest.TestCase):
         self.g.train(1, [30, 10]).train(2, [34, 10]).train(3, [40, 10], speed=50).wait(1, {'by': [2], 'held': True}).wait(2, {'by': [1, 3], 'held': True})
         self.assertEqual(self.days(60), []); self.assertEqual(self.g.sent, [])
 
+    def test_no_red_signal_is_passed_between_passing_places(self):
+        v = {1: {'id': 1, 'stops': [7, 8], 'load': 0, 'order': 0, 'orders': 3, 'tile': [30, 10]}}; j = {'kind': 'signal', 'trains': [1], 'root': None}; line = {'id': 1, 'stations': [7, 8], 'double': False}
+        names = lambda q: [o[1] for o in jams.options(j, v, {}, {'lines': [q]})]
+        self.assertTrue(any('pass_signal' in str(n) for n in names(line))); self.assertFalse(any('pass_signal' in str(n) for n in names(line | {'loops': [[30, 40]]})))
+
     def test_free_signal_is_passed_only_when_the_client_agrees(self):
         self.g.train(1, [30, 10]).wait(1, {'open': True}); self.days(24); self.assertEqual(self.names(), ['pass_signal'])
         self.g.sent.clear(); self.g.refuse = {'pass_signal'}; self.days(60); self.assertNotIn('pass_signal', self.names())
