@@ -3,9 +3,9 @@
   gather.py plan [CARGO]    compares every destination for every cargo and says which sources would go where; reads only
   gather.py status
 
-move.py judges one line at a time against every other use of the money. Here all lines of a cargo are judged together: with money to spare the
-sources go to one place when the whole earns at least as much as now over YEARS years, the price included. A source that would only lose money there
-stays apart, and the log says why with the figures. When not all fit, the lines that are left are tried among themselves.
+move.py judges one line at a time against every other use of the money. Here all lines of a cargo are judged together: with money to spare as many
+sources as possible go to one place, but only those that earn as much there as now, the price spread over YEARS years, less at most LOSS. A source that
+would lose more stays apart, and the log says why with the figures. The lines that are left are tried among themselves.
 
 Order of work: the shared station gets its platforms first, then the sources move one after the other with move.py. The old line of a source runs on
 until the new one has delivered; its trains are sold only when the bot may renew trains (OTTD_RENEW). data/gather.json is the memory, so an interrupted
@@ -31,7 +31,8 @@ from builder import Halt
 from options import Option
 from world import World
 
-YEARS = 15         # the whole must earn at least as much as now over this many years, with what the change costs
+YEARS = 15         # over which the price of a change is spread
+LOSS = .05         # of what a source earns now, that it may lose for sharing. One that loses more stays apart
 PLATFORMS = 4      # of the shared station. More do not raise the flow (docs/stations.md), but trains of several sources unload side by side
 AGAIN = 360        # days before the lines of a cargo are compared again
 TRIED = 2          # destinations that are really planned; the others only get an estimate
@@ -84,6 +85,14 @@ def model(world, railtype, q, far, price=0, length=7, room=12):
     return max((o.net for o in economy.offers(world, railtype, q['cargo'], makes(world, q), far, 1.15 * far, lambda double: price, length, room)), default=0)
 
 
+def alone(state, q):
+    """No other line of this cargo unloads at the same station, so this one may still move."""
+    return not any(o is not q and o['cargo'] == q['cargo'] and o['state'] == 'running' and o.get('stations') and o['stations'][-1] == q['stations'][-1] for o in state['lines'])
+
+
+def pays(now, new, capital, years): return years > 0 and new - capital / years >= (1 - LOSS) * now
+
+
 def compare(c, world, state, lines, say):
     """Every double line as the main line for all the others: [(total a year, line, {id: (now, then, price)})], the best first. Estimates."""
     import planner, strategy
@@ -126,18 +135,16 @@ def group(c, world, state, lines, say):
         found, apart = [], {}; last = ['']
         def told(text): last[0] = text; say('  ' + text)
         for q in lines:
-            if q is main: continue
+            if q is main or not alone(state, q): continue
             last[0] = ''; o = plan_one(c, world, state, main, q, told); now = then[q['id']][0]
             if o is None: apart[q['id']] = f"no way to {main['b']}: {last[0].split(': ', 1)[-1]}"
-            elif real * o.profit <= 0: apart[q['id']] = f"it would lose {-real * o.profit:,.0f} a year at {main['b']}; now it earns {now:,.0f}"
-            else: found.append((q, o, now, real * o.profit))
-        take, total = [], 0
-        for q, o, now, new in sorted(found, key=lambda r: r[1].capital - life(world, r[0]) * (r[3] - r[2])):
-            years = life(world, q); gain = years * (new - now) - o.capital
-            if total + gain < 0: apart[q['id']] = f"it earns {now:,.0f} a year now and {new:,.0f} at {main['b']}, for {o.capital:,.0f}, and probably exists {years:.0f} of the next {YEARS} years: that would make the whole worse than now"
-            else: take.append((q, o, now, new)); total += gain; say(f"  {q['a']}: {now:,.0f} a year now, {new:,.0f} at {main['b']}, for {o.capital:,.0f}; it probably exists {years:.0f} of the next {YEARS} years")
+            else:
+                new, years = real * o.profit, life(world, q); text = f"it earns {now:,.0f} a year now and {new:,.0f} at {main['b']}, for {o.capital:,.0f} spread over the {years:.0f} of {YEARS} years it probably exists"
+                if pays(now, new, o.capital, years): found.append((q, o, now, new)); say(f"  {q['a']} can go to {main['b']}: {text}")
+                else: apart[q['id']] = text + f", so {new - o.capital / years if years else 0:,.0f} a year"
+        take, total = found, sum(YEARS * (new - now) - o.capital for _, o, now, new in found); many = len(take) + sum(q['id'] != main['id'] and q['stations'][-1] == main['stations'][-1] for q in lines)
         for n, why in apart.items(): say(f"{move.line(state, n)['a']} stays apart from {main['b']}: {why}")
-        if take and (best is None or total + .1 * abs(total) * (len(take) - len(best['take'])) > best['total']): best = {'main': main, 'take': take, 'apart': apart, 'total': total}
+        if take and (best is None or (many, total) > (best['many'], best['total'])): best = {'main': main, 'take': take, 'apart': apart, 'total': total, 'many': many, 'real': real}
     return best
 
 
@@ -145,12 +152,13 @@ def plan(c, world, state, cargo, say):
     """Groups for all lines of a cargo; the lines that found no place are tried once more among themselves."""
     lines, out = [], []
     for q in state['lines']:
-        if q['cargo'] != cargo or isinstance(q['src'], str) or q.get('hook') or q['state'] in ('given up', 'moved', 'moving', 'parked'): continue
+        if q['cargo'] != cargo or isinstance(q['src'], str) or q['state'] in ('given up', 'moved', 'moving', 'parked', 'closing') or q.get('hook') and not alone(state, q): continue
+        if any(o is not q and o['src'] == q['src'] and o['cargo'] == cargo and o['state'] == 'running' and o['id'] < q['id'] for o in state['lines']): say(f"{q['a']} - {q['b']} is left out: this source has another line"); continue
         if why := fit(world, q): say(f"{q['a']} - {q['b']} is left out now: {why}")
         else: lines.append(q)
     while len(lines) > 1 and (g := group(c, world, state, lines, say)):
         out.append(g); gone = {g['main']['id'], *(q['id'] for q, *_ in g['take'])}; lines = [q for q in lines if q['id'] not in gone]
-        say(f"{g['main']['b']} gets the {world.cargos[cargo]['name'].lower()} of {', '.join([g['main']['a'], *(q['a'] for q, *_ in g['take'])])}: about {g['total']:,.0f} better than now over {YEARS} years, "
+        say(f"{g['main']['b']} gets the {world.cargos[cargo]['name'].lower()} of {', '.join([g['main']['a'], *(q['a'] for q, *_ in g['take'])])}: about {g['total']:+,.0f} against now over {YEARS} years, "
             f"for {sum(o.capital for _, o, *_ in g['take']):,.0f} with trains")
     return out
 
@@ -232,7 +240,7 @@ def step(c, state):
     """One piece of work: sell what is replaced, move the next source, or compare the lines of one cargo."""
     import strategy
     retire(c, state)
-    if move.open_move(move.load()) or any(q['state'] == 'building' for q in state['lines']): return
+    if move.open_move(move.load(), True) or any(q['state'] == 'building' for q in state['lines']): return
     s = c.status(); day = strategy.day_of(s); g = load()
     if s.get('paused') or not any(r['todo'] for r in g['groups']) and all(day - g['asked'].get(k, -AGAIN) < AGAIN for k in {str(q['cargo']) for q in state['lines']}): return
     world = World(c)
@@ -244,11 +252,13 @@ def step(c, state):
         if not r.get('wide'): r['wide'] = True; save(g); widen(c, state, main, w.log); return
         for n in list(r['todo']):
             q = move.line(state, n)
+            if q['id'] in move.busy(): continue  # on trial: it may still go back
             if why := fit(world, q) if there(world, q) else f"{q['a']} has closed":
                 if q['state'] not in ('running', 'building') or not there(world, q): r['todo'].remove(n); r['apart'][str(n)] = why; save(g); w.log(f"{q['a']} stays apart: {why}")
                 continue
             last = ['']; now = move.earns(world, q); o = plan_one(c, world, state, main, q, lambda t: last.__setitem__(0, t)); r['todo'].remove(n)
             if o is None: r['apart'][str(n)] = last[0]; save(g); w.log(f"{q['a']} stays apart: {last[0]}"); return
+            if not pays(now, o.profit * r.get('real', 1), o.capital, years := life(world, q)): r['apart'][str(n)] = f"it earns {now:,.0f} a year now and {o.profit * r.get('real', 1):,.0f} at {main['b']}, for {o.capital:,.0f} spread over {years:.0f} years"; save(g); w.log(f"{q['a']} stays apart: {r['apart'][str(n)]}"); return
             if o.capital * 1.1 + 1_000 > world.spendable: r['todo'].append(n); save(g); return
             r['taken'].append(n); save(g); far = json.loads((config.DATA / f"line_{n}.json").read_text(encoding='utf-8'))['stats']['distance']
             w.log(f"{q['a']} goes to {main['b']} over the line of {main['a']}, {len(r['taken'])} of {len(r['taken']) + len(r['todo'])}: {o.reason}. Until now {far} tiles to {q['b']}, {now:,.0f} a year.")
@@ -257,12 +267,12 @@ def step(c, state):
                 if h.status in ('stopped', 'refused'): raise
                 w.log(f"{q['a']}: {h.reason}. The growth loop tries again.")
             return
-    for k in sorted({q['cargo'] for q in state['lines'] if q['state'] == 'running' and not q.get('hook')}):
+    for k in sorted({q['cargo'] for q in state['lines'] if q['state'] == 'running' and not isinstance(q['src'], str)}):
         if day - g['asked'].get(str(k), -AGAIN) < AGAIN: continue
         g['asked'][str(k)] = day; save(g)
-        if sum(q['cargo'] == k and q['state'] == 'running' and not q.get('hook') and not isinstance(q['src'], str) for q in state['lines']) < 2: continue
+        if sum(q['cargo'] == k and q['state'] == 'running' and not isinstance(q['src'], str) for q in state['lines']) < 2: continue
         for r in plan(c, world, state, k, w.log):
-            main = r['main']; g['groups'].append({'cargo': k, 'main': main['id'], 'todo': [q['id'] for q, *_ in r['take']], 'taken': [], 'apart': {str(n): t for n, t in r['apart'].items()}, 'total': round(r['total']), 'day': day})
+            main = r['main']; g['groups'].append({'cargo': k, 'main': main['id'], 'todo': [q['id'] for q, *_ in r['take']], 'taken': [], 'apart': {str(n): t for n, t in r['apart'].items()}, 'total': round(r['total']), 'real': r['real'], 'day': day})
             if main['dst'] is not None: state.setdefault('goals', {})[str(k)] = [main['dst'], *(i for i in state.get('goals', {}).get(str(k), []) if i != main['dst'])]
             for k_ in ('full', 'full_since'): state.get(k_, {}).pop(str(main['dst']), None)  # it was measured before it grew
             if main['id'] != state.get('main') and main['id'] not in state.setdefault('mains', []): state['mains'].append(main['id'])

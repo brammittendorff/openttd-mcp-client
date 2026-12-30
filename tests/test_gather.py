@@ -23,7 +23,7 @@ class Gather(unittest.TestCase):
         for f in config.DATA.glob('*.json'): f.unlink()
         self.day, self.log, self.moved, self.sold, self.wide = 0, [], [], [], 0; self.posts = []; self.earn = {1: 100_000, 2: 30_000, 3: 5_000}
         self.state = {'lines': [line(1, 11, 21, 1), line(2, 12, 22, 1), line(3, 13, 22, 1, double=False)]}
-        self.at = {(1, 2): (60_000, 100_000), (1, 3): (6_000, 50_000), (2, 1): (50_000, 50_000), (2, 3): (6_000, 40_000)}
+        self.at = {(1, 2): (60_000, 100_000), (1, 3): (10_000, 50_000), (2, 1): (50_000, 50_000), (2, 3): (6_000, 40_000)}
         self.vs = [{'id': n, 'stops': [2 * n, 2 * n + 1], 'stopped': False, 'in_depot': False, 'to_depot': False, 'orders': 3, 'room': 100, 'tile': [n, 1]} for n in (1, 2, 3)]; self.world = N(cargos={1: {'name': 'Coal'}}, spendable=10 ** 7, trains=self.vs, status=self.status(), industries=[{'id': 10 + n, 'name': f'Mine {n}', 'produces': [[1, 300, 0]]} for n in (1, 2, 3)], stations=[])
         def compare(c, w, s, lines, say):
             rows = [(self.earn[q['id']] + sum(self.at.get((q['id'], o['id']), (0, 0))[0] for o in lines if o is not q), q, {o['id']: (self.earn[o['id']], 0, 0) for o in lines if o is not q}) for q in lines if q['double']]
@@ -66,13 +66,18 @@ class Gather(unittest.TestCase):
     def test_an_interrupted_run_goes_on_where_it_was(self):
         self.step(3); self.assertEqual(self.moved, [2]); self.phase('trial'); move._watch.clear(); self.step(); self.assertEqual((self.moved, self.wide), ([2, 3], 1))
 
-    def test_a_source_that_only_loses_stays_apart_with_its_figures(self):
-        self.at[1, 3] = (-2_000, 50_000); self.step(); r = gather.load()['groups'][0]; self.assertEqual(r['todo'], [2]); self.assertIn('lose 2,000', r['apart']['3']); self.assertTrue(self.said('Mine 3 stays apart'))
+    def test_a_source_that_loses_stays_apart_with_its_figures(self):
+        self.at[1, 3] = (6_000, 50_000); self.step(); r = gather.load()['groups'][0]; self.assertEqual(r['todo'], [2]); self.assertIn('5,000 a year now and 6,000', r['apart']['3']); self.assertTrue(self.said('Mine 3 stays apart'))  # 3,333 a year for the track
 
-    def test_a_small_loss_is_carried_by_the_whole_but_not_a_worse_whole(self):
-        self.at[1, 3] = (1_000, 50_000); self.step(); self.assertEqual(gather.load()['groups'][0]['todo'], [2, 3])  # 110,000 less over 15 years against 350,000 more
-        self.setUp(); self.at[1, 2] = (31_000, 100_000); self.at[1, 3] = (1_000, 50_000); self.at[2, 1] = (50_000, 0); self.at.pop((2, 3)); self.step(); self.assertEqual(gather.load()['groups'], [])
-        self.assertTrue(self.said('worse than now'))
+    def test_a_loss_of_up_to_five_percent_is_fine_whatever_the_others_gain(self):
+        self.assertTrue(gather.pays(100, 95.1, 0, 15)); self.assertFalse(gather.pays(100, 94, 0, 15)); self.assertFalse(gather.pays(100, 100, 150, 15)); self.assertTrue(gather.pays(100, 105, 150, 15)); self.assertFalse(gather.pays(0, 100, 10, 0))
+
+    def test_the_figures_are_looked_at_again_when_the_turn_comes(self):
+        self.step(2); self.at[1, 2] = (20_000, 100_000); self.step(); self.assertEqual(self.moved, []); self.assertIn('2', gather.load()['groups'][0]['apart'])
+
+    def test_a_branch_with_a_station_of_its_own_at_the_same_plant_comes_along_but_one_that_shares_already_stays(self):
+        self.state['lines'][1].update(hook='y', dst=21); self.step(); self.assertEqual(gather.load()['groups'][0]['todo'], [2, 3])
+        self.setUp(); self.state['lines'][1].update(hook='y', dst=21, stations=[4, 3]); self.step(); self.assertEqual(gather.load()['groups'][0]['todo'], [3])
 
     def test_what_is_left_comes_together_among_itself(self):
         self.at = {(2, 3): (12_000, 40_000)}; self.step(); g = gather.load()['groups']; self.assertEqual([(r['main'], r['todo']) for r in g], [(2, [3])]); self.assertTrue(self.said('no way to Plant 21: no flat land'))

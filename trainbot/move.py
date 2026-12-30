@@ -51,11 +51,9 @@ def busy():
 def waits(n):
     """This branch starts at the station of the old line, so it stays closed until the old trains are away."""
     q = open_move(load()); return bool(q) and q['new'] == n and q['phase'] == 'building' and q.get('park', True)
-def open_move(m):
+def open_move(m, whole=False):
     """The move that must go on before another one may start. Several may be on trial at the same time when gather.py asked for them."""
-    return next((q for q in m['moves'] if q['phase'] not in OVER and not (q.get('whole') and q['phase'] == 'trial')), None)
-def at_station(world, v, sid, far=25):
-    s = next((s for s in world.stations if s['id'] == sid), None); return bool(s) and abs(v['tile'][0] - s['tile'][0]) + abs(v['tile'][1] - s['tile'][1]) <= far
+    return next((q for q in m['moves'] if q['phase'] not in OVER and not ((whole or q.get('whole')) and q['phase'] == 'trial')), None)
 def line(state, n): return next((q for q in state['lines'] if q['id'] == n), None)
 def trains(world, q): return [v for v in world.trains if q.get('stations') and v['stops'] == q['stations']]
 
@@ -124,7 +122,7 @@ def do(c, option, state):
     """Start a move. The branch and its trains come first; the old line runs on until step() stops it."""
     import strategy
     m = load(); q = line(state, option.data['old']); n = max(x['id'] for x in state['lines']) + 1
-    if open_move(m): raise Halt('refused', 'another move is not finished yet')
+    if open_move(m, option.data.get('whole')): raise Halt('refused', 'another move is not finished yet')
     # On a double track old and new trains can use the old station side by side. On a single one there are no signals, so the old trains leave first.
     own = bool(option.data['option'].plan.get('own')) and not q['double']
     m['moves'].append({'old': q['id'], 'new': n, 'phase': 'building', 'now': round(option.data['now']), 'day': strategy.day_of(c.status())} | {'park': own} | ({'whole': True} if option.data.get('whole') else {})); save(m)
@@ -150,15 +148,19 @@ def _step(c, state, m, q):
     mine = trains(world, new)
     if q['phase'] == 'undoing': return undo(c, state, m, q)
     if q['phase'] == 'changing' and old['state'] == 'running':
-        # At a shared loading station the old trains stand before the new ones in the queue, so they go as soon as the first new train is on its way with a load.
-        gone = q.get('whole') and any(v['last_station'] == new['stations'][0] and v['load'] and not v['loading'] for v in mine)
-        if gone or any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
-        elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'nothing arrived over the main line')
-        elif q.get('whole') and new['stations'][0] == old['stations'][0] and not q.get('thinned') and any(at_station(world, v, new['stations'][0]) for v in mine):
-            # Twelve old trains in the queue at the mine would keep the first new one waiting for most of a year. A few keep the old line going.
-            vs = trains(world, old); out = [v for v in vs if not v['load'] and not v['loading'] and not v['stopped'] and not v['to_depot']][:max(0, len(vs) - max(2, len(vs) // 4))]; b = strategy.crew(c, 0, 0)
-            for v in out: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
-            q['thinned'] = True; save(m); w.log(f"{old['a']}: {len(out)} of {len(vs)} old trains go to their depot, so that the new ones get their turn at the station")
+        first = any(v['last_station'] == new['stations'][1] for v in mine)
+        if q.get('whole'):
+            # One old train goes for every new one that has its load, so the source is served all the time. One look in two days misses no load: a trip takes weeks.
+            loaded = q['loaded'] = sorted({*q.get('loaded', []), *(v['id'] for v in mine if v['last_station'] == new['stations'][1] or v['last_station'] == new['stations'][0] and v['load'] and not v['loading'])})
+            vs = trains(world, old); gone = sum(v['to_depot'] or v['stopped'] for v in vs); due = -(-len(vs) * len(loaded) // max(1, len(mine), new.get('trains') or 0)) - gone
+            empty = [v for v in vs if not v['load'] and not v['loading'] and not v['stopped'] and not v['to_depot']][:max(0, due)]
+            if empty:
+                b = strategy.crew(c, 0, 0); w.log(f"{old['a']}: {len(loaded)} of {len(mine)} new trains have had their load, so {len(empty)} old ones go to their depot")
+                for v in empty: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+            if first and 'first' not in q: q['first'] = day
+            first = first and (len(loaded) >= len(mine) or day - q['first'] > PATIENCE); save(m)
+        if first: old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
+        elif day - q['day'] > PATIENCE and 'first' not in q: undo(c, state, m, q, 'nothing arrived over the main line')
         return
     if q['phase'] in ('changing', 'parking'):
         b = strategy.crew(c, 0, 0); left = [v for v in trains(world, old) if not (v['stopped'] and v['in_depot'])]
