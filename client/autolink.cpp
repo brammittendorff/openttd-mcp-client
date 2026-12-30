@@ -93,7 +93,7 @@ static std::string _bridge_token;
 static bool _bridge_off = false;
 
 static constexpr size_t MAX_REQUEST = 1 << 20; ///< Longest accepted request line.
-static constexpr size_t MAX_CLIENTS = 8; ///< Others wait until one leaves.
+static constexpr size_t MAX_LINKS = 8; ///< Others wait until one leaves.
 
 static void BridgeDrop(BridgeClient &c)
 {
@@ -874,7 +874,7 @@ void BridgeLoop()
 	}
 	if (_bridge_off) return;
 
-	while (_bridge_clients.size() < MAX_CLIENTS) {
+	while (_bridge_clients.size() < MAX_LINKS) {
 		SOCKET s = accept(_bridge_listen, nullptr, nullptr);
 		if (s == INVALID_SOCKET) break;
 		if (SetNonBlocking(s)) {

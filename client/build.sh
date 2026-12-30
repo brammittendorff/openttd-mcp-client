@@ -36,9 +36,12 @@ fi
 [ -x "$vcpkg/vcpkg" ] || "$vcpkg/bootstrap-vcpkg.sh" -disableMetrics
 mkdir -p "$build/triplets"
 "$vcpkg/vcpkg" install --classic --overlay-triplets="$build/triplets" --triplet "$triplet" zlib liblzma libpng lzo
+# Nothing that happens to be on this computer: the client only needs what is above.
+for p in CURL SDL2 Allegro Freetype Fontconfig Harfbuzz ICU Fluidsynth OpusFile Soxr unofficial-breakpad OpenGL; do extra+=("-DCMAKE_DISABLE_FIND_PACKAGE_$p=ON"); done
 cmake -G Ninja -S "$src" -B "$out" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DVCPKG_MANIFEST_MODE=OFF "-DVCPKG_TARGET_TRIPLET=$triplet" \
     "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake" "${extra[@]}"
 cmake --build "$out" --target openttd -j "$jobs"
+if [ "$(uname -s)" = Darwin ]; then otool -L "$out/openttd"; else ldd "$out/openttd"; fi
 
 # The free OpenGFX graphics. The bot never shows them, but the game does not start without any.
 if ! ls "$out"/baseset/opengfx*.tar >/dev/null 2>&1; then
