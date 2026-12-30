@@ -115,7 +115,7 @@ def line(c, job, dry_run=True):
     finally: w.Fast, w.make_plan = keep, mp
     finally_claim = w.H / f'claim_{w.PORT}.json'
     if finally_claim.exists(): finally_claim.unlink()
-    if made and made[-1].posted and not st.startswith(('done', 'trains', 'uncertain', 'refused', 'stopped')): scrap(made[-1])
+    if made and made[-1].posted and not st.startswith(('done', 'trains', 'uncertain', 'refused', 'stopped', 'slow')): scrap(made[-1])
     if st == 'done' or st.startswith('trains '):  # also when trains fell short: an unspread station may reach no houses at all
         plan = json.load(open(w.H / f"plan_{job['id']}.json")); b = made[-1]
         for s in plan['stations']:

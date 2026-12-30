@@ -243,7 +243,7 @@ def repair(c, line, state):
     e = b.estimate(gone)
     if e['failures']: return f"cannot repair {tuple(e['failures'][0]['tile'])}: {e['failures'][0]['error']}"
     b.budget = int(e['cost'] * 1.3 + 300 * e['unpriced'] + 500); r = b.build(dict(plan, steps=gone))
-    if r['status'] in ('stopped', 'uncertain', 'refused'): raise Halt(r['status'], r.get('reason'))
+    if r['status'] in ('stopped', 'uncertain', 'refused', 'slow'): raise Halt(r['status'], r.get('reason'))
     return f"{len(gone)} missing pieces, " + (f"laid again for {b.spent:,}" if r['status'] == 'done' else f"not all laid again: {r.get('reason')}")
 
 

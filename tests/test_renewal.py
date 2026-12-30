@@ -215,7 +215,7 @@ class Renewal(unittest.TestCase):
         g.call = slow; renewal._convert(g, b, net, net.tiles, 1); self.assertGreater(len(most), 1); self.assertLessEqual(max(most), 12); self.assertEqual({g.types.get(t) for t in net.tiles}, {1})
         g.call = lambda op, **a: {"results": []} if op == "post_many" else call(op, **a); old = renewal.SLOW; renewal.SLOW = .1; self.addCleanup(setattr, renewal, "SLOW", old)
         with self.assertRaises(Halt) as h: renewal._convert(g, b, net, net.tiles, 2)
-        self.assertEqual(h.exception.status, "waiting")
+        self.assertEqual(h.exception.status, "slow")
 
     def test_no_longer_train_where_it_is_alone_fills_slowly_or_crawls(self):
         ok = lambda trains=3, n=5, load=120, a_day=7, heap=0, after=(60, 40): renewal.fills(trains, 3, n, load, a_day, heap, (60, 40), after)
