@@ -98,12 +98,14 @@ def speeds(world, cargo, e, g, n):
     return economy.speed_on(e, tonnes, 0, world.limits['slope']), economy.speed_on(e, tonnes, own + (n + 1) // 2 * full, world.limits['slope'])
 
 
-def fills(trains, n0, n, load, a_day, heap, before, after):
+def fills(trains, n0, n, load, a_day, heap, before, after, meets=0):
     """Is a longer train sure enough to do good? In 1951 one steam train with 12 instead of 4 oil wagons brought a rating of 68 down to 35%, where paper
     promised 89 (of 46 such cases 36 became worse, from 64 to 49% on average): it takes months to fill, crawls up the hills and is away all that time. So
     only for a line with more trains, a step at a time, only what fills soon at the rating of today (a_day; None: it does not wait for a full load) or
-    from a heap that lies there, and only when the engine is as fast with it. before, after: speeds(). ratings.py asks this too."""
-    return trains > 1 and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
+    from a heap that lies there, and only when the engine is as fast with it. before, after: speeds(). ratings.py asks this too, and knows meets: units that gather until the next train comes. When
+    that is more than the longer train takes, it finds its load there and waits for nothing, so then a line with one train may have it as well."""
+    there = meets and (load <= .8 * meets or load <= heap)
+    return (trains > 1 or there) and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load or there) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
 
 
 class Line:
