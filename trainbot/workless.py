@@ -166,14 +166,14 @@ def suits(c, v, o, plan, state, V):
 
 def place(c, m, i, v, V, state, stations, tick, busy, say):
     """Give a resting train to the line that needs it most. True when it drives."""
-    import jams, passing, strategy
+    import jams, strategy
     own = next((q for q in state['lines'] if q['id'] == m['parked'][i]['line']), None); f = own and config.DATA / f"line_{own['id']}.json"
     plan = json.loads(f.read_text(encoding='utf-8')) if f and f.exists() else None; rows = []
     for o in state['lines']:
         if o['state'] != 'running' or not o.get('stations') or o is own or o['id'] in busy or not (o['double'] or o.get('loops')) or o.get('trouble') or o.get('settle') or o.get('adding'): continue
         if not (why := wants(c, o, m, V, stations, tick)): continue
         crew = jams.crew_of(o, V)
-        if len(crew) >= (min(o.get('room', 99), passing.most(len(o['loops']))) if o.get('loops') else o.get('room', 99)): continue  # one more would lock a single line with passing places
+        if len(crew) >= o.get('room', 99): continue
         if mate := suits(c, v, o, plan, state, V): rows.append((max((n for n, _ in goods(o, stations)), default=0) / max(1, v['room']) - min((r for _, r in goods(o, stations)), default=100) / 25, o['id'], o, mate, why))
     for _, _, o, mate, why in sorted(rows, key=lambda r: -r[0]):
         b = jams.crew(c)
