@@ -130,8 +130,8 @@ class Moving(unittest.TestCase):
     def is_back(self): self.assertEqual((self.phase(), self.old(), self.g.closed, self.g.trains[0]['stopped'], self.g.state['lines'][2]['state']), ('undone', 'running', 1, False, 'parked'))
 
     def test_back_when_it_earns_less(self): self.trial(); self.g.pass_days(400, 10_000); self.is_back(); self.assertIn('earned', move.load()['moves'][0]['why'])
-    def test_back_when_a_train_stands(self): self.trial(); self.g.pass_days(60, 80_000, stand=(20,)); self.is_back(); self.assertIn('stands still', move.load()['moves'][0]['why'])
-    def test_a_standing_train_of_the_main_line_is_no_reason(self): self.trial(); self.g.pass_days(60, 80_000, stand=(9,)); self.assertEqual(self.phase(), 'trial')
+    def test_back_when_a_train_stands(self): self.trial(); self.g.pass_days(60, 80_000, stand=(20,)); self.assertEqual(self.phase(), 'trial'); self.g.pass_days(move.JAMMED, 80_000, stand=(20,)); self.is_back(); self.assertIn('stands still', move.load()['moves'][0]['why'])
+    def test_a_standing_train_of_the_main_line_is_no_reason(self): self.trial(); self.g.pass_days(180, 80_000, stand=(9,)); self.assertEqual(self.phase(), 'trial')
 
     def test_a_restart_during_the_trial_keeps_what_was_earned(self):
         self.trial(); self.g.pass_days(200, 80_000); move._watch.clear(); self.g.pass_days(200, 80_000); self.assertAlmostEqual(move.load()['moves'][0]['made'], 80_000, delta=4_000)
@@ -141,8 +141,8 @@ class Moving(unittest.TestCase):
         class Broken(real):
             def back(self): raise Halt('stopped', 'STOP')
         hook.Hook = Broken
-        with self.assertRaises(Halt): self.g.pass_days(60, stand=(20,))
-        self.assertEqual((self.phase(), self.old()), ('undoing', 'running')); hook.Hook = real; self.g.pass_days(3); self.is_back()
+        with self.assertRaises(Halt): self.g.pass_days(150, stand=(20,))
+        self.assertEqual((self.phase(), self.old()), ('undoing', 'running')); self.assertEqual(move.busy(), {2, 3}); hook.Hook = real; self.g.pass_days(3); self.is_back()
 
     def test_a_branch_that_cannot_be_built_changes_nothing(self):
         self.begin(); self.g.state['lines'][2]['state'] = 'given up'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.posts), ('undone', 'running', []))

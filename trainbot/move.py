@@ -40,6 +40,7 @@ _watch = {}        # one Watch per move; a restarted bot begins a new one
 
 
 LOADED = 40  # days
+JAMMED = 120  # days a train may stand before its move goes back: jams.py clears queues at a station all lines use, and going back costs a year
 HANDOVER = 120  # days after the first delivery in which the old trains leave one by one. Then all go: while they take the cargo the last new ones never get a load
 def call_in(b, vs, most):
     """Send up to `most` of these trains to a depot. How many really go: the game refuses a train that is not near one. Empty ones go first,
@@ -187,7 +188,7 @@ def _step(c, state, m, q):
     if W is None:
         kinds = {e['id']: e['speed'] for e in world.engines}; near = {tuple(t) for t in S['route']}; spots = {s['id']: s for s in world.stations}
         for s in {*S['stations'], *S['host_stations']} & set(spots): x, y = spots[s]['tile']; near |= {(i, j) for i in range(x - 25, x + spots[s]['w'] + 25) for j in range(y - 25, y + spots[s]['h'] + 25)}
-        W = _watch[q['new']] = merge.Watch(near, S['longest'], kinds, spots, {tuple(t) for lane in S.get('lanes', []) for t in lane}); q['earned'] = q.get('earned', 0) + q.pop('seen', 0); q['begun'] = q.get('begun', day)
+        W = _watch[q['new']] = merge.Watch(near, S['longest'], kinds, spots, {tuple(t) for lane in S.get('lanes', []) for t in lane}); W.STAND = JAMMED; q['earned'] = q.get('earned', 0) + q.pop('seen', 0); q['begun'] = q.get('begun', day)
     W.see(world.status['tick'], {'guest': mine, 'host': [v for v in world.trains if v['stops'] == S['host_stations']]}); q['seen'] = round(W.money.get('guest', 0)); save(m)
     if bad := [x for x in W.wrong if x.startswith('guest')]: return undo(c, state, m, q, bad[0])
     if day - q['begun'] < (SETTLED if q.get('whole') else TRIAL): return

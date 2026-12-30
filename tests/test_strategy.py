@@ -603,6 +603,13 @@ class FirstLine(unittest.TestCase):
         g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]; state = strategy.load()
         self.assertTrue(strategy.train_options(world.World(g), state)); old = move.busy; move.busy = lambda: {state["lines"][0]["id"]}; self.addCleanup(setattr, move, "busy", old); self.assertEqual(strategy.train_options(world.World(g), state), [])
 
+    def test_nothing_that_ratings_offer_is_done_to_a_line_that_moves(self):
+        import move, options
+        g = self.single_line(); g.money = 300_000; state = strategy.load(); n = state["lines"][0]["id"]; tried = []
+        def swap(at, name, new): self.addCleanup(setattr, at, name, getattr(at, name)); setattr(at, name, new)
+        swap(options, "offered", lambda *a: [options.Option("trains", "2 more", 10_000, 9_000, 1, "ratings", {"line": n})]); swap(strategy, "attempt", lambda c, o, *a: tried.append(o.data["line"]) or True)
+        for busy, want in ({n}, []), (set(), [n]): tried.clear(); swap(move, "busy", lambda busy=busy: busy); strategy.grow(g, state, {}); self.assertEqual([x for x in tried if x == n][:1], want)
+
     def test_no_room_for_the_second_lane_keeps_the_single_line(self):
         g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         x, y = json.loads((config.DATA / "mainline_1.json").read_text())["lanes"]["back"][20][:2]; g.row(x, y)[0] = 0x30  # a house
