@@ -203,6 +203,23 @@ class Renewal(unittest.TestCase):
         for v in self.g.veh.values(): v["load"] = 0
         self.play(o); self.assertEqual((len(self.healthy()), len(self.g.sold)), (k, had - k))
 
+    def test_no_command_is_sent_while_others_wait(self):
+        g = self.g; g.modern = True; net = renewal.network(g, renewal.planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])), strategy_line()["tile"]); b = renewal._crew(g, 10 ** 7, 0); b.job, b.memory = {"spent": 0}, {"jobs": [], "sent": {}}
+        call, open_, most = g.call, [], []
+        def slow(op, **a):
+            if op == "post_many": open_.extend(a["cmds"]); most.append(len(open_)); return {"results": []}
+            if op == "railtypes" and open_: x = open_.pop(0); g.apply(x["name"], x["args"], tuple(x["args"]["tile"]))
+            return call(op, **a)
+        g.call = slow; renewal._convert(g, b, net, net.tiles, 1); self.assertGreater(len(most), 1); self.assertLessEqual(max(most), 12); self.assertEqual({g.types.get(t) for t in net.tiles}, {1})
+        g.call = lambda op, **a: {"results": []} if op == "post_many" else call(op, **a); old = renewal.SLOW; renewal.SLOW = .1; self.addCleanup(setattr, renewal, "SLOW", old)
+        with self.assertRaises(Halt) as h: renewal._convert(g, b, net, net.tiles, 2)
+        self.assertEqual(h.exception.status, "waiting")
+
+    def test_trains_too_many_that_cannot_be_sold_are_paid_for(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; cheap = o.price; k = o.data["todo"]["1"]["trains"]; self.assertLess(k, self.n)
+        renewal.do(self.g, o, strategy.load()); m = renewal.load(); m["jobs"][0]["from"] -= 400 * 74; m["sent"] = {}; renewal.save(m); renewal.step(self.g, strategy.load())
+        self.assertGreater(renewal.load()["jobs"][0]["price"], cheap); self.play(); wish = renewal._wish(o.data["todo"]["1"]); self.assertEqual({v["units"][1:].__len__() for v in self.healthy()}, {wish[2]}); self.assertEqual((len(self.healthy()), self.g.sold), (self.n, []))
+
     def test_platforms_grow_at_both_ends_and_longer_trains_follow(self):
         import longer
         g = self.g; g.money = 30_000_000; g.gone = set(); lines = strategy.load(); before = [s["length"] for s in renewal._plan(self.line)["stations"]]
@@ -272,6 +289,11 @@ class Renewal(unittest.TestCase):
         self.g.modern = True; self.play(rounds=1); renewal.do(self.g, self.options()[0], strategy.load()); self.g.money = 100
         for i in range(60): self.g.date += 80; self.g.service(); renewal.step(self.g, strategy.load())
         self.assertEqual((self.g.swaps, self.g.rules, renewal.load()["jobs"]), (0, {}, [])); self.assertFalse(any(v["stopped"] for v in self.healthy()))
+
+    def test_a_line_whose_cargo_nobody_takes_is_not_renewed_any_further(self):
+        self.g.modern = True; self.play(rounds=1); renewal.do(self.g, self.options()[0], strategy.load()); self.assertTrue(renewal.load()["jobs"]); state = strategy.load()
+        for q in state["lines"]: q.update(trouble="does not accept", refused=True)
+        renewal.step(self.g, state); self.assertEqual((renewal.load()["jobs"], self.g.rules), ([], {}))
 
     def test_what_was_spent_is_known(self):
         self.g.modern = True; self.play(rounds=1); o = self.options()[0]; money = self.g.money; renewal.do(self.g, o, strategy.load()); spent = 0

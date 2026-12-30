@@ -38,6 +38,7 @@ EARLY = 6         # months before the maximum age: from here on the game renews 
 PATIENCE = 5      # days a stopped train may stand in a depot without work
 DAY = 74          # ticks
 WORN = 40         # percent reliability below which a train that is half through its life is worn out
+SLOW = 20         # seconds to wait for a batch of commands
 CROWD = .5        # what one more train on the track costs the others, as a part of its running costs
 FEWER = .5        # smallest part of the trains of a line that longer ones may replace all of them with, at once
 DEPOT_ORDER = 1   # every line: load, pass the depot, unload
@@ -452,7 +453,7 @@ def _fleet(c, q): return [v for v in c.vehicles() if v['primary'] and v['stops']
 
 def _forgotten(c, memory):
     """The safety net: a train that we stopped and nobody works on any more drives again. True when there was one."""
-    held = {i for j in memory['jobs'] if j['kind'] == 'rail' and j.get('stage') != 'engines' for i in j['lines']}; done = False
+    held = {i for j in memory['jobs'] if j['kind'] == 'front' or j['kind'] == 'rail' and j.get('stage') != 'engines' for i in j['lines']}; done = False
     if not memory['sent']: return False
     tick, vs = c.status()['tick'], [v for v in c.vehicles() if v['primary']]; _follow(vs, memory)
     for i, r in list(memory['sent'].items()):
@@ -512,7 +513,8 @@ def _work(c, job, memory, state, reserve):
     left = job['price'] * 1.25 + 5_000 - job['spent']
     if left < 0 and job['kind'] == 'trains': job['from'] = -10 ** 9; left = 0  # it became dearer than planned: what is replaced stays, and the rules for the game are taken back
     b = _crew(c, left, reserve); b.job, b.memory = job, memory
-    try: status = {'trains': _trains, 'rail': _rail}[job['kind']](c, b, job, memory, state)
+    import front
+    try: status = {'trains': _trains, 'rail': _rail, 'front': front.work}[job['kind']](c, b, job, memory, state)
     except Halt as h:
         status = h.status
         if job.get('last') != h.reason: job['last'] = h.reason; w.log('renewal halted:', status, h.reason)
@@ -531,12 +533,12 @@ def _right(v, wish, kinds): return v['engine'] == wish[0] and set(_cars(v, kinds
 def _is(v, wish, kinds): return _right(v, wish, kinds) and len(_cars(v, kinds)) >= wish[2]
 
 
-def _passes_depot(v, plan):
+def _passes_depot(v, plan, town=False):
     """Is this the moment to send the train in? The depots lie beside the way out of a station: a train that is just leaving loses nothing,
-    any other one would have to make a whole round."""
+    any other one would have to make a whole round. Between towns a train stops so short that it is seldom seen leaving, so there loading is enough, whatever it has."""
     for i, s in enumerate(plan['stations']):
         if not park(s) or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
-        if v['loading']: return i == 0 and v['load'] >= .5 * v['room'] > 0
+        if v['loading']: return i == 0 and (town or v['load'] >= .5 * v['room'] > 0)
         (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], park(s); ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
         if 1 <= ahead <= s['length'] + 5 and side <= 3: return True
     return False
@@ -577,6 +579,7 @@ def _hang(c, b, vid, wagon, cargo):
 def _trains(c, b, job, memory, state):
     """Better trains on one line, or on every line under a new wire: first the game swaps the types, then we add the wagons that are missing."""
     kinds, tick, open_, left = _kinds(c), c.status()['tick'], False, []; over = tick - job['from'] > 3 * 365 * DAY or job.get('tries', 0) > 3
+    if job['kind'] == 'trains' and any(str(q['id']) in job['todo'] and q.get('trouble') and q.get('refused') for q in state['lines']): over = True  # nobody takes their cargo, so they never come empty past the depot
     for q in state['lines']:
         i = str(q['id'])
         if i not in job['todo']: continue
@@ -600,7 +603,11 @@ def _trains(c, b, job, memory, state):
 def _surplus(c, b, q, mine, job, memory, tick):
     """Longer trains need fewer engines: sell those too many first, the oldest, when they pass a depot empty. True while there are any left; after a year it is left at that."""
     t = job['todo'][str(q['id'])]; over = len(mine) - t.get('trains', len(mine)); sent = memory['sent']
-    if job['kind'] == 'rail' and job['railtype'] != ELECTRIC or over <= 0 or tick - job['from'] > 365 * DAY: return False
+    if job['kind'] == 'rail' and job['railtype'] != ELECTRIC or over <= 0: return False
+    if tick - job['from'] > 365 * DAY:  # the game now renews all that are left, so all of them have to be paid for; with a budget for half of them the last ones would stay short
+        kinds = _kinds(c); wish = _wish(t); each = lambda v: (v['engine'] != wish[0]) * kinds[wish[0]]['cost'] + wish[2] * kinds[wish[1]]['cost']
+        job['price'] += round(sum(sorted((each(v) for v in mine), reverse=True)[:over])); t['trains'] = len(mine); b.budget = job['price'] * 1.25 + 5_000 - job['spent']; save(memory)
+        w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they become longer too"); return False
     _follow(mine, memory)
     for v in [v for v in mine if v['stopped'] and v['in_depot'] and str(v['id']) in sent]:
         if over <= 0: _go(b, v['id'], memory); continue
@@ -609,9 +616,9 @@ def _surplus(c, b, q, mine, job, memory, tick):
         w.log(f"renewal: {q['a']} - {q['b']}: train {v['id']} is sold, {t['trains']} longer ones do the work of {job['count'][str(q['id'])]}")
     if over <= 0: return False
     free = min(over, max(1, len(mine) // 3)) - sum(r['line'] == q['id'] for r in sent.values()); plan = _plan(q)
-    for v in sorted(mine, key=lambda v: -v['age']):
+    for v in sorted(mine, key=lambda v: (not _passes_depot(v, plan), -v['age'])):  # it does not come back, so the way to the depot may be a long one
         if free <= 0: break
-        if str(v['id']) not in sent and not v['stopped'] and (not v['load'] or tick - job['from'] > 120 * DAY) and not v['loading'] and _passes_depot(v, plan): free -= _send(b, v, q['id'], memory, tick)
+        if str(v['id']) not in sent and not v['stopped'] and (not v['load'] or tick - job['from'] > 60 * DAY) and not v['loading'] and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
     return True
 
 
@@ -632,7 +639,7 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     for v in _fleet(c, q):
         if free <= 0: break
         if str(v['id']) in sent or v['stopped'] or v['id'] in rest or v['id'] not in ids or _is(v, wish, kinds): continue
-        if _passes_depot(v, plan) and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
+        if _passes_depot(v, plan, isinstance(q['src'], str)) and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
 
 
 def _note(c, q, wish, state):
@@ -672,6 +679,11 @@ def _convert(c, b, net, tiles, target):
             b.spent += cost; b.posted += len(good)
             try: c.call('post_many', cmds=[x for x, _ in good])
             except builder.BridgeError as e: raise Halt('uncertain', f'no reply after a batch: {e}') from e
+            # A server throws a player out who has more than 16 commands waiting. They are carried out in order, so the last one tells that all are through.
+            a = good[-1][0]['args']; last = [[x, y] for x in range(a['tile'][0], a['end'][0] + 1) for y in range(a['tile'][1], a['end'][1] + 1)]; end = time.monotonic() + SLOW
+            while any(q and q[1] != target for q in c.call('railtypes', list=last)['types']):
+                if time.monotonic() > end: raise Halt('waiting', 'the server is slow to convert the rails; the next look goes on with it')
+                b._sleep(.05)
         end = time.monotonic() + 5
         while time.monotonic() < end and any(r and r[1] != target for r in c.call('railtypes', list=[list(t) for t in left[-4000:]])['types']): b._sleep(.05)
     raise Halt('uncertain', f'{len(left)} tiles could not be converted, the first at {left[0]}', tile=left[0])
