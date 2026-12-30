@@ -648,7 +648,8 @@ def _hang(c, b, vid, wagon, cargo):
     v = b._vehicle(vid); depot, parts = v['tile'], v['parts']
     def loose(): return next((q['id'] for q in c.vehicles() if not q['primary'] and q['tile'] == depot and q['engine'] == wagon), None)
     e = next(e for e in c.engines() if e['id'] == wagon)
-    wid = loose() or b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': wagon} | ({'cargo': cargo} if e['cargo'] != cargo else {})}, loose)
+    wid = loose()
+    if wid is None: wid = b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': wagon} | ({'cargo': cargo} if e['cargo'] != cargo else {})}, loose)
     b._buy({'name': 'attach', 'args': {'vehicle': wid, 'to': vid}}, lambda: (u := b._vehicle(vid)) and u['parts'] > parts)
 
 
@@ -860,8 +861,8 @@ def _successors(c, b, q, m, park, depot, job, memory):
         def bought(): return next((v['id'] for v in c.vehicles() if v['id'] not in before and v['primary'] and v['tile'] == depot), None)
         if done: b._buy({'name': 'clone', 'args': {'tile': depot, 'vehicle': done[0]['id'], 'share': True}}, bought); continue
         # An unfinished one from before an interruption is used again.
-        vid = next((v['id'] for v in c.vehicles() if v['primary'] and v['tile'] == depot and v['stopped'] and v['engine'] == m['engine'] and not v['stops']), None) \
-            or b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': m['engine']}}, bought)
+        vid = next((v['id'] for v in c.vehicles() if v['primary'] and v['tile'] == depot and v['stopped'] and v['engine'] == m['engine'] and not v['stops']), None)
+        if vid is None: vid = b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': m['engine']}}, bought)
         while sum(u[0] == m['wagon'] for u in b._vehicle(vid)['units']) < m['wagons']: _hang(c, b, vid, m['wagon'], q['cargo'])
         if not old: raise Halt('uncertain', 'no old train is left to take the orders from')
         _post(b, 'share_orders', vehicle=vid, **{'from': old[0]['id']})

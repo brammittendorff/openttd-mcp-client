@@ -83,7 +83,7 @@ def look(state, status, vehicles, stopped_days=config.STOPPED_DAYS, low_profit=c
         elif r.get("last", low_profit) < low_profit:
             note("low", f"{r['last']} in a year")
     if len(go) > max(5, len(trains) // 5):  # a player who stops half the company is busy with something
-        notes.append(("stopped", 0, f"{len(go)} trains stand still at once, that looks deliberate: none started"))
+        notes.append(("stopped", None, f"{len(go)} trains stand still at once, that looks deliberate: none started"))
         go = []
     state.update(tick=tick, trains=now)
     return go, notes
@@ -138,9 +138,9 @@ def show(notes, vehicles, limit=15):
     for kind, title in KINDS.items():
         rows = [(i, t) for k, i, t in notes if k == kind]
         if rows:
-            print(f"{title}: {sum(i > 0 for i, _ in rows)}")
+            print(f"{title}: {sum(i is not None for i, _ in rows)}")
             for i, t in rows[:limit]:
-                print(f"  {f'train {i}: ' if i else ''}{t}")
+                print(f"  {f'train {i}: ' if i is not None else ''}{t}")
             if len(rows) > limit:
                 print(f"  and {len(rows) - limit} more")
     low = sorted((v for v in vehicles if v["primary"]), key=lambda v: v["profit"])[:5]

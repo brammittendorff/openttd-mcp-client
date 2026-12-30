@@ -188,6 +188,23 @@ class FirstLine(unittest.TestCase):
         log = [json.loads(x) for x in (config.DATA / f"build_log_{config.PORT}.jsonl").read_text().splitlines()]
         self.assertTrue(all(q["server"] == "127.0.0.1:3999" for q in log if q["event"].startswith("post")))
 
+    def test_everything_may_have_number_0(self):
+        class Zero(Island):  # the first vehicle, station, mine and town of the game
+            def stations(self): return [s | {"id": s["id"] - 7} for s in super().stations()]
+        for first in (-1, -2):  # the engine or the wagon
+            self.setUp(); g = Zero(money=900_000); g.next = first; g.places[0]["id"] = 0; self.assertTrue(self.start(g)); q = strategy.load()["lines"][0]
+            self.assertEqual((q["state"], q["src"], q["stations"], len(g.veh)), ("running", 0, [0, 1], q["trains"])); self.assertEqual(len(strategy.trains_of(world.World(g), q)), q["trains"])
+            n = q["trains"]
+            strategy.grow(g, strategy.load(), {}); self.assertGreaterEqual(strategy.load()["lines"][0]["trains"], n)
+
+    def test_a_first_line_without_trains_does_not_halt_the_bot(self):
+        g = Island(); g.prices["sell"] = 0; real = g.apply; g.apply = lambda name, a, t: None if name in ("buy", "sell") else real(name, a, t)
+        import builder; old = strategy.crew; strategy.crew = lambda *a, **k: (b := old(*a, **k), setattr(b, "appear_timeout", .05))[0]; self.addCleanup(setattr, strategy, "crew", old)
+        for _ in range(builder.VAIN - 1): self.assertRaises(Halt, self.start, g)
+        self.assertTrue(self.start(g)); q = strategy.load()["lines"][0]; self.assertEqual((q["state"], q["trains"]), ("running", 0)); self.assertEqual(sum(n == "buy" for n, _ in g.posts), builder.VAIN)
+        self.start(g); strategy.grow(g, strategy.load(), {}); depot = json.loads((config.DATA / "line_1.json").read_text())["stations"][0]["depot"]
+        self.assertEqual(sum(n == "buy" and list(a["tile"]) == depot for n, a in g.posts), builder.VAIN)
+
     def test_a_new_company_first_takes_the_maximum_loan(self):
         g = Island(); self.start(g, act=False); self.assertIn("would take the maximum loan first: 300,000", "\n".join(self.said)); self.assertEqual(g.posts, [])
         self.start(g); self.assertEqual(g.posts[0], ("borrow", {"amount": 200_000})); self.assertEqual(g.loan, 300_000); self.assertGreaterEqual(g.money, 8000)

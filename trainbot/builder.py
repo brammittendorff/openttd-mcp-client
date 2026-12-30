@@ -16,6 +16,7 @@ TILE_RAIL, TILE_ROAD, TILE_STATION, TILE_BRIDGE = 1, 2, 5, 9
 SIGNAL_BIT = {(0, 0): 8, (0, 2): 4, (1, 1): 8, (1, 3): 4, (2, 0): 8, (2, 3): 4,
               (3, 1): 2, (3, 2): 1, (4, 2): 4, (4, 3): 8, (5, 1): 1, (5, 0): 2}
 SIGNAL_MASK = {0: 12, 1: 12, 2: 12, 3: 3, 4: 12, 5: 3}
+VAIN = 3  # purchases that may fail to appear in one depot
 TRANSIENT = re.compile(r"(train|vehicle|ship|aircraft) in the way|road works in progress|\(paused\?\)", re.I)
 ALREADY = re.compile(r"already (built|flat)", re.I)
 
@@ -88,6 +89,7 @@ class Builder:
         self.retries, self.retry_wait, self.appear_timeout, self.poll = retries, retry_wait, appear_timeout, poll
         self.spent = 0
         self.posted = 0
+        self.stuck = False  # see _vain
 
     # -- safety -----------------------------------------------------------
     def _check_stop(self):
@@ -170,7 +172,7 @@ class Builder:
         end = time.monotonic() + self.appear_timeout
         while True:
             v = check()
-            if v:
+            if v or type(v) is int:  # a vehicle can have number 0
                 return v
             if time.monotonic() > end:
                 return None
@@ -355,16 +357,49 @@ class Builder:
     def _vehicle(self, vid):
         return next((v for v in self.c.vehicles() if v["id"] == vid), None)
 
+    def _vain(self, depot, reason=None, clear=False):
+        """Purchases in this depot that did not appear, kept in a file because a halt ends the program. After VAIN of them the loose wagons
+        are sold and the depot buys nothing for a year: whatever is wrong there, buying again would only cost money."""
+        f, key, today = self.log_file.with_name("purchases.json"), f"{depot[0]} {depot[1]}", self.c.status().get("date", 0)
+        rows = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+        n, day = rows.get(key, (0, today))
+        if clear or not 0 <= today - day < 365:
+            n = 0
+        if reason:
+            n += 1
+        if (rows.get(key) or [0])[0] != n:
+            rows[key] = [n, today]
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(rows), encoding="utf-8")
+            tmp.replace(f)
+        if n < VAIN:
+            return
+        self.stuck = True
+        if reason:
+            for v in self.c.vehicles():
+                if not v["primary"] and list(v["tile"]) == list(depot):
+                    self._post({"name": "sell", "args": {"vehicle": v["id"]}})
+            print(f"{reason}. That happened {n} times in the depot at {tuple(depot)}, so its loose wagons are sold and nothing more is bought there for a year.", flush=True)
+        raise Halt("failed", f"{n} purchases in the depot at {tuple(depot)} did not appear, so it buys nothing for a year")
+
     def _buy(self, cmd, found):
         """Post one purchase and wait for `found`. Never repeated after a timeout: that could buy twice."""
+        depot = cmd["args"].get("tile") if cmd["name"] in ("buy", "clone") else None
+        if depot:
+            self._vain(depot)
         for attempt in range(self.retries + 1):
             if attempt:
                 self._sleep(self.retry_wait)
             r = self._post(cmd)
             if r.get("ok"):
                 got = self._wait(found)
-                if not got:
-                    raise Halt("uncertain", f"{cmd['name']} was posted but its result did not appear")
+                if got is None:
+                    reason = f"{cmd['name']} was posted but its result did not appear"
+                    if depot:
+                        self._vain(depot, reason)
+                    raise Halt("uncertain", reason)
+                if depot:
+                    self._vain(depot, clear=True)
                 return got
             if not TRANSIENT.search(r.get("error", "")):
                 raise Halt("failed", r.get("error"), tile=cmd["args"].get("tile"))
@@ -397,7 +432,9 @@ class Builder:
                 return next((v["id"] for v in self.c.vehicles()
                              if not v["primary"] and v["tile"] == depot and v["engine"] == w["id"]), None)
             # New wagons join a loose chain of the same type, so look for the chain rather than a new id.
-            wid = loose() or self._buy({"name": "buy", "args": {"tile": depot, "engine": w["id"]}}, loose)
+            wid = loose()
+            if wid is None:
+                wid = self._buy({"name": "buy", "args": {"tile": depot, "engine": w["id"]}}, loose)
             have = self._vehicle(vid)["parts"]
             # "to" is the front engine: wagons go in behind it and the rear head of a dual-headed engine stays last.
             self._buy({"name": "attach", "args": {"vehicle": wid, "to": vid}},

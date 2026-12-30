@@ -283,6 +283,36 @@ class Checks(unittest.TestCase):
         g.drop, n = 1, len(g.posts)
         self.assertEqual((self.builder(g).trains(plan(), 1)["status"], len(g.posts)), ("uncertain", n + 1))
 
+    def test_a_vehicle_may_have_number_0(self):
+        for start in (-1, -2):  # the engine gets it, the first wagon gets it
+            g = FakeGame()
+            self.go(g)
+            g.next = start
+            r = self.builder(g).trains(plan(), 2)
+            self.assertEqual((r["status"], len(r["trains"])), ("done", 2), r)
+            self.assertEqual(sum(k == "buy" for k, _ in g.posts), 13)
+            self.assertEqual({v["parts"] for v in g.veh.values()}, {14})
+
+    def test_a_purchase_that_never_appears_is_not_repeated_for_ever(self):
+        g, date = FakeGame(), [1000]
+        self.go(g)
+        status, apply = g.status, g.apply
+        g.status = lambda: status() | {"date": date[0]}
+        g.prices["sell"] = 0
+        def lost(name, a, t):
+            if name == "sell":
+                del g.veh[a["vehicle"]]
+            elif name != "buy" or a["engine"] < 3 or not any(v["parts"] for v in g.veh.values() if v["primary"] and v["parts"] > 3):
+                apply(name, a, t)  # from the third part on the wagons do not appear
+        g.apply = lost
+        g.new(tile=plan()["stations"][0]["depot"], engine=9, primary=False)
+        said = [self.builder(g).trains(plan(), 1) for _ in range(6)]
+        self.assertEqual([r["status"] for r in said], ["uncertain"] * 2 + ["failed"] * 4, said)
+        self.assertFalse([v for v in g.veh.values() if not v["primary"]])
+        n = len(g.posts); b = self.builder(g); b.trains(plan(), 1); self.assertEqual((b.stuck, len(g.posts)), (True, n))
+        date[0] += 365; g.apply = apply
+        self.assertEqual(self.builder(g).trains(plan(), 2)["status"], "done")
+
     def test_train_budget(self):
         g = FakeGame()
         self.go(g)
