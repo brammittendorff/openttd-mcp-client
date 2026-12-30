@@ -54,6 +54,8 @@ def waits(n):
 def open_move(m):
     """The move that must go on before another one may start. Several may be on trial at the same time when gather.py asked for them."""
     return next((q for q in m['moves'] if q['phase'] not in OVER and not (q.get('whole') and q['phase'] == 'trial')), None)
+def at_station(world, v, sid, far=25):
+    s = next((s for s in world.stations if s['id'] == sid), None); return bool(s) and abs(v['tile'][0] - s['tile'][0]) + abs(v['tile'][1] - s['tile'][1]) <= far
 def line(state, n): return next((q for q in state['lines'] if q['id'] == n), None)
 def trains(world, q): return [v for v in world.trains if q.get('stations') and v['stops'] == q['stations']]
 
@@ -152,7 +154,7 @@ def _step(c, state, m, q):
         gone = q.get('whole') and any(v['last_station'] == new['stations'][0] and v['load'] and not v['loading'] for v in mine)
         if gone or any(v['last_station'] == new['stations'][1] for v in mine): old['state'] = 'moving'; strategy.save(state); q['day'] = day; save(m)  # nobody buys trains for it any more
         elif day - q['day'] > PATIENCE: undo(c, state, m, q, 'nothing arrived over the main line')
-        elif q.get('whole') and new['stations'][0] == old['stations'][0] and not q.get('thinned'):
+        elif q.get('whole') and new['stations'][0] == old['stations'][0] and not q.get('thinned') and any(at_station(world, v, new['stations'][0]) for v in mine):
             # Twelve old trains in the queue at the mine would keep the first new one waiting for most of a year. A few keep the old line going.
             vs = trains(world, old); out = [v for v in vs if not v['load'] and not v['loading'] and not v['stopped'] and not v['to_depot']][:max(0, len(vs) - max(2, len(vs) // 4))]; b = strategy.crew(c, 0, 0)
             for v in out: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})

@@ -378,11 +378,19 @@ class Hook(Worker):
         end = next(s for s in self.c.stations() if s['id'] == S['dest'])
         size = S.get('fits') or min([S['sites'][0]['length'], *(merge.train_length(tracks.Line(0, 0, ('', ''), [], [], [v])) for v in tracks.trains_of(*S['host_stations'], self.c.vehicles(), S['hubs']))])
         while len(have) < S['want']:  # trains that fit the platforms at both ends
-            plan = {'railtype': S['railtype'], 'stations': [S['sites'][0] | {'length': size}, S['sites'][0] | {'tile': end['tile'], 'town': end['name'], 'length': size}]}
+            plan = {'railtype': S['railtype'], 'stations': [S['sites'][0] | {'length': size} | self._shop(end), S['sites'][0] | {'tile': end['tile'], 'town': end['name'], 'length': size}]}
             r = self.b.trains(plan, 1, template=have[0]['id'] if have else None, stops=self.stops())
             S['trains'] += r['trains']; self._save()
             if r['status'] != 'done': raise Halt(r['status'], r.get('reason'), tile=r.get('avoid'))
             have = self.guests(self.c.vehicles())
+
+    def _shop(self, end):
+        """Where to buy. At a station with a separate way in and out the depot lies on the way out: a new train would first drive empty to the destination
+        and back before it loads. The depot at the destination lies on the way to the source."""
+        f = config.DATA / f"line_{self.S.get('host_id')}.json"
+        if self.S['sites'][0].get('kind') != 'through' or not f.exists(): return {}
+        there = next((s for s in json.loads(f.read_text(encoding='utf-8'))['stations'] if list(s['tile']) == list(end['tile'])), None)
+        return {'depot': there['depot']} if there and there.get('kind') == 'through' and there.get('depot') else {}
 
     def _return(self, days=400):
         t0 = self.c.status()['tick']; told = {}
