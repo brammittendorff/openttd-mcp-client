@@ -474,10 +474,11 @@ class FirstLine(unittest.TestCase):
         for v in g.veh.values(): v["tile"], v["stopped"] = mid, False
 
     def test_no_more_trains_when_one_waits_behind_two_that_load(self):
-        at = lambda **k: {"loading": False, "last_station": 8, "speed": 0, "stopped": False, "load": 0, "order": 0} | k; line = {"stations": [7, 8]}; two = [at(loading=True, last_station=7)] * 2
-        self.assertTrue(strategy.queue(line, [*two, at()]))
-        for other in (at(speed=40), at(load=20, order=2), at(stopped=True)): self.assertFalse(strategy.queue(line, [*two, other]))
-        self.assertFalse(strategy.queue(line, [two[0], at()]))
+        at = lambda **k: {"loading": False, "last_station": 8, "speed": 0, "stopped": False, "load": 0, "room": 60, "order": 0, "stops": [7, 8]} | k; line = {"id": 1, "src": 3, "cargo": 1, "stations": [7, 8]}; two = [at(loading=True, last_station=7)] * 2
+        ask = lambda *trains: strategy.workless.queued(line, trains, [{"id": 7, "cargo": [[1, 0, 80, 0]]}], {})
+        self.assertTrue(ask(*two, at()))
+        for other in (at(speed=40), at(load=20, order=2), at(stopped=True)): self.assertFalse(ask(*two, other))
+        self.assertFalse(ask(two[0], at()))
 
     def test_a_hook_up_without_a_destination_takes_that_of_the_line_it_ends_with(self):
         g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; other = json.loads(json.dumps(q)) | {"id": 99, "dst": None, "b": "Some Station"}; state["lines"].append(other)

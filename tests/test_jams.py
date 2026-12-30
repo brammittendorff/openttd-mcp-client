@@ -4,7 +4,7 @@ from pathlib import Path
 
 _dir = tempfile.mkdtemp(); os.environ.setdefault('BOT_ENV', os.path.join(_dir, 'none.env'))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'trainbot'))
-import config, jams, routes, upkeep  # noqa: E402
+import config, jams, routes, strategy, upkeep  # noqa: E402
 
 DAY = jams.DAY
 QUIET = {'by': [], 'ends': [], 'open': False, 'held': False, 'tiles': 5}
@@ -15,7 +15,7 @@ class Game:
 
     def __init__(self):
         self.tick, self.trains, self.rows, self.sent, self.asked, self.refuse, self.extra = 1000 * DAY, {}, {}, [], [], set(), {}
-        self.made, self.waiting = 100, 0
+        self.made, self.waiting, self.rating = 100, 0, 80
 
     def train(self, i, tile, **k):
         self.trains[i] = {'id': i, 'primary': True, 'tile': tile, 'speed': 0, 'loading': False, 'stopped': False, 'in_depot': False, 'to_depot': False, 'crashed': False, 'lost': False,
@@ -30,7 +30,7 @@ class Game:
     def status(self): return {'tick': self.tick, 'in_game': True, 'company': config.COMPANY, 'networking': True, 'server_address': config.SERVER, 'map': [256, 256], 'paused': False, **self.extra}
     def vehicles(self): return [dict(v) for v in self.trains.values()]
     def engines(self): return [{'id': 7, 'speed': 64}]
-    def stations(self): return [{'id': 1, 'name': 'Mine', 'tile': [10, 10], 'cargo': [[1, self.waiting, 50, 0]]}, {'id': 2, 'name': 'Plant', 'tile': [90, 10], 'cargo': []}]
+    def stations(self): return [{'id': 1, 'name': 'Mine', 'tile': [10, 10], 'cargo': [[1, self.waiting, self.rating, 0]]}, {'id': 2, 'name': 'Plant', 'tile': [90, 10], 'cargo': []}]
 
     def call(self, op, **a):
         if op == 'engines': return {'engines': [{'id': 7, 'speed': 128}, {'id': 8, 'speed': 64}]}
@@ -42,6 +42,8 @@ class Game:
         if name in self.refuse: return {'ok': False, 'error': 'no'}
         if not test:
             self.sent.append((name, args)); v = self.trains[args['vehicle']]
+            if name == 'sell': del self.trains[args['vehicle']]
+            if name == 'share_orders': v['stops'] = self.trains[args['from']]['stops']
             if name == 'start_stop': v['stopped'] = not v['stopped']
             if name == 'to_depot': v.update(to_depot=True, loading=False)
             if name == 'skip_to': v['order'] = args['position']
@@ -67,6 +69,7 @@ class Land:
 
 class Jams(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(setattr, strategy, 'renews', strategy.renews); strategy.renews = lambda state: False  # what is sold: test_workless.py
         self.dir = Path(tempfile.mkdtemp()); self.old = config.DATA, config.STOP, jams.crew, jams.repair, jams.w.log, config.SERVER, config.COMPANY
         config.DATA, config.STOP = self.dir, self.dir / 'STOP'; self.said = []; self.fixed = None; config.SERVER, config.COMPANY = '127.0.0.1:1', 1; self.land = Land(); self.addCleanup(setattr, routes, 'look', routes.look); routes.look = lambda c: self.land
         jams.crew = Post; jams.repair = lambda c, line, state: self.fixed; jams.w.log = lambda *a: self.said.append(' '.join(map(str, a)))
@@ -157,8 +160,8 @@ class Jams(unittest.TestCase):
 
     def test_train_that_stays_lost_goes_to_a_depot_and_drives_on_when_there_is_a_way(self):
         self.land.drive = {9}; self.lose(48); self.assertEqual(self.g.sent, []); self.days(24); self.assertEqual(self.names(), ['to_depot']); self.assertEqual(jams.parked(), {1})
-        self.g.trains[1].update(stopped=True, in_depot=True, to_depot=False, lost=False); self.land.depot = {9}; self.days(400)
-        self.assertEqual(self.names(), ['to_depot']); self.assertEqual(sum('cannot reach any station' in s for s in self.said), 2)
+        self.g.trains[1].update(stopped=True, in_depot=True, to_depot=False, lost=False); self.land.depot = {9}; self.days(300)
+        self.assertEqual(self.names(), ['to_depot']); self.assertEqual(sum('cannot reach any station' in s for s in self.said), 1)
         self.land.depot = {2}; self.days(60); self.assertEqual(self.names(), ['to_depot', 'skip_to', 'start_stop']); self.assertEqual(self.g.trains[1]['order'], 2)
 
     def test_worn_out_lost_train_waits_in_the_depot_for_its_sale(self):
@@ -230,7 +233,7 @@ class Jams(unittest.TestCase):
         self.assertEqual(len(jams.parked()), 12 - keep)  # and upkeep.py leaves them alone
 
     def test_resting_trains_return_when_there_is_more_cargo(self):
-        self.crowd(12); self.days(60); parked = len(jams.parked()); self.g.made = 400
+        self.crowd(12); self.days(60); parked = len(jams.parked()); self.g.made, self.g.waiting = 400, 300
         for v in self.g.trains.values():
             if not v['stopped']: v['speed'] = 50
         self.days(400); self.assertLess(len(jams.parked()), parked)
@@ -247,6 +250,17 @@ class Jams(unittest.TestCase):
         def unload(): self.g.trains[50]['load'] = (self.g.trains[50]['load'] + 7) % 60
         found = self.days(60, unload); j = found[0]; self.assertEqual((j['kind'], j['lines'], j['place']), ('station', [1, 2, 3], 'Plant'))
         self.assertEqual({jams.advice(n)['add_trains'] for n in (1, 2, 3)}, {False}); self.assertEqual(self.g.sent, [])  # nobody with cargo is stopped on the way
+
+    def test_trains_that_wait_for_a_load_are_no_busy_junction(self):
+        self.g.train(1, [10, 10], loading=True, last_station=1, load=5).train(9, [30, 10], speed=0, order=2, load=60)
+        for i in (2, 3, 4): self.g.train(i, [14 + 4 * i, 10]).wait(i, {'by': [9], 'held': True})
+        def move(): self.g.trains[9]['tile'] = [30 + self.g.tick % 7, 10]; self.g.trains[1]['load'] = (self.g.trains[1]['load'] + 1) % 60
+        self.assertFalse(any(j.get('kind') == 'junction' for j in self.days(150, move))); self.assertFalse(any('near Mine cannot take' in s for s in self.said))
+        for i in (2, 3, 4): self.g.trains[i].update(load=60, order=2)
+        self.days(150, move); self.assertTrue(any('near Mine cannot take' in s for s in self.said))
+
+    def test_a_train_in_a_depot_is_in_nobodys_way(self):
+        self.g.train(9, [30, 10], stopped=True, in_depot=True).train(1, [30, 10]).wait(1, {'by': [9], 'held': True}); self.days(60); self.assertFalse(any('stopped train' in s for s in self.said))
 
     def test_junction_names_the_lines(self):
         s = {'lines': [self.line, self.line | {'id': 2, 'a': 'Pit', 'stations': [3, 2]}]}
@@ -330,7 +344,7 @@ class Jams(unittest.TestCase):
         self.crowd(12); self.days(60); rest = sorted(jams.parked())
         for k, i in enumerate(rest): self.renamed(i, 900 + k)
         self.g.train(950, [12, 12], in_depot=True, stopped=True, stops=[3, 4]); self.days(3); self.assertEqual(jams.parked(), {900 + k for k in range(len(rest))}); self.g.trains.pop(950)
-        self.g.made = 400
+        self.g.made, self.g.waiting = 400, 300
         for v in self.g.trains.values():
             if not v['stopped']: v['speed'] = 50
         self.days(400); self.assertLess(len(jams.parked()), len(rest)); self.assertTrue(any(i >= 900 and not v['stopped'] for i, v in self.g.trains.items()))
