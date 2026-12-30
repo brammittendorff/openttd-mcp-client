@@ -40,6 +40,7 @@ DAY = 74          # ticks
 WORN = 40         # percent reliability below which a train that is half through its life is worn out
 SLOW = 20         # seconds to wait for a batch of commands
 CROWD = .5        # what one more train on the track costs the others, as a part of its running costs
+SPARE = 1.25      # fewer trains must be able to carry this much more than there is
 FEWER = .5        # smallest part of the trains of a line that longer ones may replace all of them with, at once
 DEPOT_ORDER = 1   # every line: load, pass the depot, unload
 RAIL, ELECTRIC = 0, 1
@@ -160,14 +161,14 @@ class Line:
                 own = e['length'] * (2 if e['dual'] else 1)
                 for n in range(n0, int((self.room - own) // g['length']) + 1):
                     for k in ks:
-                        if e['id'] == e0['id'] and g is g0 and n == n0: continue
+                        if e['id'] == e0['id'] and g is g0 and n == n0 or not self.enough(e, g, n, k): continue
                         price = self.price(e, g, n, k, rebuild)
                         # What counts is the wear of new against old, and an engine that is due would have to be bought anyway.
                         wear = 0 if e['id'] == e0['id'] else k * e['cost'] / life(e) - (k0 * e0['cost'] / life(e0) if e0['for_sale'] else 0)
                         swaps = sum(v['engine'] != e['id'] or rebuild for v in self.trains) * k / k0
                         gain = self.net(e, g, n, real, k) - now - wear - (price - swaps * e['cost']) / 15
                         value = gain - (price - (len(self.due()) * k / k0 * min(e0['cost'], e['cost']) if e['id'] != e0['id'] and e0['for_sale'] else 0)) / years
-                        if value > 0 and (best is None or value > best[0]): best = value, gain, price, e, g, n, k
+                        if value > 0 and (best is None or value > best[0]): best = value, gain, self.price(e, g, n, k0, rebuild), e, g, n, k  # they are all renewed before some are sold
         return best and best[1:]
 
     def top(self, railtype, real, fewer=True):
@@ -180,14 +181,21 @@ class Line:
                 if not pulls(e, railtype): continue
                 for n in range(n0, int((self.room - own) // g['length']) + 1):
                     for k in ks:
+                        if not self.enough(e, g, n, k): continue
                         value = self.net(e, g, n, real, k) - k * (e['cost'] / life(e) + n * g['cost'] / 15 + CROWD * e['running'])
                         if best is None or value > best[0]: best = value, e, g, n, k
         return best
 
+    def enough(self, e, g, n, k):
+        """Can k such trains do with fewer what all of them do now, with room to spare? Without it no train waits at the source, its rating falls and with it the cargo."""
+        if k >= len(self.trains): return True
+        can = lambda *t: yearly(self.world, self.cargo, *t, self.distance, 10 ** 9)[0]; now = can(*self.usual, len(self.trains))
+        return can(e, g, n, k) >= min(now, SPARE * yearly(self.world, self.cargo, e, g, n, k, self.distance, self.made)[0]) if self.short is None else can(e, g, n, k) >= now
+
     def successor(self, railtype, real):
         """What to put in the place of worn out trains, as fresh()."""
         if not (best := self.top(railtype, real)): return None
-        _, e, g, n, k = best; return self.net(e, g, n, real, k) - self.net(*self.usual, real), self.price(e, g, n, k), e, g, n, k
+        _, e, g, n, k = best; return self.net(e, g, n, real, k) - self.net(*self.usual, real), self.price(e, g, n, len(self.trains)), e, g, n, k
 
     def price(self, e, g, n, k, rebuild=False):
         """What k such trains cost when the oldest are sold first. Not every train of a line is the same."""
@@ -583,7 +591,6 @@ def _trains(c, b, job, memory, state):
         i = str(q['id'])
         if i not in job['todo']: continue
         wish = _wish(job['todo'][i]); rest = jams.parked(); mine = [v for v in _fleet(c, q) if v['id'] not in rest and v['engine'] not in job['todo'][i].get('keep', ())]; job['count'].setdefault(i, len(mine)); wrong = [v for v in mine if not _right(v, wish, kinds)]
-        if _surplus(c, b, q, mine, job, memory, tick): open_ = True; continue
         price = lambda v: (v['engine'] != wish[0]) * kinds[wish[0]]['cost'] + sum(u != wish[1] for u in _cars(v, kinds)) * kinds[wish[1]]['cost']
         was = job.setdefault('old', {}).get(i, {}); now = {str(v['id']): [price(v), v['value'] if v['engine'] != wish[0] else 0] for v in wrong}
         for k in was.keys() - now.keys(): job['spent'] += was[k][0]; job['sold'] = job.get('sold', 0) + was[k][1]; w.log(f"renewal: {q['a']} - {q['b']}: train {k} is replaced, {len(wrong)} to go")
@@ -594,30 +601,33 @@ def _trains(c, b, job, memory, state):
             short = {o: j for v in wrong for o, j in [(v['engine'], wish[0]), *((u, wish[1]) for u in _cars(v, kinds))] if o != j}
             _rules(c, b, q, {str(o): [j, False] for o, j in short.items()}, memory); open_ = True; continue
         _rules(c, b, q, {}, memory)
+        if job['kind'] == 'trains' or job['railtype'] == ELECTRIC:
+            if _surplus(c, b, q, mine, [v for v in mine if _is(v, wish, kinds)], job, memory, tick): open_ = True; continue
         if not all(_is(v, wish, kinds) for v in mine): open_ = True; _lengthen(c, b, q, wish, kinds, mine, job, memory, tick)
     if over: return 'given up' if left else 'done'
     return 'busy' if open_ else 'done'
 
 
-def _surplus(c, b, q, mine, job, memory, tick):
-    """Longer trains need fewer engines: sell those too many first, the oldest, when they pass a depot empty. True while there are any left; after a year it is left at that."""
-    t = job['todo'][str(q['id'])]; over = len(mine) - t.get('trains', len(mine)); sent = memory['sent']
-    if job['kind'] == 'rail' and job['railtype'] != ELECTRIC or over <= 0: return False
-    if tick - job['from'] > 365 * DAY:  # the game now renews all that are left, so all of them have to be paid for; with a budget for half of them the last ones would stay short
-        kinds = _kinds(c); wish = _wish(t); each = lambda v: (v['engine'] != wish[0]) * kinds[wish[0]]['cost'] + wish[2] * kinds[wish[1]]['cost']
-        job['price'] += round(sum(sorted((each(v) for v in mine), reverse=True)[:over])); t['trains'] = len(mine); b.budget = job['price'] * 1.25 + 5_000 - job['spent']; save(memory)
-        w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they become longer too"); return False
+def _surplus(c, b, q, mine, ready, job, memory, tick):
+    """Longer trains need fewer engines. Only when enough of them are ready the others are sold, short ones first, when they are empty: sold any sooner, the line
+    carried less for years. True while there are any left; after a year it is left at that."""
+    t = job['todo'][str(q['id'])]; goal = t.get('trains', len(mine)); over = len(mine) - goal; sent = memory['sent']
+    if over <= 0 or len(ready) < goal: return False
+    since = t.setdefault('ready', tick)
+    if tick - since > 365 * DAY:
+        t['trains'] = len(mine); save(memory); w.log(f"renewal: {q['a']} - {q['b']}: {over} trains too many could not be sold within a year, so they stay"); return False
     _follow(mine, memory)
-    for v in [v for v in mine if v['stopped'] and v['in_depot'] and str(v['id']) in sent]:
-        if over <= 0: _go(b, v['id'], memory); continue
+    done = {v['id'] for v in ready}
+    for v in sorted([v for v in mine if v['stopped'] and v['in_depot'] and str(v['id']) in sent], key=lambda v: v['id'] in done):
+        if over <= 0 or v['id'] in done and len(mine) - len(done) >= over: _go(b, v['id'], memory); continue
         _post(b, 'sell', vehicle=v['id']); sent.pop(str(v['id']), None); over -= 1; job['sold'] = job.get('sold', 0) + v['value']; save(memory)
         if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'a train was sold but is still there')
         w.log(f"renewal: {q['a']} - {q['b']}: train {v['id']} is sold, {t['trains']} longer ones do the work of {job['count'][str(q['id'])]}")
     if over <= 0: return False
     free = min(over, max(1, len(mine) // 3)) - sum(r['line'] == q['id'] for r in sent.values()); plan = _plan(q)
-    for v in sorted(mine, key=lambda v: (not _passes_depot(v, plan), -v['age'])):  # it does not come back, so the way to the depot may be a long one
+    for v in sorted(mine, key=lambda v: (v['id'] in done, not _passes_depot(v, plan), -v['age'])):  # it does not come back, so the way to the depot may be a long one
         if free <= 0: break
-        if str(v['id']) not in sent and not v['stopped'] and (not v['load'] or tick - job['from'] > 60 * DAY) and not v['loading'] and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
+        if str(v['id']) not in sent and not v['stopped'] and (not v['load'] or tick - since > 60 * DAY) and not v['loading'] and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
     return True
 
 

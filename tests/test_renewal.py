@@ -215,10 +215,18 @@ class Renewal(unittest.TestCase):
         with self.assertRaises(Halt) as h: renewal._convert(g, b, net, net.tiles, 2)
         self.assertEqual(h.exception.status, "waiting")
 
-    def test_trains_too_many_that_cannot_be_sold_are_paid_for(self):
-        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; cheap = o.price; k = o.data["todo"]["1"]["trains"]; self.assertLess(k, self.n)
-        renewal.do(self.g, o, strategy.load()); m = renewal.load(); m["jobs"][0]["from"] -= 400 * 74; m["sent"] = {}; renewal.save(m); renewal.step(self.g, strategy.load())
-        self.assertGreater(renewal.load()["jobs"][0]["price"], cheap); self.play(); wish = renewal._wish(o.data["todo"]["1"]); self.assertEqual({v["units"][1:].__len__() for v in self.healthy()}, {wish[2]}); self.assertEqual((len(self.healthy()), self.g.sold), (self.n, []))
+    def test_trains_too_many_are_sold_only_after_enough_are_longer(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; k = o.data["todo"]["1"]["trains"]; wish = renewal._wish(o.data["todo"]["1"]); self.assertLess(k, self.n); had, self.n = self.n, k; real = self.g.apply
+        for v in self.g.veh.values(): v["load"] = 0
+        def watch(name, a, t):
+            if name == "sell": self.assertGreaterEqual(sum(len(v["units"]) - 1 >= wish[2] and v["engine"] == wish[0] for v in self.healthy()), k)
+            real(name, a, t)
+        self.g.apply = watch; self.play(o); self.assertEqual(len(self.g.sold), had - k)
+
+    def test_trains_too_many_that_cannot_be_sold_stay(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; wish = renewal._wish(o.data["todo"]["1"]); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)
+        def late(c, b, q, mine, ready, job, memory, tick): job["todo"]["1"].setdefault("ready", tick - 400 * 74); return old(c, b, q, mine, ready, job, memory, tick)
+        renewal._surplus = late; self.play(o); self.assertEqual({len(v["units"]) - 1 for v in self.healthy()}, {wish[2]}); self.assertEqual((len(self.healthy()), self.g.sold), (self.n, []))
 
     def test_platforms_grow_at_both_ends_and_longer_trains_follow(self):
         import longer
