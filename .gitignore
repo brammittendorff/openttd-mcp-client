@@ -16,3 +16,4 @@ openttd.cfg
 .mcp.json
 .venv/
 *.zip
+*.tar.gz
