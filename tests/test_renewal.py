@@ -161,6 +161,22 @@ class Renewal(unittest.TestCase):
         self.assertEqual(strategy.load()["lines"][0]["train"]["engine"], 3); self.old(); self.play()
         self.assertEqual({v["engine"] for v in self.healthy()}, {3}); self.play(rounds=12); self.assertEqual(self.g.rules, {})
 
+    def test_worn_out_trains_go_first_whatever_the_new_ones_earn_when_money_lies_idle(self):
+        self.g.modern = True; self.g.gone = {self.line["train"]["engine"]}
+        for v in self.g.veh.values(): v.update(profit_last=-500, age=4000, reliability=0)
+        self.assertFalse([o for o in self.options() if o.must]); self.g.money = 30_000_000; o = self.options()[0]; self.assertEqual((o.must, o.payback), (True, 0)); self.play(o)
+        self.assertNotIn(self.line["train"]["engine"], {v["engine"] for v in self.healthy()}); self.assertFalse([o for o in self.options() if o.must])
+
+    def test_a_young_train_that_is_due_for_service_is_not_worn_out(self):
+        self.assertFalse(renewal.worn({"age": 900, "max_age": 7000, "reliability": 5})); self.assertTrue(renewal.worn({"age": 7100, "max_age": 7000, "reliability": 80}))
+
+    def test_worn_out_trains_without_work_are_sold(self):
+        (a, x), (b, y) = list(self.g.veh.items())[:2]
+        for v in (x, y): v.update(stopped=True, in_depot=True)
+        x.update(age=7100); import jams; jams.save({"parked": {str(a): {"line": 1}, str(b): {"line": 1}}})
+        renewal.step(self.g, strategy.load()); self.assertNotIn(a, self.g.veh); self.assertIn(b, self.g.veh); self.assertEqual(jams.parked(), {b})
+        y.update(age=7100); jams.save({}); renewal.step(self.g, strategy.load()); self.assertIn(b, self.g.veh)  # nobody knows why this one stands there
+
     def test_a_forgotten_train_is_started_again(self):
         v = next(iter(self.g.veh.values())); b = renewal._crew(self.g, 0, 0); renewal._send(b, dict(v), 1, renewal.load(), 1000); self.g.status(); self.assertTrue(v["stopped"])
         self.play(rounds=6); self.assertFalse(v["stopped"]); self.assertEqual(renewal.load()["sent"], {})
