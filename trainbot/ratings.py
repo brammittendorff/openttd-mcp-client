@@ -416,7 +416,7 @@ def waiting(c, world, state, found, why):
     for s in found: lines.setdefault(s.line['id'], []).append(s)
     for both in lines.values():
         q = both[0].line; now = set(q.get('waits', [])); ids = [s.station for s in both]
-        if not isinstance(q['src'], str) or len(both) < 2 or not q['double'] or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
+        if not isinstance(q['src'], str) or len(both) < 2 or not q['double'] or q['id'] in world.renewing and not now or q.get('settle') or q.get('adding'): continue
         if min(s.seen for s in both) < KNOWN or min(s.rating for s in both) >= AIM or min(s.made for s in both) <= 0 or any(used.count(i) > 1 for i in ids): continue
         if any(t['line'] == q['id'] and t['kind'] == 'waiting' for t in n.get('tried', [])): continue
         a, best = both[0], None; old = shuttle(both, a.trains, a.load, a.trip, now)

@@ -493,12 +493,12 @@ def _right(v, wish, kinds): return v['engine'] == wish[0] and set(_cars(v, kinds
 def _is(v, wish, kinds): return _right(v, wish, kinds) and len(_cars(v, kinds)) >= wish[2]
 
 
-def _passes_depot(v, plan):
+def _passes_depot(v, plan, town=False):
     """Is this the moment to send the train in? The depots lie beside the way out of a station: a train that is just leaving loses nothing,
-    any other one would have to make a whole round."""
+    any other one would have to make a whole round. Between towns a train stops so short that it is seldom seen leaving, so there loading is enough, whatever it has."""
     for i, s in enumerate(plan['stations']):
         if not park(s) or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
-        if v['loading']: return i == 0 and v['load'] >= .5 * v['room'] > 0
+        if v['loading']: return i == 0 and (town or v['load'] >= .5 * v['room'] > 0)
         (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], park(s); ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
         if 1 <= ahead <= s['length'] + 5 and side <= 3: return True
     return False
@@ -574,7 +574,7 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     for v in _fleet(c, q):
         if free <= 0: break
         if str(v['id']) in sent or v['stopped'] or v['id'] in rest or _is(v, wish, kinds): continue
-        if _passes_depot(v, plan): free -= _send(b, v, q['id'], memory, tick)
+        if _passes_depot(v, plan, isinstance(q['src'], str)): free -= _send(b, v, q['id'], memory, tick)
 
 
 def _note(c, q, wish, state):
