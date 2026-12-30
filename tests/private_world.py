@@ -5,12 +5,19 @@
 
 The bot client founds a new company with the normal starting loan; nobody gives it money. DIR/bot.env holds the settings for bot.py:
 set BOT_ENV=DIR/bot.env first. --speed above 100 only works with a test build of the server (see --speed in tests/fast_server.patch).
+The server program must be called openttd.exe: stop leaves every other program alone.
 """
 import argparse, os, secrets, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 HIDDEN = {'creationflags': 0x08000000} if os.name == 'nt' else {}  # CREATE_NO_WINDOW
+
+
+def unseen():
+    """A server opens a console of its own; this keeps that window hidden from its start."""
+    if os.name != 'nt': return {}
+    s = subprocess.STARTUPINFO(); s.dwFlags |= subprocess.STARTF_USESHOWWINDOW; s.wShowWindow = 0; return HIDDEN | {'startupinfo': s}
 
 
 def config(path, sections):
@@ -42,9 +49,9 @@ def start(a):
     config(s / 'openttd.cfg', sections)
     env = {**os.environ, 'OTTD_TEST_SPEED': str(a.speed), 'OTTD_BRIDGE_PORT': ''}
     p = subprocess.Popen([a.server_exe, '-D', f'127.0.0.1:{a.port}', '-c', str(s / 'openttd.cfg'), '-x', '-g'] + (['%s' % a.load] if a.load else []) + ['-G', str(a.seed)],
-                         cwd=Path(a.server_exe).parent, env=env, stdin=subprocess.DEVNULL, stdout=open(d / 'server.log', 'a'), stderr=subprocess.STDOUT, **HIDDEN)
+                         cwd=Path(a.server_exe).parent, env=env, stdin=subprocess.DEVNULL, stdout=open(d / 'server.log', 'a'), stderr=subprocess.STDOUT, **unseen())
     (d / 'server.pid').write_text(str(p.pid)); time.sleep(a.wait)
-    client(d, a.exe, a.port, a.bridge, None)
+    client(d, a.exe, a.port, a.bridge, a.company)
     (d / 'bot.env').write_text(f'OTTD_SERVER=127.0.0.1:{a.port}\nOTTD_COMPANY=1\nOTTD_BRIDGE_PORT={a.bridge}\nBOT_DATA={d}\n')
     sys.path.insert(0, str(ROOT / 'trainbot'))
     from bridge_client import BridgeClient, BridgeError
@@ -69,6 +76,6 @@ if __name__ == '__main__':
     exe = str(ROOT / 'build' / 'out' / 'openttd.exe')
     x = q.add_parser('start'); x.set_defaults(fn=start); x.add_argument('dir', type=Path)
     for n, v in (('port', 4011), ('bridge', 48011), ('seed', 1), ('year', 1950), ('map', 8), ('speed', 100), ('wait', 6)): x.add_argument('--' + n, type=int, default=v)
-    x.add_argument('--set', action='append', default=[]); x.add_argument('--load'); x.add_argument('--exe', default=exe); x.add_argument('--server-exe', default=exe)
+    x.add_argument('--set', action='append', default=[]); x.add_argument('--load'); x.add_argument('--company', type=int, help='join this company instead of a new one'); x.add_argument('--exe', default=exe); x.add_argument('--server-exe', default=exe)
     x = q.add_parser('stop'); x.set_defaults(fn=stop); x.add_argument('dir', type=Path)
     a = p.parse_args(); a.fn(a)

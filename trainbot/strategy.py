@@ -22,29 +22,33 @@ STATE = config.DATA / 'play.json'
 
 
 # -- choosing ---------------------------------------------------------------
-def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, tries=60, keep=6, far=False):
+def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, tries=60, keep=6, far=False, slopes=False):
     """Station sites that reach an industry, on the side of the other end. load: must it produce the cargo here, or accept it?
-    far: when there is no room, also sites that reach it only with a joined tile, which put_feet() then has to choose."""
+    far: when there is no room, also sites that reach it only with a joined tile, which put_feet() then has to choose.
+    slopes: when there is no good room, also sites that foundations make level, with little room in front."""
     x, y, iw, ih = *there['tile'], there['w'], there['h']; W = np.zeros(kind.shape, np.int64); town = is_town(there)
     if town: iw = ih = 13; x, y = max(0, x - 6), max(0, y - 6)
     W[y:y + ih, x:x + iw] = kind[y:y + ih, x:x + iw] == (planner.HOUSE if town else 8)
-    middle = (x + iw // 2, y + ih // 2); old = planner.WEIGHT, planner.CATCHMENT
-    planner.WEIGHT, planner.CATCHMENT = W, 4
-    try: found = planner.find_sites(grid, free, kind, middle, length, toward, max(iw, ih) + length + 10, tries)
-    finally: planner.WEIGHT, planner.CATCHMENT = old
+    middle = (x + iw // 2, y + ih // 2); cover = W.copy()
     beside = set(map(tuple, stations_ring(kind).tolist()))  # the game would join it to the station next to it
-    found = [s for s in found if not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1))]
     rect = lambda s: [*np.min([s.at(u, v) for u in range(length) for v in (0, 1)], axis=0).tolist(), *((length, 2) if s.d % 2 == 0 else (2, length))]
-    areas = c.call('catchment', list=[rect(s) for s in found])['areas'] if found else []
-    good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
-    if town and not load: good = [s for s, a in zip(found, areas) if a['accepts'].get(str(cargo), 0) >= SURE] or good
+    def look(weight, reach, radius, steep, fit=lambda s: True):
+        old = planner.WEIGHT, planner.CATCHMENT; planner.WEIGHT, planner.CATCHMENT = weight, reach
+        try: return planner.find_sites(grid, free, kind, middle, length, toward, radius, tries, slopes=steep, fit=lambda s: not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1)) and fit(s))
+        finally: planner.WEIGHT, planner.CATCHMENT = old
+    good = []
+    for steep in (False, True) if slopes else (False,):
+        found = look(cover, 4, max(iw, ih) + length + 10, steep); areas = c.call('catchment', list=[rect(s) for s in found])['areas'] if found else []
+        good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
+        if town and not load: good = [s for s, a in zip(found, areas) if a['accepts'].get(str(cargo), 0) >= SURE] or good
+        if good: break
     if far and not good and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
         W[:] = 0
         for a, b in at: W[b, a] = 1
-        planner.WEIGHT, planner.CATCHMENT = W, spread(c) - length
-        try: found = planner.find_sites(grid, free, kind, middle, length, toward, max(iw, ih) + spread(c) + length, tries)
-        finally: planner.WEIGHT, planner.CATCHMENT = old
-        good = [s for s in found if not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1)) and any(within(rect(s), t, spread(c)) for t in at)]
+        wide = spread(c)
+        for steep in (False, True) if slopes else (False,):
+            good = look(W, wide - 2, max(iw, ih) + wide + length, steep, lambda s: any(within(rect(s), t, wide) for t in at))  # sideways it may be farther away than lengthways
+            if good: break
     price = planner.ground(grid)
     for s in good:  # planner tries the highest first: short way out, in the right direction, and not on dear farm land
         px, py = s.at(length + 7, 0); s.houses = 10_000 - abs(px - toward[0]) - abs(py - toward[1]) - sum(int(price[y, x]) for x, y in s.footprint()) // 20
@@ -66,9 +70,9 @@ def within(r, t, most):
 
 
 def feet(c, kind, free, there, cargo, load, size):
-    """Free single tiles from which a station reaches an industry or the middle of a town, away from track and other stations."""
-    x, y = there['tile']; h, w_ = kind.shape; busy = np.isin(kind, (1, 5, 9))
-    near = [(a, b) for b in range(max(1, y - 6), min(h - 1, y + size + 6)) for a in range(max(1, x - 6), min(w_ - 1, x + size + 6)) if free[b, a] and not busy[b - 1:b + 2, a - 1:a + 2].any()]; out = []
+    """Free single tiles from which a station reaches an industry or the middle of a town, away from other stations, and with no track at its open ends: trains would call there."""
+    x, y = there['tile']; h, w_ = kind.shape; rail, others = np.isin(kind, (1, 9)), kind == 5
+    near = [(a, b) for b in range(max(1, y - 6), min(h - 1, y + size + 6)) for a in range(max(1, x - 6), min(w_ - 1, x + size + 6)) if free[b, a] and not others[b - 1:b + 2, a - 1:a + 2].any() and not rail[b, a - 1:a + 2].any()]; out = []
     for k in range(0, len(near), 256):
         areas = c.call('catchment', list=[[a, b, 1, 1] for a, b in near[k:k + 256]])['areas']
         out += [(t, q['accepts'].get(str(cargo), 0)) for t, q in zip(near[k:k + 256], areas) if (there['id'] in q['industries'] if load else q['accepts'].get(str(cargo), 0) >= 8)]
@@ -235,7 +239,8 @@ def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=(), att
     both = is_town(i)
     if both: blocked = [*blocked, *((int(x), int(y)) for y, x in stations_ring(kind))]
     # The sites are chosen here and not in a thread: that uses settings of planner.py which others change.
-    sites = [planner.find_sites(grid, free, kind, a, n, b, 15) for a, b in ((mid(i), mid(j)), (mid(j), mid(i)))] if both else [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True, far=True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False, far=True)]
+    sites = [planner.find_sites(grid, free, kind, a, n, b, 15) or planner.find_sites(grid, free, kind, a, n, b, 15, slopes=True) for a, b in ((mid(i), mid(j)), (mid(j), mid(i)))] if both \
+        else [industry_sites(c, grid, free, kind, i, mid(j), n, cargo, True, far=True, slopes=True), industry_sites(c, grid, free, kind, j, mid(i), n, cargo, False, far=True, slopes=True)]
     for q, found in zip((i, j), sites):
         if not found: return f"no flat free station site within 15 tiles of {q['name']}" if both else f"no flat free land for a {n}-tile station at {q['name']}"
     tries = 3 if background else 6  # a search that finds nothing is by far the longest
@@ -337,7 +342,7 @@ def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
             if today - day < (720 if flush(world) else 180): return row  # land seldom becomes free again
         elif today - day < 400 and not footprint(row[0]) & set(map(tuple, loose)): d = value(world, cargo, i, j, amount, guess, row); return d.needs or d
     if later(key): raise Later()
-    sizes = [*dict.fromkeys(n for n in (full_length(world), *((4,) if background else (5, 4, 3))) if n <= full_length(world))]
+    sizes = [*dict.fromkeys(n for n in (full_length(world), *(5, 4, 3)) if n <= full_length(world))]
     # First around the land that is kept for second lanes, and only when that is impossible across it.
     for n, shut, turn in [(n, closed, 0) for n in sizes] + ([(n, loose, 10) for n in sizes] if set(map(tuple, closed)) - set(map(tuple, loose)) else []):
         blocked = list(shut)
@@ -376,6 +381,11 @@ def better_alone(c, world, hooks, say=lambda text: None):
     return out
 
 
+def hopeless(row):
+    """Whether this route was planned before and could not be built."""
+    (_, cargo, i, j, *_), t = row; return isinstance(PLANS.get((t, cargo, i['id'], j['id']), (0, 0))[1], str)
+
+
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     state = load(); full = set(map(str, state.get('full', {}))); out = []
@@ -384,8 +394,9 @@ def one_goal(world, rows, say):
     for m, cargo in {(r[0][2]['id'], r[0][1]) for r in rows}:
         mine = [r for r in rows if (r[0][2]['id'], r[0][1]) == (m, cargo)]
         if is_town(mine[0][0][2]): out += mine; continue  # people travel anywhere
-        shared = [r for r in mine if r[0][3]['id'] in goals.get(str(cargo), [])]
+        shared = [r for r in mine if r[0][3]['id'] in goals.get(str(cargo), []) and not hopeless(r)]
         if not goals.get(str(cargo)): out += mine; continue
+        if not shared: out += mine; continue  # it cannot be reached, so another destination is better than none
         best, here = max(mine, key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
         if here >= .7 * best[0][5].net: out += shared; continue
         say(f"  {best[0][2]['name']} does not go to the shared destination: there it would earn " + (f'about {here:,.0f} a year' if shared else 'nothing')
@@ -563,7 +574,7 @@ def open_line(world, choice, state):
 
 def orders(line, plan):
     """Wait for a full load at the first station, pass the depot for service, unload at the other end. Between towns the trains wait only where ratings.py found that it pays."""
-    a, z = line['stations']; full, end = ({'full_load': True} if i in (line.get('waits', []) if isinstance(line['src'], str) else [a]) else {} for i in (a, z))
+    a, z = line['stations']; full, end = ({'full_load': True} if i in ((line['stations'] if economy.TOWN_WAIT else line.get('waits', [])) if isinstance(line['src'], str) else [a]) else {} for i in (a, z))
     service = [] if cut_off(plan) else [{'name': 'order_service', 'args': {'tile': plan['stations'][0].get('service') or plan['stations'][0]['depot']}}]
     return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z} | end}]
 
@@ -697,8 +708,25 @@ def watch(c, state, last):
 # -- growing ----------------------------------------------------------------
 def patience(world):
     """Years in which something must earn its price back: few while money is short, more when cash lies idle."""
+    years = by_cash(world)
+    if EMPTY is None or not flush(world): return years
+    return min(LASTS, years + max(0, day_of(world.status) - EMPTY) / IDLE_YEAR)
+
+
+def by_cash(world):
     have = world.spendable / world.most_loan
     return 4 if have < 3 else 8 if have < 6 else 12  # a train runs for 15 years, track lasts
+
+
+EMPTY = None      # the day since which looks have found nothing to spend the money on
+IDLE_YEAR = 30    # days of idle money for which something may take a year longer to earn its price back
+World.limit = staticmethod(lambda world: patience(world) if world.spendable >= 3 * world.most_loan or EMPTY is not None and flush(world) else None)
+
+
+def spent(world, price, payback):
+    """Something good took a good part of the money, so there is no reason to settle for less any more."""
+    global EMPTY
+    if payback < by_cash(world) and price > .1 * world.spendable: EMPTY = None
 
 
 def swims(world):
@@ -1012,7 +1040,7 @@ def rooms(c, world, state, memory):
 
 def idle(world, quiet, found):
     """Say why money lies idle: the best that was turned down, and why."""
-    w.log(f'{world.spendable:,.0f} lies idle. What does not earn its price back within {patience(world)} years is not built.')
+    w.log(f'{world.spendable:,.0f} lies idle. What does not earn its price back within {patience(world):.0f} years is not built.')
     for text in [q.strip() for q in quiet if q.startswith('  ') and 'costs about' in q][:3]: w.log('  Turned down:', text)
     for o in sorted(found, key=lambda o: o.payback)[:3]: w.log(f'  Turned down: {o.text}: about {o.price:,.0f}, pays back in {o.payback:.1f} years.')
     why = collections.Counter(q.rsplit(': ', 1)[-1] for q in quiet if q.startswith('  ') and 'costs about' not in q and ': ' in q)
@@ -1031,7 +1059,7 @@ def turned_down(world, memory, o): return day_of(world.status) - memory.get('fai
 def attempt(c, o, state, memory):
     """Carry out an option. When it does not work it rests for two months and something else gets the money."""
     w.log(f'{o.text}: about {o.price:,.0f}, ' + (f'done in any case, earns about {o.gain:,.0f} a year.' if o.must else f'earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.'))
-    try: options.do(c, o, state) if o.maker else add_trains(c, o, state); return True
+    try: before = World(c); options.do(c, o, state) if o.maker else add_trains(c, o, state); spent(before, o.price, o.payback); return True
     except Halt as h:
         if h.status in ('stopped', 'refused'): raise
         why = f'{h.status}, {h.reason}'
@@ -1122,6 +1150,8 @@ def grow(c, state, memory):
         if not one: options.ask('stations', 'reserve', c, state); done += [1] * bool(spread_out(c, world, state, memory))
         if world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, most, memory): w.log(quiet[-1]); done.append(1)
         if done or memory.pop('unseen', 0) and 'short' not in memory: looked_after(memory); return
+        global EMPTY
+        if EMPTY is None: EMPTY = day_of(world.status)
         world = rest_until(c, memory)
         if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
         if day_of(world.status) - memory.get('told', -999) > 180: memory['told'] = day_of(world.status); idle(world, quiet, found)
@@ -1207,7 +1237,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             if not is_town(d.src) and not set(state.get('goals', {}).get(str(d.cargo), [])) - {i for i in state.get('goals', {}).get(str(d.cargo), []) if str(i) in state.get('full', {})}: set_goal(state, d.cargo, line['dst'])
             save(state)
             try:
-                build(c, line, state); built += 1
+                build(c, line, state); built += 1; spent(world, d.offer.capital, d.offer.payback)
                 if memory is not None: memory.pop('waited', None); memory.pop('goal', None) if (memory.get('goal') or {}).get('key') == (d.src['id'], d.dst['id'], d.cargo) else None
             except Halt as h:
                 w.log('halted:', h.status, h.reason)
