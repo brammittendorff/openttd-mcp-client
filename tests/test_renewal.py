@@ -213,7 +213,7 @@ class Renewal(unittest.TestCase):
         g.call = slow; renewal._convert(g, b, net, net.tiles, 1); self.assertGreater(len(most), 1); self.assertLessEqual(max(most), 12); self.assertEqual({g.types.get(t) for t in net.tiles}, {1})
         g.call = lambda op, **a: {"results": []} if op == "post_many" else call(op, **a); old = renewal.SLOW; renewal.SLOW = .1; self.addCleanup(setattr, renewal, "SLOW", old)
         with self.assertRaises(Halt) as h: renewal._convert(g, b, net, net.tiles, 2)
-        self.assertEqual(h.exception.status, "waiting")
+        self.assertEqual(h.exception.status, "slow")
 
     def test_trains_too_many_that_cannot_be_sold_are_paid_for(self):
         renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; cheap = o.price; k = o.data["todo"]["1"]["trains"]; self.assertLess(k, self.n)

@@ -9,7 +9,7 @@ from link import find_bot
 
 HERE, ROOT, DATA = Path(__file__).resolve().parent, config.ROOT, config.DATA
 EXE = ROOT / "build" / "out" / "openttd.exe"
-PID_FILE, CLIENT_LOG = ROOT / "data" / "bot.pid", ROOT / "data" / "client.log"     # fixed in start_bot.ps1
+PID_FILE, CLIENT_LOG = config.DATA / "bot.pid", config.DATA / "client.log"     # as in start_bot.ps1
 MAX_TRAINS, JOIN_TIME, OFFER_TIME = 40, 60, 900
 SECRETS = [v for v in (config.get("OTTD_SERVER_PASSWORD"), config.get("OTTD_IDENTITY_FILE")) if v]
 
