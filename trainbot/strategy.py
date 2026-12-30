@@ -406,7 +406,7 @@ def one_goal(world, rows, say):
         if not goals.get(str(cargo)):  # the first line of a cargo goes where most of its sources would earn well, so that they can join it
             here = {k: v for k, v in hub.get(cargo, {}).items()}; out += [r for r in mine if here.get(r[0][3]['id'], 0) >= (HUB if together else 0) * max(here.values(), default=0)]; continue
         if not shared: out += mine; continue  # it cannot be reached, so another destination is better than none
-        best, here = max(mine, key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
+        best, here = max([r for r in mine if not hopeless(r)], key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
         if here >= .7 * best[0][5].net: out += shared; continue
         say(f"  {best[0][2]['name']} does not go to the shared destination: there it would earn " + (f'about {here:,.0f} a year' if shared else 'nothing')
             + f", at {best[0][3]['name']} about {best[0][5].net:,.0f}."); out += [r for r in mine if r not in shared]
@@ -430,8 +430,12 @@ def _survey(c, world, count, say):
     rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
-    if background:  # the best few destinations of every source: planning them all would take hours
-        many = collections.Counter(); rows = [q for q in rows if many.update([(q[0][2]['id'], q[0][1])]) or many[(q[0][2]['id'], q[0][1])] <= PLACES]
+    if background:  # the best few destinations of every source: planning them all would take hours. One that could not be built does not take the place of the next best
+        many, few = collections.Counter(), []
+        for q in rows:
+            k = q[0][2]['id'], q[0][1]; many[k] += not (no := hopeless(q))
+            if no or many[k] <= PLACES: few.append(q)
+        rows = few
     for n, (r, t) in enumerate(rows):
         if time.time() - asked > 2: MEANWHILE(); asked = time.time()  # not once a line is chosen: then the money is meant for that
         took = time.time() - began

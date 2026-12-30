@@ -661,6 +661,18 @@ class FirstLine(unittest.TestCase):
         self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3])
         strategy.PLANS[0, 0, 1, 3] = (0, 'no flat free land'); self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3, 2])
 
+    def test_a_rich_company_goes_on_to_the_next_destination_when_the_best_ones_are_impossible(self):
+        g = Island(); g.money = 5_000_000; w_ = world.World(g); mine = {'id': 1, 'name': 'Mine'}; ends = [{'id': n, 'name': f'Place {n}'} for n in range(2, 7)]; offer = lambda net: argparse.Namespace(net=net)
+        rows = [(1000 - 200 * n, 0, mine, j, 100, offer(1000 - 200 * n)) for n, j in enumerate(ends)]; asked = []; old = strategy.rough, strategy.priced, strategy.PLACES; self.addCleanup(strategy.PLANS.clear); strategy.PLANS.clear()
+        def priced(c, world, grid, t, cargo, i, j, *_): asked.append(j['id']); strategy.PLANS[t, cargo, i['id'], j['id']] = 0, 'no flat free land'; return 'no flat free land'
+        def looks(goals, n):
+            strategy.save({'lines': [], 'goals': goals}); strategy.PLANS.clear(); out = []
+            for _ in range(n): asked.clear(); strategy.survey(g, w_, 9, self.said.append); out.append(max(asked))
+            return out
+        strategy.rough, strategy.priced, strategy.PLACES = lambda *a: rows, priced, 2
+        try: self.assertEqual(looks({}, 3), [3, 5, 6]); self.assertEqual(looks({'0': [5]}, 3), [3, 6, 5])  # and to the shared one when nothing clearly better is left
+        finally: strategy.rough, strategy.priced, strategy.PLACES = old
+
     def test_a_full_destination_gets_a_second_one(self):
         g = self.two_mines(); state = strategy.load(); w_ = world.World(g); memory = {}
         line = state["lines"][0]; at_ = {q["id"]: q["tile"] for q in w_.stations}; mine, plant = (at_[i] for i in line["stations"]); start = w_.status
