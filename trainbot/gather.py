@@ -351,6 +351,8 @@ def join(c, state, limit=math.inf):
     import strategy
     g = load(); refused = g.setdefault('refused', {}); world = World(c); day = strategy.day_of(world.status); taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - strategy.stranded(state['lines']); best = None
     for k in [k for k, r in refused.items() if day - r['day'] >= (30 if r['how'] in ('money', 'later') else REFUSED) or r['how'] in ('money', 'later') and world.spendable >= r.get('need', 0) and r.get('payback', 0) <= limit]: del refused[k]  # its turn has come: ask again at once
+    for r in refused.values():
+        if limit and r.get('need', math.inf) <= world.spendable and r['payback'] > limit and not r.get('told'): r['told'] = True; w.log(f"{r['a']} joins its main line later: it pays back in {r['payback']:.1f} years, something else in {limit:.1f}")
     rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), .5 * world.most_loan)
     for m in shared(state):
         f = config.DATA / f"mainline_{m['id']}.json"
@@ -374,7 +376,7 @@ def join(c, state, limit=math.inf):
             o, why = found.get(i), said.get(i, 'no reason given')
             pays = [x for x in getattr(o, 'offers', None) or [o.offer] if x.net * strategy.patience(world) > x.capital] if o else []; now = [x for x in pays if x.need <= world.spendable]
             if now and (quick := min(x.payback for x in now)) > limit:  # something else pays back faster: the mine waits, not the company
-                refused[key(i)] = {'day': day, 'how': 'later', 'why': why} | needs(min(now, key=lambda x: x.payback), near[i][0], m); w.log(f"{near[i][0]['name']} joins {m['a']} - {m['b']} later: it pays back in {quick:.1f} years, something else in {limit:.1f}"); continue
+                refused[key(i)] = {'day': day, 'how': 'later', 'why': why} | needs(min(now, key=lambda x: x.payback), near[i][0], m); continue
             if now:
                 o.offer = max([x for x in now if x.payback <= limit], key=lambda x: x.worth)  # the rest of its trains follow
                 refused.pop(key(i))
