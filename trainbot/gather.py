@@ -9,8 +9,12 @@ stays apart, and the log says why with the figures. When not all fit, the lines 
 
 Order of work: the shared station gets its platforms first, then the sources move one after the other with move.py. The old line of a source runs on
 until the new one has delivered; its trains are sold only when the bot may renew trains (OTTD_RENEW). data/gather.json is the memory, so an interrupted
-run goes on. For the growth loop: step(c, state) at every look.
+run goes on. For the growth loop: step(c, state) at every look, after closures(c, state).
+
+A source can close at any time. A branch that is not in use yet is then taken away again; one in use gives its trains to the other sources of the same
+main line and is closed when the last train has left it. Before a move, a small source counts only for the years it probably still has.
 """
+import functools
 import json
 import sys
 
@@ -49,7 +53,29 @@ def fit(world, q):
 
 
 def makes(world, q): return next((n for i in world.industries if i['id'] == q['src'] for g, n, _ in i['produces'] if g == q['cargo']), 0)
+def there(world, q): i = next((i for i in world.industries if i['id'] == q['src']), None); return bool(i) and i['name'] == q['a']
 def spot(world, sid): return next((s['tile'] for s in world.stations if s['id'] == sid), None)
+
+
+@functools.lru_cache(maxsize=None)
+def lasts(amount, rating):
+    """Years out of YEARS that a source of this size probably exists. The rule of the game with a smooth economy, the default: every month one chance in 22
+    that the output changes by 4 to 23%, at least one step; up in 1 of 3 cases when up to 60% was taken away, in 2 of 3 up to 80%, above that in 5 of 6.
+    On the lowest step it closes. The client does not tell which economy a server has; with the old kind a source closes in another way."""
+    start = max(1, min(255, round(amount / (30.4 * 74 / 256)))); up = 1 / 3 if rating <= 60 else 2 / 3 if rating <= 80 else 5 / 6; at = np.arange(1, 256); move_ = np.zeros((256, 256)); move_[0, 0] = 1
+    for r in at:
+        step = np.maximum((np.arange(10, 60) * r) >> 8, 1); move_[r, r] += 21 / 22
+        for way, p in ((1, up), (-1, 1 - up)): np.add.at(move_[r], np.clip(r + way * step, 1, 255), p / 22 / 50)
+        move_[r, 0] += move_[r, 1]; move_[r, 1] = 0  # the lowest step is the end
+    p, lived = np.zeros(256), 0; p[start if start > 1 else 0] = 1
+    for _ in range(12 * YEARS): p = p @ move_; lived += p[1:].sum() / 12
+    return float(lived)
+
+
+def life(world, q):
+    i = next((i for i in world.industries if i['id'] == q['src']), None); usual = getattr(world, 'usual', None)
+    rated = next((g[2] for s in world.stations if s['id'] == q['stations'][0] for g in s['cargo'] if g[0] == q['cargo']), 0)
+    return lasts(round(max(makes(world, q), usual(i, q['cargo']) or 0 if usual and i else 0)), round(rated))
 
 
 def model(world, railtype, q, far, price=0, length=7, room=12):
@@ -106,10 +132,10 @@ def group(c, world, state, lines, say):
             elif real * o.profit <= 0: apart[q['id']] = f"it would lose {-real * o.profit:,.0f} a year at {main['b']}; now it earns {now:,.0f}"
             else: found.append((q, o, now, real * o.profit))
         take, total = [], 0
-        for q, o, now, new in sorted(found, key=lambda r: r[1].capital - YEARS * (r[3] - r[2])):
-            gain = YEARS * (new - now) - o.capital
-            if total + gain < 0: apart[q['id']] = f"it earns {now:,.0f} a year now and {new:,.0f} at {main['b']}, for {o.capital:,.0f}: that would make the whole worse than now"
-            else: take.append((q, o, now, new)); total += gain
+        for q, o, now, new in sorted(found, key=lambda r: r[1].capital - life(world, r[0]) * (r[3] - r[2])):
+            years = life(world, q); gain = years * (new - now) - o.capital
+            if total + gain < 0: apart[q['id']] = f"it earns {now:,.0f} a year now and {new:,.0f} at {main['b']}, for {o.capital:,.0f}, and probably exists {years:.0f} of the next {YEARS} years: that would make the whole worse than now"
+            else: take.append((q, o, now, new)); total += gain; say(f"  {q['a']}: {now:,.0f} a year now, {new:,.0f} at {main['b']}, for {o.capital:,.0f}; it probably exists {years:.0f} of the next {YEARS} years")
         for n, why in apart.items(): say(f"{move.line(state, n)['a']} stays apart from {main['b']}: {why}")
         if take and (best is None or total + .1 * abs(total) * (len(take) - len(best['take'])) > best['total']): best = {'main': main, 'take': take, 'apart': apart, 'total': total}
     return best
@@ -145,13 +171,61 @@ def retire(c, state):
     """Sell the trains of lines whose work the main line does now. Only when the bot may sell trains at all."""
     import renewal, strategy
     if not strategy.renews(state): return
-    done = {q['old'] for q in move.load()['moves'] if q.get('whole') and q['phase'] == 'done'}; world = None
+    done = {q['old'] for q in move.load()['moves'] if q.get('whole') and q['phase'] in ('done', 'closed')}; world = None
     for q in state['lines']:
         if q['id'] not in done or q['state'] != 'moved' or q.get('retired'): continue
         world = world or World(c); vs = move.trains(world, q); b = strategy.crew(c, 0, 0)
         for v in vs:
             if v['stopped'] and v['in_depot']: renewal._post(b, 'sell', vehicle=v['id'])
+            elif not v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
         if all(v['stopped'] and v['in_depot'] for v in vs): q['retired'] = True; strategy.save(state); w.log(f"{q['a']} - {q['b']}: its {len(vs)} old trains are sold; the main line does their work.")
+
+
+def receiver(world, state, q, taken):
+    """The line on the same main line that needs a train most, or None. The main line itself gets no train more by this."""
+    best = None
+    for o in state['lines']:
+        if o is q or o['state'] != 'running' or o['cargo'] != q['cargo'] or o.get('trouble') or not there(world, o) or q.get('main') not in (o['id'], o.get('main')): continue
+        vs = [v for v in move.trains(world, o) if v['id'] not in taken]
+        if not vs: continue
+        far = json.loads((config.DATA / f"line_{o['id']}.json").read_text(encoding='utf-8'))['stats']['distance']; trip = 2.4 * far / (economy.TILES_A_DAY * 95) + 10; load = max(v.get('room', 0) for v in vs)
+        lacks = makes(world, o) * 12 * .75 - (len(vs) + sum(n == o['id'] for n in taken.values())) * load * 365 / trip
+        if lacks > load * 365 / trip / 2 and (best is None or lacks > best[0]): best = lacks, o, vs[0]
+    return best and best[1:]
+
+
+def closures(c, state):
+    """Branches of the main lines whose source has closed. Nothing half built stays, and the trains work for another source."""
+    import strategy
+    lines = [q for q in state['lines'] if q.get('hook') and q['state'] in ('building', 'waiting', 'running', 'closing')]
+    if not lines or config.STOP.exists(): return
+    world = World(c); day = strategy.day_of(world.status); b = None
+    for q in lines:
+        if q['state'] != 'closing' and there(world, q): continue
+        S = merge.State.load(q['hook']); H = hook.Hook(c, S, True, budget=5_000, reserve=0); m = move.load(); mv = next((x for x in m['moves'] if x['new'] == q['id'] and x['phase'] not in move.OVER), None); b = b or strategy.crew(c, 0, 0)
+        def ended():  # the old line has nothing left to carry either
+            if not mv: return
+            old = move.line(state, mv['old']); mv.update(phase='closed', day=day); move.save(m); old['state'] = 'moved'; move._watch.pop(q['id'], None)
+        if S['state'] in ('planned', 'reserving', 'reserved', 'dropping', 'dropped'):
+            H.drop(); q.update(state='given up', reason=f"{q['a']} has closed"); ended(); strategy.save(state); w.log(f"{q['a']} has closed before its branch was in use. The branch is taken away again."); continue
+        if q['state'] != 'closing': q['state'] = 'closing'; ended(); strategy.save(state); w.log(f"{q['a']} has closed. Its trains go to the other sources on the same main line.")
+        given = {}
+        for v in move.trains(world, q):
+            to = None if v['stopped'] and not v['in_depot'] else receiver(world, state, q, given)
+            if to:  # by way of the plant: that leads every train off the branch, and one that waits for a load leaves at once
+                b._post({'name': 'skip_order', 'args': {'vehicle': v['id'], 'position': v['orders'] - 1}}); b._post({'name': 'share_orders', 'args': {'vehicle': v['id'], 'from': to[1]['id']}}); given[v['id']] = to[0]['id']
+                if v['stopped'] and v['in_depot']: b._start(v['id'])
+                w.log(f"Train {v['id']} of {q['a']} works for {to[0]['a']} now.")
+            elif not (v['stopped'] and v['in_depot']) and not v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+        if given: q['left'] = day; strategy.save(state); continue
+        rest = move.trains(world, q); track = {tuple(s['args']['tile']) for s in S['steps']}
+        if any(not (v['stopped'] and v['in_depot']) for v in rest) or any(tuple(v['tile']) in track and not (v['stopped'] and v['in_depot']) for v in world.trains): q['left'] = day; strategy.save(state); continue
+        if rest and strategy.renews(state):
+            for v in rest: b._post({'name': 'sell', 'args': {'vehicle': v['id']}})
+            w.log(f"{q['a']}: no other source needs its last {len(rest)} trains; they are sold."); continue
+        if day - q.setdefault('left', day) < 10: strategy.save(state); continue  # the wagons follow the engine
+        if S['state'] in ('switching', 'on_trunk', 'returning'): H.back()
+        q.update(state='given up', reason=f"{q['a']} has closed"); strategy.save(state); w.log(f"{q['a']}: the branch is closed" + (f"; {len(rest)} trains wait in a depot." if rest else '.'))
 
 
 def step(c, state):
@@ -170,8 +244,8 @@ def step(c, state):
         if not r.get('wide'): r['wide'] = True; save(g); widen(c, state, main, w.log); return
         for n in list(r['todo']):
             q = move.line(state, n)
-            if why := fit(world, q):
-                if q['state'] not in ('running', 'building'): r['todo'].remove(n); r['apart'][str(n)] = why; save(g); w.log(f"{q['a']} stays apart: {why}")
+            if why := fit(world, q) if there(world, q) else f"{q['a']} has closed":
+                if q['state'] not in ('running', 'building') or not there(world, q): r['todo'].remove(n); r['apart'][str(n)] = why; save(g); w.log(f"{q['a']} stays apart: {why}")
                 continue
             last = ['']; now = move.earns(world, q); o = plan_one(c, world, state, main, q, lambda t: last.__setitem__(0, t)); r['todo'].remove(n)
             if o is None: r['apart'][str(n)] = last[0]; save(g); w.log(f"{q['a']} stays apart: {last[0]}"); return

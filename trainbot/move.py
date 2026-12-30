@@ -40,19 +40,20 @@ _watch = {}        # one Watch per move; a restarted bot begins a new one
 
 
 LOADED = 40  # days
+OVER = 'done', 'undone', 'closed'  # closed: the source is gone, see gather.closures
 def path(): return config.DATA / 'moves.json'
 def load(): return json.loads(path().read_text(encoding='utf-8')) if path().exists() else {'moves': [], 'asked': {}}
 def save(m):
     tmp = path().with_suffix('.tmp'); tmp.write_text(json.dumps(m, indent=1), encoding='utf-8'); tmp.replace(path())
 def busy():
     """Lines that are being moved: nobody else changes their trains or tracks."""
-    return {i for q in load()['moves'] if q['phase'] not in ('done', 'undone') for i in (q['old'], q['new'])}
+    return {i for q in load()['moves'] if q['phase'] not in OVER for i in (q['old'], q['new'])}
 def waits(n):
     """This branch starts at the station of the old line, so it stays closed until the old trains are away."""
     q = open_move(load()); return bool(q) and q['new'] == n and q['phase'] == 'building' and q.get('park', True)
 def open_move(m):
     """The move that must go on before another one may start. Several may be on trial at the same time when gather.py asked for them."""
-    return next((q for q in m['moves'] if q['phase'] not in ('done', 'undone') and not (q.get('whole') and q['phase'] == 'trial')), None)
+    return next((q for q in m['moves'] if q['phase'] not in OVER and not (q.get('whole') and q['phase'] == 'trial')), None)
 def line(state, n): return next((q for q in state['lines'] if q['id'] == n), None)
 def trains(world, q): return [v for v in world.trains if q.get('stations') and v['stops'] == q['stations']]
 
@@ -131,8 +132,8 @@ def do(c, option, state):
 
 def step(c, state):
     """Bring every open move one step further. Quick; call it at every look."""
-    for q in [q for q in load()['moves'] if q['phase'] not in ('done', 'undone')]:
-        m = load(); _step(c, state, m, next(x for x in m['moves'] if x['new'] == q['new'] and x['old'] == q['old'] and x['phase'] not in ('done', 'undone')))
+    for q in [q for q in load()['moves'] if q['phase'] not in OVER]:
+        m = load(); _step(c, state, m, next(x for x in m['moves'] if x['new'] == q['new'] and x['old'] == q['old'] and x['phase'] not in OVER))
 
 
 def _step(c, state, m, q):
@@ -221,7 +222,7 @@ def main(a):
         if a[0] == 'options':
             for o in options(c, state, 8, print): print(f'{o.text}\n  price {o.price:,.0f}, gain {o.gain:,.0f} a year, pays back in {o.payback:.1f} years')
             return
-        m = load(); q = next((q for q in reversed(m['moves']) if q['phase'] != 'undone'), None)
+        m = load(); q = next((q for q in reversed(m['moves']) if q['phase'] not in ('undone', 'closed')), None)
         if not q: sys.exit('There is no move to undo.')
         if '--build' not in a: print(f"would bring back {line(state, q['old'])['a']} - {line(state, q['old'])['b']}; add --build to do it"); return
         undo(c, state, m, q, 'it was asked for')

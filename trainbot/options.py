@@ -19,7 +19,7 @@ import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
 
-PROVIDERS = ['stations', 'renewal', 'move']
+PROVIDERS = ['stations', 'renewal', 'move', 'ratings']
 
 
 @dataclass
@@ -27,9 +27,10 @@ class Option:
     kind: str; text: str; price: float; gain: float; days: float = 0
     maker: str = ''  # name of the module whose do() builds it
     data: dict = field(default_factory=dict)
+    must: bool = False  # goes first, whatever it earns: worn out trains
 
     @property
-    def payback(self): return self.price / self.gain + self.days / 365 if self.gain > 0 else float('inf')
+    def payback(self): return 0 if self.must else self.price / self.gain + self.days / 365 if self.gain > 0 else float('inf')
 
 
 _told = set()
