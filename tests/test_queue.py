@@ -111,5 +111,28 @@ class Queue(unittest.TestCase):
         for _ in range(4): c.call('post_many', cmds=self.cmds(0, 12)); c.settle()
         self.assertEqual(self.s.money, 100_000); c.cmd('renew', {'what': 'engine_renew_money', 'value': 5_000_000}, test=False); c.settle(); self.assertEqual(self.s.money, 5_000_001)
 
+    def test_track_is_laid_one_batch_at_a_time(self):
+        """pipe.py: after six seconds without a sign of the first batch the second one was sent all the same."""
+        import types, pipe
+        from builder import Halt
+        class Base:
+            def _load(self, steps): pass
+            def _guard(self): return {'money': 10 ** 6, 'company': 0}
+            def _afford(self, *a): pass
+            def _log(self, **k): pass
+            def _forbidden(self, s): return False
+            def _check_stop(self): pass
+        laid = lambda s: s['args']['n'] in self.s.done
+        class Pipe(pipe.PipeMixin, Base):
+            _load = Base._load; exists = staticmethod(laid)
+        c = self.start(rate=0); b = Pipe(); b.c, b.spent, b.posted, b.count, b.mine = c, 0, 0, {'built': 0, 'existing': 0}, []; c.test_many = lambda cmds: [{'ok': True, 'cost': 1}] * len(cmds)
+        clock = [0]; old = pipe.time, pipe.run_command; self.addCleanup(lambda: (setattr(pipe, 'time', old[0]), setattr(pipe, 'run_command', old[1])))
+        def tick(): clock[0] += 1; return clock[0]
+        pipe.time = types.SimpleNamespace(monotonic=tick, sleep=lambda n: None); pipe.run_command = lambda g: {'name': 'x', 'args': g[0]['args']}
+        steps = [{'name': 'track', 'args': {'n': i, 'tile': [i, 0], 'track': 0}} for i in range(30)]
+        with self.assertRaises(Halt) as h: b._batch(0, [[s] for s in steps])
+        self.assertEqual(h.exception.status, 'slow'); self.assertEqual([q['args']['n'] for q in self.s.queue if q['name'] == 'x'], list(range(12)))  # the first batch and nothing after it
+        self.s.rate = 3; c.patience = 20; b._batch(0, [[s] for s in steps]); self.assertLessEqual(self.s.most, 13); self.assertEqual(self.s.done, list(range(30)))  # the next look goes on where it was
+
 
 if __name__ == '__main__': unittest.main()

@@ -33,6 +33,7 @@ class Queue:
 
     def __init__(self):
         self.waiting, self.mark, self.money = 0, None, None
+        self.late = False     # somebody gave up waiting: what he sent may still come, so look at the map only after settle()
 
 
 _queues = {}
@@ -46,7 +47,7 @@ def forget(port):
 def seen(c):
     """The effect of the last command is on the map, so everything before it was carried out as well."""
     if q := getattr(c, "queue", None):
-        q.waiting, q.mark, q.money = 0, None, None
+        q.waiting, q.mark, q.money, q.late = 0, None, None, False
 
 
 def settle(c):
@@ -128,6 +129,13 @@ class BridgeClient:
 
     def settle(self):
         """Wait until the server has carried out everything that was sent. Raises Slow when that takes too long, and never sends a second marker."""
+        try:
+            self._settle()
+        except Slow:
+            self.queue.late = True
+            raise
+
+    def _settle(self):
         q, end = self.queue, time.monotonic() + self.patience
         while q.waiting:
             s = self.status()

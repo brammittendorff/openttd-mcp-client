@@ -11,7 +11,7 @@ data/play.json keeps what was decided, so an interrupted build is finished inste
 """
 import collections, concurrent.futures, copy, dataclasses, json, math, time, traceback
 import numpy as np
-import accept, builder, config, economy, lines, link, options, planner
+import accept, builder, config, economy, lines, link, options, planner, workless
 import lines_base as w
 import bridge_client
 from bridge_client import BridgeError, Slow
@@ -786,11 +786,6 @@ def trains_of(world, line):
 def track_cost(q): return q.setdefault('track_cost', max(5_000, q['capital'] - q['trains'] * q['train_cost']))
 
 
-def queue(line, mine):
-    """Whether trains already wait for each other's cargo: two stand loading at the source, and an empty one stands behind them."""
-    return (sum(v.get('loading', False) and v['last_station'] == line['stations'][0] for v in mine) >= 2
-            and any(v.get('speed') == 0 and not (v.get('loading') or v['stopped'] or v.get('load') or v.get('order')) for v in mine))
-
 
 def stuck(world, line, end=None):
     """Why a line must not get more trains now, or ''. Trains that stand in a station are loading and do not count. end: only look at trains waiting near this station."""
@@ -890,11 +885,13 @@ def train_options(world, state, closed=()):
         rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
         if room < 1 or waiting < cap and lost < 2 * cap: continue
         if waiting < cap and q['adds']: continue  # the rating follows slowly: without cargo in sight the last train must have made its round first
-        if waiting < 2 * cap and queue(q, mine): continue  # the last one brought nothing more
+        if workless.queued(q, world.trains, world.stations): continue  # the last one brought nothing more
         if why := stuck(world, q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
         carried = sum(v.get('room') or cap for v in mine) * 365 / trip
+        # Between two trains there is always a heap. With a good rating and trains enough on paper it is gone when they have been there.
+        if not both and rated is not None and rated >= workless.GOOD and waiting < 3 * cap and economy.cover(carried, made) >= 1: continue
         # While its trains are being changed one would buy what the other sells. Not where loads wait or there is far too little room: there none is sold either,
         # and a factory that waited half a year for the job to end lost the goods of four trains.
         if (q['id'] in world.midway or wish and 0 < wish.get('trains', 0) < len(mine)) and waiting < 2 * cap and economy.cover(carried, made) >= .6: continue

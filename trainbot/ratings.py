@@ -22,7 +22,7 @@ Platforms are not offered here: every station has two, and stations.py enlarges 
 import dataclasses, json
 from dataclasses import dataclass, field
 
-import config, economy
+import config, economy, workless
 import lines_base as w
 from builder import Halt
 
@@ -333,6 +333,7 @@ def more_trains(world, state, found, why):
         if content(s) or none or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
         if today - max([q.get('added', 0), *q.get('adds', [])]) < s.trip or not jams.advice(q['id'], line=q)['add_trains'] or strategy.stuck(world, q): continue  # the last ones must show first what they do
         plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); track = 0 if q['double'] else strategy.track_cost(q); least, _ = strategy.pace(world, state, q)
+        if text := workless.queued(q, world.trains, world.stations): say(text); continue
         limit = min([world.slots, 3, q.get('room', 99) - s.trains])
         for sid in q['stations']:  # both ends, with the trains of all lines that go there
             if sid not in ends_: continue
@@ -368,7 +369,9 @@ def longer(c, world, state, found, why):
     for a in renewal.look(c, world, state):
         both, (e0, g, n0) = poor.get(a.q['id']), a.usual
         if not both or a.q['id'] in world.renewing or a.q.get('settle') or a.q.get('adding') or not g['for_sale']: continue
-        s = both[0]; least, best = min(a.specs[v['engine']]['speed'] for v in a.trains), None; was, pace = days(world, a, e0, g, n0), renewal.speeds(world, a.cargo, e0, g, n0)
+        s = both[0]
+        if text := workless.queued(a.q, world.trains, world.stations): why.setdefault(s.station, []).append(text); continue
+        least, best = min(a.specs[v['engine']]['speed'] for v in a.trains), None; was, pace = days(world, a, e0, g, n0), renewal.speeds(world, a.cargo, e0, g, n0)
         waits = not isinstance(s.line['src'], str) or s.station in s.line.get('waits', [])
         for e in [e0] if e0['for_sale'] else [e for e in world.engines if renewal.pulls(e, a.railtype) and e['speed'] >= e0['speed']]:
             wear = 0 if e is e0 else len(a.trains) * e['cost'] / renewal.life(e)

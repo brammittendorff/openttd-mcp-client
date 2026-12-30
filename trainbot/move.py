@@ -10,7 +10,7 @@ One move at a time, in steps that survive a stop; data/moves.json is the memory:
   parking    only with the old station: the old trains go to their depot first, because both would use the same track next to it
   changing   only with a second station: the branch has delivered once; the old trains go to their depot, each when it is empty
   trial      the new trains must run a year without trouble and earn more than the old line did; if not, everything goes back
-  done       the old track and its trains stay where they are, as the way back. Nothing is ever sold or taken away.
+  done       the old track stays where it is, as the way back. Its trains get other work or are sold, see workless.py.
 
 A move is only offered when it earns clearly more: sharing track alone brought nothing in our tests. The gain comes from a longer ride to the shared
 end station, and from cargo that the old line leaves behind.

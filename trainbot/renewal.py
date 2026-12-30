@@ -26,7 +26,7 @@ The caller holds data/link.lock, like for every use of the link.
 import json, time
 from dataclasses import dataclass
 
-import builder, config, economy, jams, merge, planner, routes, stations
+import builder, config, economy, jams, merge, planner, routes, stations, workless
 import lines_base as w
 from bridge_client import Slow, seen
 from builder import DIRS, Halt, off
@@ -142,7 +142,7 @@ class Line:
         self.q, self.world, self.specs, self.railtype, self.plan = q, world, specs, railtype, _plan(q)
         rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
         self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = self.plan['stations'][0]['length'] * 16
-        rows = loads(q, world.stations); self.tight = tight(q, rows, self.trains, world.status)
+        rows = loads(q, world.stations); self.tight = tight(q, rows, self.trains, world.status); self.queued = workless.queued(q, world.trains, world.stations)
         lies, self.rating = max((g[1] for g in rows), default=0), min((g[2] or 50 for g in rows), default=50); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
         self.most = q.get('most', 99)  # ratings.py found that longer trains did harm here
         self.paces, self.short = {}, lies if lies >= 3 * full > 0 else None
@@ -241,6 +241,7 @@ class Line:
         """May k trains get this many wagons? See fills()."""
         e0, g0, n0 = self.usual
         if n <= n0: return True
+        if k >= len(self.trains) and self.queued: return False  # they wait for cargo already, so more room brings nothing
         waits = not isinstance(self.q['src'], str) or self.q['stations'][0] in self.q.get('waits', [])
         return fills(k, n0, n, n * g['capacity'], self.made * self.rating / 100 / 30.4 if waits else None, self.heap, speeds(self.world, self.cargo, e0, g0, n0), speeds(self.world, self.cargo, e, g, n))
 
