@@ -200,12 +200,31 @@ def station_at(c, tile, stations=None):
 
 def main_line(c, world, mainline, grid):
     """The Line of a data/mainline file as it lies on the map now. Raises Halt when it cannot carry others."""
-    if set(mainline['built']) != {'out', 'back'}: raise Halt('refused', 'the main line has one lane only')
+    paper = mainline.get('paper')
+    if not paper and set(mainline['built']) != {'out', 'back'}: raise Halt('refused', 'the main line has one lane only')
     st = [station_at(c, s['tile'], world.stations) for s in mainline['stations'][:2]]
     if None in st: raise Halt('refused', 'an end station of the main line is gone')
-    ids = [s['id'] for s in st]; M = tracks.line_between(tracks.Railway(grid, world.status['company'], world.stations), *ids, tracks.trains_of(*ids, world.trains))
+    ids = [s['id'] for s in st]
+    if paper: return on_paper(grid, world, mainline, st)
+    M = tracks.line_between(tracks.Railway(grid, world.status['company'], world.stations), *ids, tracks.trains_of(*ids, world.trains))
     if not M or M.single: raise Halt('refused', 'the main line is not a whole double track on the map')
     return M
+
+
+def on_paper(grid, world, mainline, ends):
+    """A single line as if its second lane lay there already, drawn on this copy of the map. mainline['paper']: the tiles that get a signal.
+    So a branch can be planned before the lane is paid for."""
+    ways = {}; signals = {tuple(t) for t in mainline['paper']}
+    for v, lane in mainline['lanes'].items():
+        ways[v] = P = []
+        for x, y, d, e, n in lane:
+            q = {'kind': 'track', 'tile': (x, y), 'track': int(tracks.TRACK[d, e]), 'd': d, 'e': e}
+            if n: q = {'kind': 'bridge', 'tile': (x, y), 'end': (int(x + tracks.DX[d] * (n + 1)), int(y + tracks.DY[d] * (n + 1))), 'span': n, 'd': d, 'e': d}
+            P.append(q)
+            for u, w in (q['tile'], q.get('end', q['tile'])):
+                if grid['type'][w, u] >> 4 in (tracks.RAIL, tracks.BRIDGE): continue  # it lies there really
+                grid['type'][w, u] = (tracks.BRIDGE if n else tracks.RAIL) << 4; grid['m1'][w, u] = world.status['company']; grid['m5'][w, u] = 0x80 if n else 1 << q['track'] | (64 if (u, w) in signals else 0)
+    return tracks.Line(ends[0]['id'], ends[1]['id'], (ends[0]['name'], ends[1]['name']), ways['out'], ways['back'], tracks.trains_of(ends[0]['id'], ends[1]['id'], world.trains))
 
 
 def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=None, goal=None):

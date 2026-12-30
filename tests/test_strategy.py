@@ -222,7 +222,7 @@ class FirstLine(unittest.TestCase):
     def test_a_round_of_the_growth_loop_ends_well_after_a_source_joined(self):
         import gather
         g = self.two_mines(); left = [True]; real = strategy.choose; strategy.choose = lambda *a, **k: ([], "No line can be built with this money."); self.addCleanup(setattr, strategy, "choose", real)
-        for n, v in (("join", lambda c, state: bool(left and left.pop())), ("ready", lambda *a: False)): old = getattr(gather, n); setattr(gather, n, v); self.addCleanup(setattr, gather, n, old)
+        for n, v in (("join", lambda c, state, limit=9: limit > 0 and bool(left and left.pop())),): old = getattr(gather, n); setattr(gather, n, v); self.addCleanup(setattr, gather, n, old)
         g.money = 60_000; strategy.grow(g, strategy.load(), {}); self.assertEqual(left, [])
 
     def test_a_single_line_gets_its_second_lane_when_another_source_can_join(self):
@@ -230,7 +230,14 @@ class FirstLine(unittest.TestCase):
         g = self.single_line(); q = strategy.load()["lines"][0]; self.assertFalse(q["double"]); g.works.append(industry(7, "Mine C", (45, 45), [(1, 200, 0)])); g.money = 9_000
         old = hook.hook_options; hook.hook_options = lambda *a, **k: []; self.addCleanup(setattr, hook, "hook_options", old); self.assertFalse(gather.join(g, strategy.load())); self.assertFalse(strategy.load()["lines"][0]["double"])
         self.assertEqual(gather.load()["refused"][f"7,1,{q['id']}"]["how"], "money"); self.assertTrue(gather.held(strategy.load(), 7, 1, q["dst"])); gather.save({"groups": [], "asked": {}})
-        g.money = 400_000; self.assertTrue(gather.join(g, strategy.load())); q = strategy.load()["lines"][0]; self.assertEqual((q["state"], q["double"], strategy.load()["mains"]), ("running", True, [q["id"]]))
+        g.money = 400_000; self.assertFalse(gather.join(g, strategy.load())); self.assertFalse(strategy.load()["lines"][0]["double"]); gather.save({"groups": [], "asked": {}})  # no way for the branch: nothing is paid
+        asked = []; offer = types.SimpleNamespace(need=30_000, capital=40_000, net=30_000, payback=1.4, worth=9)
+        hook.hook_options = lambda c, w, main, ids, *a, **k: asked.append(main) or [types.SimpleNamespace(offers=[offer], offer=offer, src={"id": ids[0], "name": "Mine C"}, dst={"id": 0}, cargo=1, shared=True, reason="")]
+        self.assertFalse(gather.join(g, strategy.load(), 1.6)); self.assertEqual(gather.load()["refused"][f"7,1,{q['id']}"]["how"], "later"); gather.save({"groups": [], "asked": {}})  # with the lane it takes longer than what else there is
+        grid = planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])); paper = asked[-1]; self.assertEqual(paper["built"], ["out"]); ends = [{"id": n, "name": str(n)} for n in (0, 1)]
+        M = hook.on_paper(grid, world.World(g), paper, ends); self.assertFalse(M.single); self.assertTrue(M.ways["back"]); self.assertTrue(all(grid["type"][p["tile"][1], p["tile"][0]] >> 4 in (1, 9) for w in M.ways.values() for p in w))
+        self.assertNotEqual(g.row(*M.ways["back"][20]["tile"])[0] >> 4, 1)  # only the copy is drawn on
+        self.assertTrue(gather.join(g, strategy.load())); q = strategy.load()["lines"][0]; self.assertEqual((q["state"], q["double"], strategy.load()["mains"]), ("running", True, [q["id"]]))
 
     def test_a_single_line_when_no_double_one_can_be_paid(self):
         g = Island(money=-160_000); self.start(g); self.assertFalse(any(x["double"] for x in strategy.load()["lines"])); self.assertNotIn("main", strategy.load())

@@ -1141,7 +1141,6 @@ def grow(c, state, memory):
             if q['double'] and 'main' not in state: state['main'] = q['id']; w.log(f"Main line: {q['a']} - {q['b']}. Everything that can be hooked on goes there.")
             if not isinstance(q['src'], str) and str(q['cargo']) not in state.get('goals', {}): set_goal(state, q['cargo'], q['dst'])
         save(state)
-    if options.ask('gather', 'ready', state, world) and options.ask('gather', 'join', c, state): looked_after(memory); return
     closed = shut(c, state)
     options.ask(None, rooms, c, world, state, memory)
     rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in train_options(world, state, closed) if not turned_down(world, memory, o)]
@@ -1225,11 +1224,18 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     if act and 'track_price' not in load():
         grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
-        if act and versus == math.inf and options.ask('gather', 'join', c, state): built += 1; say('A source has joined a main line.'); continue
+        if act and memory is None and options.ask('gather', 'join', c, state): built += 1; say('A source has joined a main line.'); continue
+        if act and memory is not None: options.ask('gather', 'join', c, state, 0)  # only asks what a branch would cost and earn, builds nothing
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
-        if picks and act and versus == math.inf and memory is not None and (goal := options.ask('gather', 'saving', state, world)) and goal[0] <= options.SEPARATE * picks[0].offer.payback and picks[0].offer.need > .3 * world.spendable:
+        if act and memory is not None:  # a source that can join a main line does so when nothing on offer pays back faster
+            quickest = min([versus, *(d.offer.payback for d in picks), *([memory['goal']['payback']] if not picks and memory.get('goal') else [])])
+            if options.ask('gather', 'join', c, state, quickest): built += 1; say('A source has joined a main line.'); continue
+        goal = options.ask('gather', 'saving', state, world) if act and versus == math.inf and memory is not None else None; day = day_of(world.status)
+        if not goal or memory.get('joining', {}).get('a') != goal[2]['a']: (memory if memory is not None else {}).pop('joining', None)
+        if goal and 0 < goal[1] and not picks and not why.startswith('Saving'): memory['short'] = max(1_000, goal[2]['need'] - world.spendable)  # nothing else to do: look again when it can join
+        if goal and 0 < goal[1] and picks and goal[0] < quickest and day - memory.setdefault('joining', {'a': goal[2]['a'], 'day': day})['day'] <= 60:  # gather.SAVING
             _, days, r = goal; memory['short'] = max(1_000, r['need'] - world.spendable); say(f"Saving about {days:.0f} days so that {r['a']} can join the main line: {r['cost']:,}, earns about {r['net']:,} a year and is back in {r['payback']} years; {picks[0].src['name']} - {picks[0].dst['name']} for {picks[0].offer.capital:,.0f} would take {picks[0].offer.payback:.1f}."); say('Nothing is built.'); break
         say(why if picks or why.startswith(('No ', 'Saving')) else 'No line pays back soon enough.')
         if not picks:

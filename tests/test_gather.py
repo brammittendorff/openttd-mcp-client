@@ -132,7 +132,7 @@ class Gather(unittest.TestCase):
         self.assertTrue(gather.join(self, self.state)); self.assertEqual((built, self.wide), ([12], 1)); self.assertFalse(gather.held(self.state, 13, 1, 21))  # nowhere for a station: it may have its own line
         plans[12].offer.need = 10 ** 9; self.state['lines'][0]['id'] = 1; self.assertFalse(gather.join(self, self.state)); self.assertTrue(gather.held(self.state, 12, 1, 21)); self.assertIn('money', gather.load()['refused']['12,1,1']['how'])  # it waits for the money
         r = gather.load()['refused']['12,1,1']; self.assertEqual((r['need'], r['main']), (10 ** 9, 1)); self.assertIsNone(gather.saving(self.state, self.world)); g = gather.load(); g['refused']['12,1,1']['need'] = self.world.spendable + 10_000; gather.save(g)
-        self.world.status = self.status() | {'year': 1951}; self.assertLess(gather.saving(self.state, self.world)[1], strategy.SAVE); self.assertFalse(gather.ready(self.state, self.world)); self.world.spendable += 10_000; self.assertTrue(gather.ready(self.state, self.world)); self.world.spendable -= 10_000; self.world.status = self.status()
+        self.world.status = self.status() | {'year': 1951}; self.assertLess(gather.saving(self.state, self.world)[1], strategy.SAVE); self.world.status = self.status()
         self.day = 5; self.world.status = self.status(); self.assertFalse(gather.join(self, self.state)); self.world.spendable += 10_000; plans[12].offer.need = 1; self.assertTrue(gather.join(self, self.state))
 
     def test_a_queue_at_an_almost_empty_station_does_not_make_it_full(self):
