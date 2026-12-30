@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -334,6 +335,17 @@ class FirstLine(unittest.TestCase):
     def test_long_lines_are_judged_on_profit_and_not_on_length(self):
         w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
         self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))
+
+    def test_money_that_stays_idle_may_take_longer_to_come_back(self):
+        world_ = lambda money, day=0: types.SimpleNamespace(spendable=money, most_loan=300_000, status={'year': 1953, 'month': 1, 'day': day})
+        start = strategy.day_of(world_(0).status); self.addCleanup(setattr, strategy, 'EMPTY', None)
+        self.assertEqual(strategy.patience(world_(600_000, 180)), 4); self.assertIsNone(strategy.World.limit(world_(600_000)))
+        strategy.EMPTY = start
+        self.assertEqual([strategy.patience(world_(600_000, d)) for d in (0, 90, 180, 900)], [4, 7, 10, strategy.LASTS])
+        self.assertEqual(strategy.patience(world_(200_000, 900)), 4); self.assertIsNone(strategy.World.limit(world_(200_000, 900)))  # money is short again
+        strategy.spent(world_(600_000), 9_000, .5); self.assertIsNotNone(strategy.EMPTY)  # one train does not use up the money
+        strategy.spent(world_(600_000), 90_000, 8); self.assertIsNotNone(strategy.EMPTY)  # nor is a slow line a sign that better ones are back
+        strategy.spent(world_(600_000), 90_000, 2); self.assertIsNone(strategy.EMPTY)
 
     def test_goes_on_looking_before_it_rests_and_says_why_money_is_idle(self):
         g = self.two_mines(); g.works[1]["produces"] = []; g.money = 3_000_000; memory, told = {}, []; real, log = strategy.expand, strategy.w.log

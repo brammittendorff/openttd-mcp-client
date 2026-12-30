@@ -701,8 +701,25 @@ def watch(c, state, last):
 # -- growing ----------------------------------------------------------------
 def patience(world):
     """Years in which something must earn its price back: few while money is short, more when cash lies idle."""
+    years = by_cash(world)
+    if EMPTY is None or not flush(world): return years
+    return min(LASTS, years + max(0, day_of(world.status) - EMPTY) / IDLE_YEAR)
+
+
+def by_cash(world):
     have = world.spendable / world.most_loan
     return 4 if have < 3 else 8 if have < 6 else 12  # a train runs for 15 years, track lasts
+
+
+EMPTY = None      # the day since which looks have found nothing to spend the money on
+IDLE_YEAR = 30    # days of idle money for which something may take a year longer to earn its price back
+World.limit = staticmethod(lambda world: patience(world) if world.spendable >= 3 * world.most_loan or EMPTY is not None and flush(world) else None)
+
+
+def spent(world, price, payback):
+    """Something good took a good part of the money, so there is no reason to settle for less any more."""
+    global EMPTY
+    if payback < by_cash(world) and price > .1 * world.spendable: EMPTY = None
 
 
 def swims(world):
@@ -1016,7 +1033,7 @@ def rooms(c, world, state, memory):
 
 def idle(world, quiet, found):
     """Say why money lies idle: the best that was turned down, and why."""
-    w.log(f'{world.spendable:,.0f} lies idle. What does not earn its price back within {patience(world)} years is not built.')
+    w.log(f'{world.spendable:,.0f} lies idle. What does not earn its price back within {patience(world):.0f} years is not built.')
     for text in [q.strip() for q in quiet if q.startswith('  ') and 'costs about' in q][:3]: w.log('  Turned down:', text)
     for o in sorted(found, key=lambda o: o.payback)[:3]: w.log(f'  Turned down: {o.text}: about {o.price:,.0f}, pays back in {o.payback:.1f} years.')
     why = collections.Counter(q.rsplit(': ', 1)[-1] for q in quiet if q.startswith('  ') and 'costs about' not in q and ': ' in q)
@@ -1035,7 +1052,7 @@ def turned_down(world, memory, o): return day_of(world.status) - memory.get('fai
 def attempt(c, o, state, memory):
     """Carry out an option. When it does not work it rests for two months and something else gets the money."""
     w.log(f'{o.text}: about {o.price:,.0f}, ' + (f'needed, though it earns only about {o.gain:,.0f} a year.' if o.must else f'earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.'))
-    try: options.do(c, o, state) if o.maker else add_trains(c, o, state); return True
+    try: before = World(c); options.do(c, o, state) if o.maker else add_trains(c, o, state); spent(before, o.price, o.payback); return True
     except Halt as h:
         if h.status in ('stopped', 'refused'): raise
         why = f'{h.status}, {h.reason}'
@@ -1125,6 +1142,8 @@ def grow(c, state, memory):
         if not one: options.ask('stations', 'reserve', c, state); done += [1] * bool(spread_out(c, world, state, memory))
         if world.spendable >= 3 * w_cheapest(world) and expand(c, True, state, quiet.append, most, memory): w.log(quiet[-1]); done.append(1)
         if done or memory.pop('unseen', 0) and 'short' not in memory: looked_after(memory); return
+        global EMPTY
+        if EMPTY is None: EMPTY = day_of(world.status)
         world = rest_until(c, memory)
         if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
         if day_of(world.status) - memory.get('told', -999) > 180: memory['told'] = day_of(world.status); idle(world, quiet, found)
@@ -1210,7 +1229,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             if not is_town(d.src) and not set(state.get('goals', {}).get(str(d.cargo), [])) - {i for i in state.get('goals', {}).get(str(d.cargo), []) if str(i) in state.get('full', {})}: set_goal(state, d.cargo, line['dst'])
             save(state)
             try:
-                build(c, line, state); built += 1
+                build(c, line, state); built += 1; spent(world, d.offer.capital, d.offer.payback)
                 if memory is not None: memory.pop('waited', None); memory.pop('goal', None) if (memory.get('goal') or {}).get('key') == (d.src['id'], d.dst['id'], d.cargo) else None
             except Halt as h:
                 w.log('halted:', h.status, h.reason)
