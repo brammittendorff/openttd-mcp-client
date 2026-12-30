@@ -1,4 +1,5 @@
 """Tests for the assessment, the choice of a first line, the loan and the paired track layout. No real game is contacted."""
+import argparse
 import concurrent.futures
 import json
 import os
@@ -592,6 +593,12 @@ class FirstLine(unittest.TestCase):
         g = Island(industries=[industry(0, "Dead mine", (80, 80))]); self.towns(g, (30, 40), (125, 110)); self.start(g); q = strategy.load()["lines"][0]
         self.assertEqual((q["src"], q["dst"], q["cargo"], q["state"]), ("t0", "t1", 0, "running")); self.assertNotIn("goals", strategy.load())
         self.assertTrue(all(a.get("full_load") for n, a in g.posts if n == "order_station"))
+
+    def test_a_shared_destination_that_cannot_be_reached_does_not_stop_the_others(self):
+        mine, near, far = {'id': 1, 'name': 'Mine'}, {'id': 2, 'name': 'Near'}, {'id': 3, 'name': 'Far'}; offer = lambda net: argparse.Namespace(net=net)
+        rows = [((1, 0, mine, far, 100, offer(1000)), 0), ((1, 0, mine, near, 100, offer(900)), 0)]; strategy.save({'lines': [], 'goals': {'0': [3]}}); self.addCleanup(strategy.PLANS.clear)
+        self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3])
+        strategy.PLANS[0, 0, 1, 3] = (0, 'no flat free land'); self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3, 2])
 
     def test_a_full_destination_gets_a_second_one(self):
         g = self.two_mines(); state = strategy.load(); w_ = world.World(g); memory = {}

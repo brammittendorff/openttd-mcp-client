@@ -381,6 +381,11 @@ def better_alone(c, world, hooks, say=lambda text: None):
     return out
 
 
+def hopeless(row):
+    """Whether this route was planned before and could not be built."""
+    (_, cargo, i, j, *_), t = row; return isinstance(PLANS.get((t, cargo, i['id'], j['id']), (0, 0))[1], str)
+
+
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     state = load(); full = set(map(str, state.get('full', {}))); out = []
@@ -389,8 +394,9 @@ def one_goal(world, rows, say):
     for m, cargo in {(r[0][2]['id'], r[0][1]) for r in rows}:
         mine = [r for r in rows if (r[0][2]['id'], r[0][1]) == (m, cargo)]
         if is_town(mine[0][0][2]): out += mine; continue  # people travel anywhere
-        shared = [r for r in mine if r[0][3]['id'] in goals.get(str(cargo), [])]
+        shared = [r for r in mine if r[0][3]['id'] in goals.get(str(cargo), []) and not hopeless(r)]
         if not goals.get(str(cargo)): out += mine; continue
+        if not shared: out += mine; continue  # it cannot be reached, so another destination is better than none
         best, here = max(mine, key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
         if here >= .7 * best[0][5].net: out += shared; continue
         say(f"  {best[0][2]['name']} does not go to the shared destination: there it would earn " + (f'about {here:,.0f} a year' if shared else 'nothing')
