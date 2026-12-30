@@ -33,11 +33,19 @@ class Workless(base.Jams):
     def test_it_goes_back_when_nobody_loads_and_the_rating_is_low(self):
         self.g.train(1, [40, 10], speed=60); self.rest(5, 20); self.goods(s1=(60, 0)); self.days(6); self.assertEqual(self.names(), ['start_stop'])
 
+    def test_the_next_one_goes_after_a_round_trip(self):
+        self.g.train(1, [40, 10], speed=60); self.rest(5, 20); self.rest(6, 20); self.goods(s1=(60, 70)); jams.trip, old = lambda q, fast: 60, jams.trip; self.addCleanup(setattr, jams, 'trip', old)
+        self.days(50); self.assertEqual(self.names(), ['start_stop']); self.days(20); self.assertEqual(self.names(), ['start_stop'] * 2)
+
     def test_not_while_others_wait_for_a_load(self):
         self.g.train(1, [10, 10], loading=True, last_station=1).train(2, [11, 10]).train(3, [12, 10]); self.rest(5, 20); self.goods(s1=(60, 0)); self.days(30); self.assertNotIn(('start_stop', {'vehicle': 5}), self.g.sent)
 
     def test_a_single_track_never_gets_more_than_can_pass(self):
         self.line['double'] = False; self.g.train(1, [40, 10], speed=60).train(2, [60, 10], speed=60); self.rest(5, 20); self.goods(s1=(40, 900)); self.days(60); self.assertEqual(self.g.sent, [])
+
+    def test_not_sold_while_the_rating_is_low_on_average(self):
+        self.g.train(1, [40, 10], speed=60).train(2, [60, 10], speed=60); self.rest(5, 20)
+        for k in range(60): self.goods(s1=(0, 90 if k % 5 == 0 else 60)); self.days(3); self.assertNotIn('sell', self.names())
 
     # -- another line
     def test_it_moves_to_a_line_that_needs_it(self):

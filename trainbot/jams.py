@@ -106,7 +106,8 @@ def diagnose(m, tick, V, rows, stations, state):
     """All jams of this moment: [{kind, line, trains, root, tile, days}], worst first. V: id -> vehicle, rows: id -> traffic row."""
     days = lambda i: (tick - m['trains'][str(i)]['since']) // DAY
     wait = {i for i, r in rows.items() if m['trains'][str(i)]['still'] and days(i) >= STUCK and not (r['broken'] or r['speed']) and r.get('ahead') and r['tiles'][0] == m['trains'][str(i)]['at']}
-    by = {i: {u for u in rows[i]['ahead']['by']} for i in wait}; out, used = [], set()
+    by = {i: {u for u in rows[i]['ahead']['by'] if not (u in V and V[u]['stopped'] and V[u]['in_depot'])} for i in wait}  # who rests in a depot is in nobody's way
+    out, used = [], set()
     def add(kind, trains, root=None, tile=None, station=None):
         """lines: every line that suffers. At a shared station that is each line that ends there, on the way the lines of the trains that wait."""
         ids = {q['id'] for q in (line_of(state, V[i]) for i in [*trains, root] if i in V) if q}
@@ -160,7 +161,9 @@ def diagnose(m, tick, V, rows, stations, state):
             if idle_ones and long >= STUCK: add('stopped', group, min(idle_ones), tile, n)
             elif mine and len(dry) == len(mine): add('stalled', group, max(dry, key=lambda i: V[i]['load']), tile, n)
         elif v['stopped'] and long >= STUCK: add('stopped', group, root, v['tile'])
-        elif len(group) >= 3 and long >= 2 * QUEUE: add('junction', group, root)
+        else:  # who stands behind a train that loads at its own source only waits for cargo; that is looked at below
+            busy = {u['last_station'] for u in V.values() if u['loading']}; group = {i for i in group if V[i]['load'] or V[i]['order'] or V[i]['stops'][0] not in busy}; long = max(map(days, group), default=0)
+            if len(group) >= 3 and long >= 2 * QUEUE: add('junction', group, root)
     # A queue moves up now and then, so what counts is how long it exists.
     for n, since in m['queues'].items():
         mine = [i for i, u in V.items() if u['loading'] and u['last_station'] == int(n)]; group = {i for i in idle(m, V, state).get(n, ()) if i not in used}

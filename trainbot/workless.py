@@ -19,7 +19,7 @@ GOOD = 75          # percent: with a lower rating at a station of the line no tr
 SEEN, KEEP = 30, 45  # days a line must have been watched; days an average looks back
 MANY = 1.5         # so many trains waiting on average: one of them is too many
 SHORT, SELL = 30, 90  # days in the depot before a train may go to another line, and before it is sold
-WAIT = 20          # days between two trains that go back to one line: the first must show what it does
+WAIT = 20          # days between two trains that go back to one line, or a round trip when that is longer: the first must show what it does
 SLIP = 5           # points the rating may lose after trains were put to rest
 
 
@@ -53,11 +53,12 @@ def watch(m, state, trains, stations, tick):
         if q['state'] != 'running' or not q.get('stations'): continue
         for sid in ends(q):
             if str(sid) in now: continue
-            heap = max((n for n, _ in goods(q, [s for s in stations if s['id'] == sid])), default=0)
+            rows = goods(q, [s for s in stations if s['id'] == sid]); heap = max((n for n, _ in rows), default=0); rate = min((r for _, r in rows), default=None)
             n = len(waiting(sid, [o['stations'] for o in state['lines'] if o.get('stations') and o['stations'][0] == sid and o['cargo'] == q['cargo'] or o is q], trains, heap))
             p = old.get(str(sid)); days = (tick - p['tick']) / DAY if p else 0
             if p and 0 <= days < KEEP: part = min(1, days / min(KEEP, max(days, (tick - p['since']) / DAY + 1))); now[str(sid)] = {'mean': p['mean'] + part * (n - p['mean']), 'since': p['since'], 'tick': tick}
-            else: now[str(sid)] = {'mean': n, 'since': tick, 'tick': tick}
+            else: part, now[str(sid)] = 1, {'mean': n, 'since': tick, 'tick': tick}
+            if rate is not None: was = (p or {}).get('rating'); now[str(sid)]['rating'] = rate if was is None else was + part * (rate - was)
     m['waits'] = now
 
 
@@ -65,6 +66,11 @@ def mean(q, m, least=SEEN):
     """Average number of trains that wait for a load, or None when the line was not watched long enough."""
     rows = [r for i in ends(q) if (r := m.get('waits', {}).get(str(i))) and r['tick'] - r['since'] >= least * DAY]
     return min(r['mean'] for r in rows) if rows else None
+
+
+def low(q, m):
+    """The rating is low on average. That of one moment says little: it jumps up each time a train has just loaded."""
+    return any((m.get('waits', {}).get(str(i)) or {}).get('rating', 100) < GOOD for i in ends(q))
 
 
 def queued(q, trains, stations, m=None):
@@ -183,12 +189,19 @@ def place(c, m, i, v, V, state, stations, tick, busy, say):
 def wants(c, q, m, V, stations, tick):
     """Why a line needs one train more now, or ''."""
     import jams
-    if tick - m.get('released', {}).get(str(q['id']), -10 ** 9) < WAIT * DAY: return ''
+    ago = tick - m.get('released', {}).get(str(q['id']), -10 ** 9)
+    if ago < WAIT * DAY: return ''
     if any(q['id'] in j['lines'] and not j['cleared'] for j in m['jams']): return ''
     if (cap := m.get('caps', {}).get(str(q['id']))) and cap['why'] not in ('queue', 'stalled') and (cap['why'] == 'no taker' or tick - cap['since'] < 365 * DAY): return ''  # the way is too busy, or nobody takes its cargo
-    if not q['double'] and len(jams.crew_of(q, V)) >= jams.supported(c, q, V): return ''  # a hard limit: more trains could not pass each other
-    n = mean(q, m, 0); why = short(q, V.values(), stations)
+    n = mean(q, m, 0); why = short(q, V.values(), stations); crew = jams.crew_of(q, V)
     if not why or n is not None and n >= MANY: return ''
+    if len(crew) >= jams.supported(c, q, V):
+        if not q['double']: return ''  # a hard limit: more trains could not pass each other
+        # Trains enough on paper: they come in a bunch, and many more made that worse (eight instead of four: 65 instead of 70%). Unless a real
+        # heap lies there, or the rating fell when the others went to rest. One more is what ratings.py would buy for a low rating.
+        if len(crew) == jams.supported(c, q, V) and low(q, m) and n is not None and n < 1: return why
+        if max(n for n, _ in goods(q, stations)) < 2 * max((v['room'] for v in crew), default=0) and len(crew) >= m.get('floors', {}).get(str(q['id']), 0): return ''
+    if ago < 2 * 365 * DAY and ago < jams.trip(q, [m.get('speeds', {}).get(str(v['engine'])) or 100 for v in jams.crew_of(q, V)] or [100]) * DAY: return ''  # the last one must have made its round first
     if 'waiting' in why: return why
     # Without a heap one train more only helps when often nobody stands there to load.
     return why if n is not None and n < 1 or any(p['line'] == q['id'] and p.get('why') not in ('slow', 'astray') for p in m['parked'].values()) and (n is None or n < 1) else ''
@@ -231,7 +244,7 @@ def step(c, m, V, state, stations, tick):
         if tick - p['since'] < SELL * DAY or not strategy.renews(state) or config.STOP.exists(): continue
         # The same rule as in renewal.py: nothing is sold while cargo waits or the rating is low.
         if not gone and not lost and ends(q) and mean(q, m) is None: continue  # one look says little: a month first
-        if not gone and not lost and (short(q, V.values(), stations) or len(jams.crew_of(q, V)) < 1): continue
+        if not gone and not lost and (short(q, V.values(), stations) or low(q, m) or len(jams.crew_of(q, V)) < 1): continue
         b = b or jams.crew(c); worth = v.get('value', 0)
         if not b._post({'name': 'sell', 'args': {'vehicle': v['id']}}).get('ok'): p['since'] = tick; continue
         if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'a train was sold but is still there')

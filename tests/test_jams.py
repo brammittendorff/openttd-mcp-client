@@ -251,6 +251,17 @@ class Jams(unittest.TestCase):
         found = self.days(60, unload); j = found[0]; self.assertEqual((j['kind'], j['lines'], j['place']), ('station', [1, 2, 3], 'Plant'))
         self.assertEqual({jams.advice(n)['add_trains'] for n in (1, 2, 3)}, {False}); self.assertEqual(self.g.sent, [])  # nobody with cargo is stopped on the way
 
+    def test_trains_that_wait_for_a_load_are_no_busy_junction(self):
+        self.g.train(1, [10, 10], loading=True, last_station=1, load=5).train(9, [30, 10], speed=0, order=2, load=60)
+        for i in (2, 3, 4): self.g.train(i, [14 + 4 * i, 10]).wait(i, {'by': [9], 'held': True})
+        def move(): self.g.trains[9]['tile'] = [30 + self.g.tick % 7, 10]; self.g.trains[1]['load'] = (self.g.trains[1]['load'] + 1) % 60
+        self.assertFalse(any(j.get('kind') == 'junction' for j in self.days(150, move))); self.assertFalse(any('near Mine cannot take' in s for s in self.said))
+        for i in (2, 3, 4): self.g.trains[i].update(load=60, order=2)
+        self.days(150, move); self.assertTrue(any('near Mine cannot take' in s for s in self.said))
+
+    def test_a_train_in_a_depot_is_in_nobodys_way(self):
+        self.g.train(9, [30, 10], stopped=True, in_depot=True).train(1, [30, 10]).wait(1, {'by': [9], 'held': True}); self.days(60); self.assertFalse(any('stopped train' in s for s in self.said))
+
     def test_junction_names_the_lines(self):
         s = {'lines': [self.line, self.line | {'id': 2, 'a': 'Pit', 'stations': [3, 2]}]}
         self.assertEqual(jams.place(s, self.g.stations(), [1, 2], [50, 10]), 'the junction of Mine - Plant and Pit - Plant')
