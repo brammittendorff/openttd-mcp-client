@@ -3,7 +3,7 @@ import json, os, time
 import builder, config, planner
 H, SERVER, PORT = config.DATA, config.SERVER, config.PORT
 plain = lambda o: o.item() if hasattr(o, 'item') else str(o)
-def log(*a): print(time.strftime('%H:%M:%S'), *a, flush=True)
+def log(*a): print(time.strftime('%H:%M:%S'), *(x.replace('bot.cmd', 'bot' + config.CMD) if isinstance(x, str) else x for x in a), flush=True)
 
 class Fast(builder.Builder):
     def __init__(self, *a, **k): super().__init__(*a, **k); self.mine = []; self.tracks = {}

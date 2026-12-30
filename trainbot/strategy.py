@@ -392,7 +392,8 @@ HUB = .85         # a first destination must be worth this much of the best one,
 
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
-    state = load(); full = set(map(str, state.get('full', {}))); out = []
+    import gather
+    state = load(); full = set(map(str, state.get('full', {}))); out = []; together = gather.SHARE and gather.EARLY
     goals = {g: [i for i in ids if str(i) not in full] for g, ids in state.get('goals', {}).items()}
     rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]; hub, seen = {}, {}
     for r in rows:
@@ -403,7 +404,7 @@ def one_goal(world, rows, say):
         if is_town(mine[0][0][2]): out += mine; continue  # people travel anywhere
         shared = [r for r in mine if r[0][3]['id'] in goals.get(str(cargo), []) and not hopeless(r)]
         if not goals.get(str(cargo)):  # the first line of a cargo goes where most of its sources would earn well, so that they can join it
-            here = {k: v for k, v in hub.get(cargo, {}).items()}; out += [r for r in mine if here.get(r[0][3]['id'], 0) >= HUB * max(here.values(), default=0)]; continue
+            here = {k: v for k, v in hub.get(cargo, {}).items()}; out += [r for r in mine if here.get(r[0][3]['id'], 0) >= (HUB if together else 0) * max(here.values(), default=0)]; continue
         if not shared: out += mine; continue  # it cannot be reached, so another destination is better than none
         best, here = max(mine, key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
         if here >= .7 * best[0][5].net: out += shared; continue
@@ -876,7 +877,6 @@ def train_options(world, state, closed=()):
         if not mine or not wagon or no_lane(world, q) or q.get('loops'): continue  # ratings.py knows how many fit passing places
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], fits(q, plan, state)
         wish = world.wishes.get(q['id'])  # its trains are being replaced: new ones are of the new kind at once
-        if wish and wish.get('trains', 0) and wish['trains'] < len(mine): continue  # one would buy what the other sells
         if not q['double'] and (wish or q['id'] in world.renewing): continue  # a train on its way to the depot would lose its way by the new one-way lanes
         cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
         today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
@@ -897,7 +897,9 @@ def train_options(world, state, closed=()):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
         carried = sum(v.get('room') or cap for v in mine) * 365 / trip
-        if q['id'] in world.midway and economy.cover(carried, made) >= .6: continue  # its trains are being changed: only far too little room cannot wait for that
+        # While its trains are being changed one would buy what the other sells. Not where loads wait or there is far too little room: there none is sold either,
+        # and a factory that waited half a year for the job to end lost the goods of four trains.
+        if (q['id'] in world.midway or wish and 0 < wish.get('trains', 0) < len(mine)) and waiting < 2 * cap and economy.cover(carried, made) >= .6: continue
         q.pop('stuck', None)
         spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting / 2; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
@@ -1264,13 +1266,12 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     if act and 'track_price' not in load():
         grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
-        if act and memory is None and options.ask('gather', 'join', c, state): built += 1; say('A source has joined a main line.'); continue
-        if act and memory is not None: options.ask('gather', 'join', c, state, 0)  # only asks what a branch would cost and earn, builds nothing
+        if act: options.ask('gather', 'join', c, state, 0)  # only asks what a branch would cost and earn, builds nothing
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
-        if act and memory is not None:  # a source that can join a main line does so when nothing on offer pays back faster
-            quickest = min([versus, *(d.offer.payback for d in picks), *([memory['goal']['payback']] if not picks and memory.get('goal') else [])])
+        if act:  # a source that can join a main line does so when nothing on offer pays back faster
+            quickest = min([versus, *(d.offer.payback for d in picks), *([memory['goal']['payback']] if not picks and (memory or {}).get('goal') else [])])
             if options.ask('gather', 'join', c, state, quickest): built += 1; say('A source has joined a main line.'); continue
         goal = options.ask('gather', 'saving', state, world) if act and versus == math.inf and memory is not None else None; day = day_of(world.status)
         if not goal or memory.get('joining', {}).get('a') != goal[2]['a']: (memory if memory is not None else {}).pop('joining', None)

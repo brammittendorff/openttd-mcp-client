@@ -1,5 +1,5 @@
 """Live view of the train bot: python live_view.py, then open http://127.0.0.1:8765
-Reads the player's own game client and the bot's log files. The buttons on the page (live_control.py) work only when .env names a server.
+Reads the player's own game client (or the bot's, see player_game.py) and the bot's log files. The buttons on the page (live_control.py) work only when .env names a server.
 Only reachable from this PC. Changes need a POST from this page with its random key."""
 import glob, hmac, io, json, os, re, secrets, threading, time
 from collections import deque
@@ -82,8 +82,8 @@ def follow_logs():
 
 
 def is_bot(name):
-    """The bot has a normal name; start_bot.ps1 keeps it in this file. The server adds " #1" when the name is taken."""
-    try: m = re.search(r'^\s*client_name\s*=\s*"?([^"\r\n]+)', (config.ROOT / "data" / "client" / "private.cfg").read_text("utf-8-sig"), re.M)
+    """The bot has a normal name; service.py keeps it in this file. The server adds " #1" when the name is taken."""
+    try: m = re.search(r'^\s*client_name\s*=\s*"?([^"\r\n]+)', (config.DATA / "client" / "private.cfg").read_text("utf-8-sig"), re.M)
     except OSError: m = None
     return bool(name) and (re.sub(r" #\d+$", "", name) == m[1].strip() if m else "bot" in name.lower())
 
@@ -110,8 +110,7 @@ def current_lines():
 
 def draw_map(G):
     global png
-    sx, sy = G.map_size(); base, = G.p.unpack("Q", G.tiles_addr)
-    raw = np.frombuffer(G.p.read(base, sx * sy * 8), np.uint8).reshape(sy, sx, 8)
+    raw = G.raw_map(); sy, sx = raw.shape[:2]
     t, owner = raw[..., 0] >> 4, raw[..., 4] & 31
     img = np.empty((sy, sx, 3), np.uint8)
     h = np.minimum(raw[..., 1], 15).astype(np.uint8)
@@ -160,7 +159,7 @@ def read_game():
                    v["profit_this_year"], v["order"].get("station") or "", v["order"]["type"]] for v in G.vehicles(ME, "train")]
             state = {"ok": True, "map": ver, "trains": tr, "now": current_lines(), "stopped": (LIVE / "STOP").exists(), **extra}
         except Exception as e:                      # game closed or restarted: keep the page up and try again
-            G = None; state = {"ok": False, "retry": True, "error": f"Can't read the game ({type(e).__name__}). Is OpenTTD open and in the session?"}
+            G = None; state = {"ok": False, "retry": True, "error": f"Can't read the game ({type(e).__name__}). " + ("Is the bot started?" if config.VIEW == "bot" else "Is OpenTTD open and in the session?")}
             time.sleep(4)
         time.sleep(max(.1, 1 - (time.time() - start)))
 

@@ -35,7 +35,7 @@ foreach ($x in 'bin', 'pythonwin', 'PyWin32.chm') { if (Test-Path "$site\$x") { 
 # numba needs Microsoft's C++ runtime, which a fresh Windows does not have. NumPy ships the same file under another name.
 Copy-Item (Get-Item "$site\numpy.libs\msvcp140-*.dll")[0].FullName "$p\python\msvcp140.dll"
 Copy-Item "$site\pywin32_system32\*.dll" "$p\python"
-& "$p\python\python.exe" -B -c 'import bot, server, live_view, win32api, pythoncom, win32job'; if ($LASTEXITCODE) { throw 'The bundled Python cannot load the bot' }
+& "$p\python\python.exe" -B -c 'import bot, server, live_view, service, link_game, win32api, pythoncom, win32job'; if ($LASTEXITCODE) { throw 'The bundled Python cannot load the bot' }
 foreach ($x in "$p\data", "$p\.env") { if (Test-Path $x) { Remove-Item $x -Recurse -Force } }
 
 $bad = Get-ChildItem $p -Recurse -Force -File | Where-Object { $_.Name -match '^(\.env|\.env\.(?!example$).*|secrets\.cfg|private\.cfg|openttd\.cfg|\.mcp\.json|queue\.json|.*token.*\.txt|.*\.sav|.*\.log|.*\.pdb)$' }

@@ -1,11 +1,26 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -188,8 +188,9 @@
+ show_options()
+ 
+ if(UNIX AND NOT APPLE AND NOT OPTION_DEDICATED)
+     if(NOT SDL2_FOUND AND NOT ALLEGRO_FOUND)
+-        message(FATAL_ERROR "SDL2 or Allegro is required for this platform")
++        # The bot's client never shows a window: the null video driver is enough.
++        message(STATUS "No SDL2 or Allegro: this build cannot show the game")
+     endif()
+     if(HARFBUZZ_FOUND AND NOT ICU_I18N_FOUND)
+         message(WARNING "HarfBuzz depends on ICU i18n to function; HarfBuzz will be disabled")
 --- a/src/CMakeLists.txt
 +++ b/src/CMakeLists.txt
-@@ -354,6 +354,8 @@
+@@ -354,6 +354,10 @@
      object_gui.cpp
      object_map.h
      object_type.h
 +    autolink.cpp
 +    autolink.h
++    linkview.cpp
++    linkview.h
      openttd.cpp
      openttd.h
      order_backup.cpp

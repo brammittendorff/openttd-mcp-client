@@ -3,6 +3,11 @@ import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+WINDOWS = os.name == "nt"
+EXE = ROOT / "build" / "out" / ("openttd.exe" if WINDOWS else "openttd")   # the bot's own game client
+CMD = ".cmd" if WINDOWS else ".sh"                   # bot.cmd or bot.sh
+if not WINDOWS:
+    os.umask(0o077)                                  # keys, tokens and logs are for this user only
 
 
 def _read(path):
@@ -36,4 +41,5 @@ STOPPED_DAYS = max(1, int(get("BOT_STOPPED_DAYS", "90")))   # game days a train 
 LOW_PROFIT = int(get("BOT_LOW_PROFIT", "1000"))      # report trains that earned less than this in a year
 DATA = Path(get("BOT_DATA", str(ROOT / "data")))     # queue, plans, logs and token; never committed
 TOKEN_FILE = DATA / "bridge_token.txt"
+VIEW = get("OTTD_VIEW", "game") if WINDOWS else "bot"  # what the map and the MCP server look at: "game" = your own game (Windows only), "bot" = the bot's client
 STOP = DATA / "STOP"                                 # create this file to halt the bot at once
