@@ -19,7 +19,7 @@ import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
 
-PROVIDERS = ['stations', 'renewal', 'move']
+PROVIDERS = ['stations', 'renewal', 'move', 'ratings']
 
 
 @dataclass
