@@ -532,12 +532,12 @@ def _right(v, wish, kinds): return v['engine'] == wish[0] and set(_cars(v, kinds
 def _is(v, wish, kinds): return _right(v, wish, kinds) and len(_cars(v, kinds)) >= wish[2]
 
 
-def _passes_depot(v, plan):
+def _passes_depot(v, plan, town=False):
     """Is this the moment to send the train in? The depots lie beside the way out of a station: a train that is just leaving loses nothing,
-    any other one would have to make a whole round."""
+    any other one would have to make a whole round. Between towns a train stops so short that it is seldom seen leaving, so there loading is enough, whatever it has."""
     for i, s in enumerate(plan['stations']):
         if not park(s) or v['stops'][i] != v['last_station'] or i and s['tile'] == plan['stations'][0]['tile']: continue
-        if v['loading']: return i == 0 and v['load'] >= .5 * v['room'] > 0
+        if v['loading']: return i == 0 and (town or v['load'] >= .5 * v['room'] > 0)
         (dx, dy), (x, y), (u, t) = DIRS[s['exit']], v['tile'], park(s); ahead = (u - x) * dx + (t - y) * dy; side = abs((u - x) * dy) + abs((t - y) * dx)
         if 1 <= ahead <= s['length'] + 5 and side <= 3: return True
     return False
@@ -578,6 +578,7 @@ def _hang(c, b, vid, wagon, cargo):
 def _trains(c, b, job, memory, state):
     """Better trains on one line, or on every line under a new wire: first the game swaps the types, then we add the wagons that are missing."""
     kinds, tick, open_, left = _kinds(c), c.status()['tick'], False, []; over = tick - job['from'] > 3 * 365 * DAY or job.get('tries', 0) > 3
+    if job['kind'] == 'trains' and any(str(q['id']) in job['todo'] and q.get('trouble') and q.get('refused') for q in state['lines']): over = True  # nobody takes their cargo, so they never come empty past the depot
     for q in state['lines']:
         i = str(q['id'])
         if i not in job['todo']: continue
@@ -637,7 +638,7 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     for v in _fleet(c, q):
         if free <= 0: break
         if str(v['id']) in sent or v['stopped'] or v['id'] in rest or v['id'] not in ids or _is(v, wish, kinds): continue
-        if _passes_depot(v, plan) and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
+        if _passes_depot(v, plan, isinstance(q['src'], str)) and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
 
 
 def _note(c, q, wish, state):

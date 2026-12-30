@@ -278,6 +278,11 @@ class Renewal(unittest.TestCase):
         for i in range(60): self.g.date += 80; self.g.service(); renewal.step(self.g, strategy.load())
         self.assertEqual((self.g.swaps, self.g.rules, renewal.load()["jobs"]), (0, {}, [])); self.assertFalse(any(v["stopped"] for v in self.healthy()))
 
+    def test_a_line_whose_cargo_nobody_takes_is_not_renewed_any_further(self):
+        self.g.modern = True; self.play(rounds=1); renewal.do(self.g, self.options()[0], strategy.load()); self.assertTrue(renewal.load()["jobs"]); state = strategy.load()
+        for q in state["lines"]: q.update(trouble="does not accept", refused=True)
+        renewal.step(self.g, state); self.assertEqual((renewal.load()["jobs"], self.g.rules), ([], {}))
+
     def test_what_was_spent_is_known(self):
         self.g.modern = True; self.play(rounds=1); o = self.options()[0]; money = self.g.money; renewal.do(self.g, o, strategy.load()); spent = 0
         while renewal.load()["jobs"]: spent = renewal.load()["jobs"][0]["spent"]; self.g.service(); renewal.step(self.g, strategy.load())
