@@ -601,10 +601,10 @@ class FirstLine(unittest.TestCase):
         self.start(g); q = strategy.load()["lines"]; self.assertIn(("Sawmill", "t0"), [(x["a"], x["dst"]) for x in q]); self.assertEqual(strategy.load()["goals"]["5"], ["t0"])
         g.wants = []; w2 = world.World(g); self.assertEqual([q for q in w2.routes() if q[0] == 5], [])
 
-    def test_a_line_between_towns_waits_for_full_loads_at_both_ends(self):
+    def test_a_line_between_towns_does_not_wait_until_ratings_says_so(self):
         g = Island(industries=[industry(0, "Dead mine", (80, 80))]); self.towns(g, (30, 40), (125, 110)); self.start(g); q = strategy.load()["lines"][0]
         self.assertEqual((q["src"], q["dst"], q["cargo"], q["state"]), ("t0", "t1", 0, "running")); self.assertNotIn("goals", strategy.load())
-        self.assertTrue(all(a.get("full_load") for n, a in g.posts if n == "order_station"))
+        self.assertFalse(any(a.get("full_load") for n, a in g.posts if n == "order_station"))
 
     def test_a_shared_destination_that_cannot_be_reached_does_not_stop_the_others(self):
         mine, near, far = {'id': 1, 'name': 'Mine'}, {'id': 2, 'name': 'Near'}, {'id': 3, 'name': 'Far'}; offer = lambda net: argparse.Namespace(net=net)
