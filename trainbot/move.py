@@ -39,6 +39,7 @@ ASK, AGAIN = 2, 360  # lines planned in one look; days before a refused one is l
 _watch = {}        # one Watch per move; a restarted bot begins a new one
 
 
+MOVES = True  # False: a line that runs stays where it is. Only new sources join a main line; a move that is under way is still finished or undone
 LOADED = 40  # days
 JAMMED = 120  # days a train may stand before its move goes back: jams.py clears queues at a station all lines use, and going back costs a year
 HANDOVER = 120  # days after the first delivery in which the old trains leave one by one. Then all go: while they take the cargo the last new ones never get a load
@@ -103,7 +104,7 @@ def options(c, state, years=4, say=lambda text: None):
     """[options.Option] of moves that pay back in time. Plans at most ASK lines a look."""
     import options as plugs, strategy
     m = load()
-    if open_move(m) or any(q['state'] == 'building' for q in state['lines']): return []
+    if not MOVES or open_move(m) or any(q['state'] == 'building' for q in state['lines']): return []
     world = World(c); out = []; mains = [n for n in dict.fromkeys([state.get('main'), *state.get('mains', [])]) if n is not None and line(state, n) and line(state, n)['state'] == 'running']
     todo = movable(world, state, m)[:ASK]
     for q, now in todo:

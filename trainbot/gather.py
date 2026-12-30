@@ -435,7 +435,7 @@ def step(c, state):
     """One piece of work: sell what is replaced, move the next source, or compare the lines of one cargo."""
     import strategy
     retire(c, state)
-    if not SHARE: return
+    if not SHARE or not move.MOVES: return
     if move.open_move(move.load(), True) or any(q['state'] == 'building' for q in state['lines']): return
     s = c.status(); day = strategy.day_of(s); g = load()
     if s.get('paused') or not any(r['todo'] for r in g['groups']) and all(day - g['asked'].get(k, -AGAIN) < AGAIN for k in {str(q['cargo']) for q in state['lines']}): return

@@ -68,6 +68,10 @@ class Gather(unittest.TestCase):
     def test_an_interrupted_run_goes_on_where_it_was(self):
         self.step(3); self.assertEqual(self.moved, [2]); self.phase('trial'); move._watch.clear(); self.step(); self.assertEqual((self.moved, self.wide), ([2, 3], 1))
 
+    def test_running_lines_can_be_left_where_they_are(self):
+        self.addCleanup(setattr, move, 'MOVES', move.MOVES); move.MOVES = False; self.step(4); self.assertEqual((self.moved, gather.load()['groups']), ([], []))
+        move.MOVES = True; self.step(3); self.assertEqual(self.moved, [2]); self.phase('trial'); move.MOVES = False; self.step(3); self.assertEqual(self.moved, [2])  # switched off half way: no further one begins
+
     def test_a_source_that_loses_stays_apart_with_its_figures(self):
         self.at[1, 3] = (6_000, 50_000); self.step(); r = gather.load()['groups'][0]; self.assertEqual(r['todo'], [2]); self.assertIn('5,000 a year now and 6,000', r['apart']['3']); self.assertTrue(self.said('Mine 3 stays apart'))  # 3,333 a year for the track
 

@@ -79,6 +79,11 @@ class Moving(unittest.TestCase):
         with self.assertRaises(Halt): self.g.pass_days(6)
         self.assertEqual(self.phase(), 'parking'); self.broken = 'failed'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.trains[0]['stopped']), ('undone', 'running', False))
 
+    def test_a_move_under_way_is_finished_although_no_new_one_may_begin(self):
+        self.addCleanup(setattr, move, 'MOVES', move.MOVES); self.begin(); move.MOVES = False; self.assertEqual(move.options(self.g, self.g.state), []); self.g.trains[0]['load'] = 0
+        self.g.pass_days(120); self.assertEqual(self.phase(), "trial"); self.g.pass_days(400, 80_000); self.assertEqual((self.phase(), self.old()), ('done', 'moved'))
+        self.setUp(); self.assertEqual(move.options(self.g, self.g.state), [])  # not a single one from the start
+
     def test_a_move_needs_more_trains_and_the_payback_counts_the_idle_time(self):
         o = move.options(self.g, self.g.state)[0]; self.assertAlmostEqual(o.payback, 60 / 70 + 60 / 365, places=3); self.assertIn('2 trains instead of 1', o.text)
         self.option.plan['own'] = True; self.assertAlmostEqual(move.options(self.g, self.g.state)[0].payback, 60 / 70 + 60 / 365 * (1 + 20 / 70), places=3)
