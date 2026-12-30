@@ -134,7 +134,7 @@ def do(c, option, state):
     """Start a move. The branch and its trains come first; the old line runs on until step() stops it."""
     import strategy
     m = load(); q = line(state, option.data['old']); n = max(x['id'] for x in state['lines']) + 1
-    if open_move(m, option.data.get('whole')): raise Halt('refused', 'another move is not finished yet')
+    if open_move(m, option.data.get('whole')): raise Halt('failed', 'another move is not finished yet')  # not 'refused': that would end the whole look, and other work can go on
     # On a double track old and new trains can use the old station side by side. On a single one there are no signals, so the old trains leave first.
     own = bool(option.data['option'].plan.get('own')) and not q['double']
     m['moves'].append({'old': q['id'], 'new': n, 'phase': 'building', 'now': round(option.data['now']), 'day': strategy.day_of(c.status())} | {'park': own} | ({'whole': True} if option.data.get('whole') else {})); save(m)
