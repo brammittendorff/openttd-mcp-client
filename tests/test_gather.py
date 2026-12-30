@@ -125,13 +125,15 @@ class Gather(unittest.TestCase):
         self.world.renewing = (); self.world.industries += [{'id': 21, 'name': 'Plant 21', 'tile': [0, 0], 'produces': []}]; self.world.stations = [{'id': 3, 'tile': [0, 0], 'cargo': []}]; W = {i['id']: i for i in self.world.industries}
         for i in self.world.industries: i['tile'] = [0, 0]
         self.world.routes = lambda: [(1, W[i], W[21], 300) for i in (11, 12, 13)]; self.assertTrue(gather.held(self.state, 12, 1, 21)); self.assertTrue(gather.held(self.state, 12, 1, 22)); self.assertFalse(gather.held(self.state, 12, 2, 21))
-        built, plans = [], {12: N(cargo=1, src=W[12], profit=50_000, capital=40_000, reason='near', offer=N(need=45_000, worth=40_000))}
+        built, plans = [], {12: N(cargo=1, src=W[12], profit=50_000, capital=40_000, reason='near', offer=N(need=45_000, worth=40_000, net=50_000, capital=40_000, payback=.8))}; self.world.most_loan = 300_000; self.world.year = lambda n: {'result': 100_000, 'income': 1}
         def options_(c, w, m, ids, say, most, whole=None, goal=None): self.assertEqual(goal, 3); say('Mine 3 - Plant 21: no free flat land for a station at the source'); return [o for i, o in plans.items() if i in ids]
         for m, n, v in ((hook, 'hook_options', options_), (hook, 'hook', lambda c, o, s: built.append(o.src['id'])), (strategy, 'pace', lambda *a: (0, [])), (strategy, 'fast_only', lambda w, n: w), (gather, 'model', lambda *a: 1), (strategy, 'patience', lambda w: 4)):
             old = getattr(m, n); setattr(m, n, v); self.addCleanup(setattr, m, n, old)
         self.assertTrue(gather.join(self, self.state)); self.assertEqual((built, self.wide), ([12], 1)); self.assertFalse(gather.held(self.state, 13, 1, 21))  # nowhere for a station: it may have its own line
         plans[12].offer.need = 10 ** 9; self.state['lines'][0]['id'] = 1; self.assertFalse(gather.join(self, self.state)); self.assertTrue(gather.held(self.state, 12, 1, 21)); self.assertIn('money', gather.load()['refused']['12,1,1']['how'])  # it waits for the money
-        self.day = 11; self.world.status = self.status(); plans[12].offer.need = 1; self.assertTrue(gather.join(self, self.state))
+        r = gather.load()['refused']['12,1,1']; self.assertEqual((r['need'], r['main']), (10 ** 9, 1)); self.assertIsNone(gather.saving(self.state, self.world)); g = gather.load(); g['refused']['12,1,1']['need'] = self.world.spendable + 10_000; gather.save(g)
+        self.world.status = self.status() | {'year': 1951}; self.assertLess(gather.saving(self.state, self.world)[1], strategy.SAVE); self.world.status = self.status()
+        self.day = 5; self.world.status = self.status(); self.assertFalse(gather.join(self, self.state)); self.world.spendable += 10_000; plans[12].offer.need = 1; self.assertTrue(gather.join(self, self.state))
 
     def test_a_queue_at_an_almost_empty_station_does_not_make_it_full(self):
         plan = {'stations': [{}, {'kind': 'through', 'platforms': 2, 'exit': 0, 'axis': 0, 'length': 7, 'tile': [50, 50]}], 'stats': {'distance': 200}}; w = N(trains=[{'id': i, 'stops': [2, 3], 'length': 48, 'engine': 1, 'stopped': False, 'tile': [1, 1], 'last_station': 2} for i in range(4)], engines=[{'id': 1, 'speed': 112}])

@@ -200,12 +200,31 @@ def station_at(c, tile, stations=None):
 
 def main_line(c, world, mainline, grid):
     """The Line of a data/mainline file as it lies on the map now. Raises Halt when it cannot carry others."""
-    if set(mainline['built']) != {'out', 'back'}: raise Halt('refused', 'the main line has one lane only')
+    paper = mainline.get('paper')
+    if not paper and set(mainline['built']) != {'out', 'back'}: raise Halt('refused', 'the main line has one lane only')
     st = [station_at(c, s['tile'], world.stations) for s in mainline['stations'][:2]]
     if None in st: raise Halt('refused', 'an end station of the main line is gone')
-    ids = [s['id'] for s in st]; M = tracks.line_between(tracks.Railway(grid, world.status['company'], world.stations), *ids, tracks.trains_of(*ids, world.trains))
+    ids = [s['id'] for s in st]
+    if paper: return on_paper(grid, world, mainline, st)
+    M = tracks.line_between(tracks.Railway(grid, world.status['company'], world.stations), *ids, tracks.trains_of(*ids, world.trains))
     if not M or M.single: raise Halt('refused', 'the main line is not a whole double track on the map')
     return M
+
+
+def on_paper(grid, world, mainline, ends):
+    """A single line as if its second lane lay there already, drawn on this copy of the map. mainline['paper']: the tiles that get a signal.
+    So a branch can be planned before the lane is paid for."""
+    ways = {}; signals = {tuple(t) for t in mainline['paper']}
+    for v, lane in mainline['lanes'].items():
+        ways[v] = P = []
+        for x, y, d, e, n in lane:
+            q = {'kind': 'track', 'tile': (x, y), 'track': int(tracks.TRACK[d, e]), 'd': d, 'e': e}
+            if n: q = {'kind': 'bridge', 'tile': (x, y), 'end': (int(x + tracks.DX[d] * (n + 1)), int(y + tracks.DY[d] * (n + 1))), 'span': n, 'd': d, 'e': d}
+            P.append(q)
+            for u, w in (q['tile'], q.get('end', q['tile'])):
+                if grid['type'][w, u] >> 4 in (tracks.RAIL, tracks.BRIDGE): continue  # it lies there really
+                grid['type'][w, u] = (tracks.BRIDGE if n else tracks.RAIL) << 4; grid['m1'][w, u] = world.status['company']; grid['m5'][w, u] = 0x80 if n else 1 << q['track'] | (64 if (u, w) in signals else 0)
+    return tracks.Line(ends[0]['id'], ends[1]['id'], (ends[0]['name'], ends[1]['name']), ways['out'], ways['back'], tracks.trains_of(ends[0]['id'], ends[1]['id'], world.trains))
 
 
 def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=None, goal=None):
@@ -233,7 +252,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
 
     def sites(q, cargo, load):
         def f(blocked, n):
-            kind, free, _ = planner.masks(grid, blocked); got = strategy.industry_sites(c, grid, free, kind, q, near(q), n, cargo, load, tries=120, keep=12)
+            kind, free, _ = planner.masks(grid, blocked); got = strategy.industry_sites(c, grid, free, kind, q, near(q), n, cargo, load, tries=120, keep=12, far=load, slopes=True)
             for s in got: s.town = q['name']
             return got
         return f
@@ -266,6 +285,10 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
             own = (whole or {}).get(i['id']); L = min(L, own.length) if own else L
             name = f"{i['name']} - {j['name']}"; S = plan_line(c, grid, world.status, M, rt, sites(i, cargo, True), to_b, end, span, L, own)
             if isinstance(S, str): say(f'{name}: {S}'); continue
+            if not own:  # a station farther away reaches the source with one joined tile
+                kind, free, _ = planner.masks(grid, tiles_of(S['steps']))
+                if bad := strategy.put_feet(c, {'railtype': rt, 'steps': S['steps'], 'mainline': {'lanes': {}}, 'stations': S['sites'][:1]}, kind, free, cargo, i, j): say(f'{name}: {bad}'); continue
+                S['cost'] += strategy.FOOT * ('foot' in S['sites'][0])
             r = S['summary']; far = distance(S, world.stations); S['fits'] = L = min(r['length'], L); S['room'] = room = min(r['room'], busy.room(r, speed, L, (M.b if to_b else M.a) if shared else None))
             if room < 1: say(f'{name}: {busy.full}'); continue
             o = Option(cargo, i, j, S, [o for o in economy.offers(world, rt, cargo, amount, far, r['round_trip'] / 2, lambda double: S['cost'] if double else 10 ** 9, L, room)
@@ -359,6 +382,10 @@ class Hook(Worker):
         if not self.dry:
             ids = [station_at(self.c, s['tile'])['id'] for s in self.S['sites']]; self.S['dest'] = self.S['dest'] if len(ids) == 1 else ids[1]
             self.S['stations'] = [ids[0], self.S['dest']]; self._save()
+            if self.S['sites'][0].get('foot'):
+                import strategy
+                at = self.S.get('guest'); src = next((i['id'] for i in World(self.c).industries if i['name'] == at), None); pick, self.b.pick = getattr(self.b, 'pick', None), None
+                strategy.lay_feet(self.b, {'railtype': self.S['railtype'], 'steps': self.S['steps'], 'mainline': {'lanes': {}}, 'stations': self.S['sites'][:1]}, {'id': 0, 'stations': ids[:1], 'a': at, 'b': self.S['names'][-1], 'cargo': self.S['cargo'], 'src': src, 'dst': src}); self.b.pick = pick; self._save()
         return r
 
     def guests(self, vehicles, known=None):
@@ -406,7 +433,9 @@ class Hook(Worker):
 
     def drop(self):
         if self.guests(self.c.vehicles()): raise Halt('refused', 'this line has trains in a depot; they are never sold by the bot, so the branch stays. Sell them yourself first')
-        return super().drop()
+        r = super().drop(); foot = self.S['sites'][0].get('foot')
+        if foot and not self.dry and self.b._tile(foot)[0] >> 4 == 5 and any(s['id'] == self.S['stations'][0] for s in self.c.stations()): self.b._post({'name': 'clear', 'args': {'tile': list(foot)}})  # its joined tile
+        return r
 
 
 def towns(c, line):
