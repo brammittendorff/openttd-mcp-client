@@ -448,7 +448,7 @@ def step(c, state):
         if not r.get('wide'): r['wide'] = True; save(g); widen(c, state, main, w.log); return
         for n in list(r['todo']):
             q = move.line(state, n)
-            if q['id'] in move.busy(): continue  # on trial: it may still go back
+            if q['id'] in move.busy() or move.young(world, q): continue  # on trial: it may still go back; or its real result is not known yet
             if why := fit(world, q) if there(world, q) else f"{q['a']} has closed":
                 if q['state'] not in ('running', 'building') or not there(world, q): r['todo'].remove(n); r['apart'][str(n)] = why; save(g); w.log(f"{q['a']} stays apart: {why}")
                 continue

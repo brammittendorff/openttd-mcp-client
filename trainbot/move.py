@@ -76,6 +76,12 @@ def earns(world, q):
     return sum(v['profit_last'] for v in full) * len(vs) / len(full) if full else q['expected']
 
 
+def young(world, q):
+    """Has a train of this line not run all of last year? Then nobody knows what the line earns, and earns() is far too low for one that has just grown:
+    55,657 a year was assumed for a mine that had made 107,043, and it was moved to a place where it earned less."""
+    return any(v['age'] < 365 + 31 * (world.status['month'] - 1) + world.status['day'] for v in trains(world, q))
+
+
 def movable(world, state, m):
     """Lines worth planning, most left-behind cargo first: [(line, earns now)]."""
     import strategy
@@ -83,7 +89,7 @@ def movable(world, state, m):
     gone = {q['old'] for q in m['moves']}
     for q in state['lines']:
         if q['state'] != 'running' or q.get('trouble') or q.get('settle') or q['id'] in getattr(world, 'renewing', ()): continue
-        if q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q): continue
+        if q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q) or young(world, q): continue
         if day - m['asked'].get(str(q['id']), -AGAIN) < AGAIN: continue
         made, carried = next(((n, k) for g, n, k in here[q['src']]['produces'] if g == q['cargo']), (0, 0))
         if made: out.append((made - carried, q, earns(world, q)))

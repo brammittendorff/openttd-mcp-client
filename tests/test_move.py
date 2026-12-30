@@ -79,6 +79,9 @@ class Moving(unittest.TestCase):
         with self.assertRaises(Halt): self.g.pass_days(6)
         self.assertEqual(self.phase(), 'parking'); self.broken = 'failed'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.trains[0]['stopped']), ('undone', 'running', False))
 
+    def test_a_line_with_new_trains_is_not_judged_yet(self):
+        self.assertEqual(len(move.options(self.g, self.g.state)), 1); self.setUp(); self.g.trains.append(dict(self.g.trains[0], id=5, age=200, profit_last=0)); self.assertEqual(move.options(self.g, self.g.state), [])
+
     def test_a_second_move_at_the_same_look_does_not_stop_the_other_work(self):
         from builder import off
         o = move.options(self.g, self.g.state)[0]; self.begin(); n = len(move.load()['moves'])
