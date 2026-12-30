@@ -562,10 +562,10 @@ def open_line(world, choice, state):
 
 
 def orders(line, plan):
-    """Wait for a full load at the first station (not in a town, where people wait at both ends), pass the depot for service, unload at the other end."""
-    a, z = line['stations']; full = {} if isinstance(line['src'], str) else {'full_load': True}
+    """Wait for a full load at the first station, pass the depot for service, unload at the other end. Between towns the trains wait only where ratings.py found that it pays."""
+    a, z = line['stations']; full, end = ({'full_load': True} if i in (line.get('waits', []) if isinstance(line['src'], str) else [a]) else {} for i in (a, z))
     service = [] if cut_off(plan) else [{'name': 'order_service', 'args': {'tile': plan['stations'][0].get('service') or plan['stations'][0]['depot']}}]
-    return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z}}]
+    return [{'name': 'order_station', 'args': {'station': a} | full}, *service, {'name': 'order_station', 'args': {'station': z} | end}]
 
 
 def keep_single(line, reason, state):

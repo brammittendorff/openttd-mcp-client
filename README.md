@@ -167,6 +167,8 @@ often than it shrinks. A line where a 112 km/h train always loads stops at 69%: 
 a faster engine, or a train of less than three years old. The bot keeps an average of every source, says once a year why one stays under 75%, and buys
 a statue when the extra cargo of all its stations in that town pays it back. Where none loads for long or a heap lies it
 first makes the trains as long as the platforms allow, and adds trains when both stations can handle more; a line with one train then gets its second lane. A town whose stations are too small to earn the statue back gets none, so those sources stay below 70%.
+Between towns trains normally leave with whoever is there; where a train fills before the next ones come, it gets the order to wait for a full load,
+so that one is loading most of the time (this needs a client built from the present source).
 It looks on every round: a rating that falls 8 points within 45 days, or a heap below 50% where nobody loads, sounds an alarm in the log and the line
 is checked for jams at once. Half a year after a remedy the log says what was expected and what came of it; one that did too little is not repeated there.
 Once a year one line sums up all sources. The aim is 80%, where industries grow most. `data/ratings.json` is its memory.

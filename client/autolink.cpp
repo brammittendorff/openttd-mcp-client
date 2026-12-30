@@ -340,6 +340,19 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 		if (a.value("full_load", false)) o.SetLoadType(OrderLoadType::FullLoadAny);
 		return Run<Commands::InsertOrder>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()), o);
 	}
+	if (name == "order_load") {
+		/* Wait for a full load at this station, or leave with what there is. Counts for all trains that share the orders. */
+		const Vehicle *v = Vehicle::GetIfValid(veh());
+		if (v == nullptr || v->owner != _local_company) throw std::runtime_error("no train of ours");
+		VehicleOrderID n = 0;
+		for (const Order &o : v->Orders()) {
+			if (o.IsType(OT_GOTO_STATION) && o.GetDestination() == StationID{a.at("station").get<uint16_t>()}) {
+				return Run<Commands::ModifyOrder>(test, veh(), n, MOF_LOAD, static_cast<uint16_t>(a.at("full").get<bool>() ? OrderLoadType::FullLoadAny : OrderLoadType::LoadIfPossible));
+			}
+			++n;
+		}
+		throw std::runtime_error("the train does not go there");
+	}
 	if (name == "timetable") {
 		/* One order's wait or travel time in ticks; 0 clears it. */
 		return Run<Commands::ChangeTimetable>(test, veh(), static_cast<VehicleOrderID>(a.at("position").get<uint8_t>()),

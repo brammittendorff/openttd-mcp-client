@@ -302,7 +302,7 @@ def more_trains(world, state, found, why):
     for both in by_line(found, 'trains').values():
         s = both[0]; say = why.setdefault(s.station, []).append
         if s.bunched: say('it has trains enough, but they run in a bunch')
-        q = s.line; f = config.DATA / f"line_{q['id']}.json"
+        q = s.line; town = isinstance(q['src'], str); f = config.DATA / f"line_{q['id']}.json"
         if q.get('no_double'): say('there is no room for a second lane, so it keeps one train')
         if content(s) or q.get('no_double') or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
         if today - max([q.get('added', 0), *q.get('adds', [])]) < s.trip or not jams.advice(q['id'], line=q)['add_trains'] or strategy.stuck(world, q): continue  # the last ones must show first what they do
@@ -312,6 +312,7 @@ def more_trains(world, state, found, why):
             if sid not in ends_: continue
             line, which, at = ends_[sid]; use = stations.fullness(world, sid, line, which, at, all_.get(str(sid), {}).get('meter')); limit = min(limit, int((stations.WARN - use['full']) * use['can'] * s.trip / 30.4))
         best, tried = None, None
+        if town and q.get('waits'): limit = min(limit, int(min(fills(e, s.load, s.trip, e.rating) for e in both if e.station in q['waits'])) - s.trains)
         if limit < 1: say('no more trains fit on its line and stations')
         for o in economy.offers(strategy.fast_only(world, least), plan['railtype'], q['cargo'], s.made, s.distance, s.distance * 1.15, lambda double: 0, strategy.fits(q, plan, state), 1, rated=.75) if limit > 0 else ():
             load = o.wagons * o.wagon['capacity']; trip = trip_days(s.distance, o.engine['speed'])
@@ -366,14 +367,15 @@ def days(world, a, e, g, n):
     return a.distance * 1.1 / (economy.TILES_A_DAY * .9) * (1 / max(1, .85 * flat + .15 * up) + 1 / e['speed']) + 8
 
 
-def model(s, trains, load, trip):
+def model(s, trains, load, trip, waits=None):
     """The rating in percent that so many trains would give on paper, and units a year they can take.
 
     Trains that wait for a full load: the part of the time that nobody loads follows from how much of their capacity the source needs. With one
-    train that needs half of it, half the time; with one train more than it takes, never. Between towns nobody waits, so the time between two trains counts."""
-    town = isinstance(s.line['src'], str); room = s.real * trains * load * 365 / trip; fixed = s.speed + s.age + STATUE * s.statue; percent = 60
+    train that needs half of it, half the time; with one train more than it takes, never. Between towns nobody waits unless told to (`waits`), and
+    then the spare time is shared by both ends. Without waiting the time between two trains counts."""
+    town = isinstance(s.line['src'], str); waits = s.station in s.line.get('waits', []) if waits is None else waits; room = s.real * trains * load * 365 / trip; fixed = s.speed + s.age + STATUE * s.statue; percent = 60
     for _ in range(30):
-        used = s.made * 12 * percent / 100 / max(room, 1); there = 0 if town or used >= 1 else min(1, trains * (1 - used))
+        used = s.made * 12 * percent / 100 / max(room, 1); there = 0 if town and not waits or used >= 1 else min(1, trains * (1 - used) / (1 + town))
         points = fixed + there * 130 + (1 - there) * pickup_mean(trip / trains / s.real) + (40 if used < .9 else min(s.waiting, 10))
         percent += .5 * (min(100, points / 2.55) - percent)
     return percent, room
@@ -391,6 +393,32 @@ def better(all_, trains, load, trip):
     return money, rows
 
 
+def fills(s, load, trip, percent):
+    """So many trains find a full load at this station one after the other, with two more that stand at its platforms."""
+    return s.made * percent / 100 / 30.4 / load * trip + 2
+
+
+def waiting(c, world, state, found, why):
+    """Between towns trains leave with whoever is there, so most of the time nobody loads and the rating stays near 50%. Where a train fills
+    before the next ones come it may as well wait for that: it costs nothing but some time of the passengers."""
+    from options import Option
+    out, used = [], [i for q in state['lines'] if q['state'] == 'running' for i in q.get('stations') or []]
+    for both in by_line(found, 'waiting').values():
+        q, gain, rows = both[0].line, 0, []
+        if not isinstance(q['src'], str) or not q['double'] or q['id'] in world.renewing or q.get('settle') or q.get('adding'): continue
+        for s in both:
+            if s.station in q.get('waits', []) or used.count(s.station) > 1 or s.rating >= AIM: continue
+            percent = min(100, s.rating + max(0, model(s, s.trains, s.load, s.trip, True)[0] - model(s, s.trains, s.load, s.trip)[0])); was = s.carried(s.rating)
+            if s.made <= 0 or s.trains > fills(s, s.load, s.trip, percent): why.setdefault(s.station, []).append('too few people come to let its trains wait for a full load'); continue
+            late = 30.4 * s.load / (s.made * percent / 100) / 2; pay = lambda units, days: economy.income(s.cargo_row, units, s.distance, days)
+            more = pay(SURE * max(0, s.carried(percent) - was), s.trip / 2 + late) + pay(was, s.trip / 2 + late) - pay(was, s.trip / 2)
+            if more > 0 and percent > s.rating + 2: gain += more; rows.append([s.station, s.rating, percent])
+        one = next((v for v in world.trains if v['stops'] == q['stations']), None)
+        if not rows or not one or not c.cmd('order_load', {'vehicle': one['id'], 'station': rows[0][0], 'full': True}, test=True).get('ok'): continue  # an older client does not know this
+        out.append(Option('waiting', f"{q['a']} - {q['b']}: its trains wait for a full load at {' and '.join(s.name for s in both if s.station in [i for i, *_ in rows])}, for about {rows[0][2]:.0f}% instead of {rows[0][1]:.0f}%", 0, gain, 30, 'ratings', {'line': q['id'], 'expect': rows}))
+    return out
+
+
 def by_line(found, kind):
     """{line id: its loading ends, the poorest first} for lines whose trains need something."""
     n, out = notes(), {}
@@ -405,7 +433,7 @@ def options(c, state, years=4):
     from world import World
     import jams
     world = World(c); today, found, why = day_of(world.status), sources(c, world, state), {}; known = [s for s in found if s.seen >= KNOWN]; judge(found, today, jams.renewing())
-    out = statues(c, world, found, why) + longer(c, world, state, found, why) + more_trains(world, state, found, why)
+    out = statues(c, world, found, why) + waiting(c, world, state, found, why) + longer(c, world, state, found, why) + more_trains(world, state, found, why)
     # Under GOAL all that pays is good; from there to AIM only what pays back in half the time.
     out = [o for o in out if o.payback < years * (1 if min(b for _, b, _ in o.data['expect']) < GOAL else .5)]
     for o in out:
@@ -418,7 +446,7 @@ def do(c, option, state):
     import renewal, strategy
     from world import World
     world = World(c); today, found = day_of(world.status), {s.station: s for s in sources(c, world, state)}
-    spent = strategy.add_trains(c, option, state) if option.kind == 'trains' else renewal.do(c, option, state) if option.kind == 'better trains' else statue(c, option, world)
+    spent = strategy.add_trains(c, option, state) if option.kind == 'trains' else renewal.do(c, option, state) if option.kind == 'better trains' else wait(c, option, state, world) if option.kind == 'waiting' else statue(c, option, world)
     n = notes()
     for sid, before, expected in option.data['expect']:
         if sid not in found: continue
@@ -426,6 +454,19 @@ def do(c, option, state):
         # The rating moves for a month, and what was seen before says nothing about after.
         if m := n.get('seen', {}).get(str(sid)): m.update({'days': 0, 'from': today + 45, 'day': today + 45} | ({'rating': expected} if option.kind == 'statue' else {}))
     keep(n); return spent
+
+
+def wait(c, option, state, world):
+    import strategy
+    q = next(q for q in state['lines'] if q['id'] == option.data['line']); b = strategy.crew(c, 1_000, world.reserve); ids = [i for i, *_ in option.data['expect']]
+    q['waits'] = sorted({*q.get('waits', []), *ids}); strategy.save(state)  # first, so that a new train gets the same orders
+    for v in world.trains:
+        for i in ids if v['stops'] == q['stations'] else ():
+            a = {'vehicle': v['id'], 'station': i, 'full': True}
+            if not c.cmd('order_load', a, test=True).get('ok'): continue  # it shares its orders with one that was told already
+            r = b._post({'name': 'order_load', 'args': a})
+            if not r.get('ok') or not b._wait(lambda: not c.cmd('order_load', a, test=True).get('ok')): raise Halt('uncertain', f"the orders of train {v['id']} did not change")
+    return 0
 
 
 def statue(c, option, world):

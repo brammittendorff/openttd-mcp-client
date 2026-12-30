@@ -191,6 +191,33 @@ class Remedies(Base):
         state["lines"][0]["no_double"] = True; self.assertEqual(self.trains(g, state), [])
 
 
+class Waiting(Base):
+    def ends(self, g, state, trains, made):
+        out = [Explain.source(self, trains=trains, rating=50, made=n, heap=15, loading=.2, speed=10, load=40, trip=90) for n in made]
+        for s, i in zip(out, (7, 8)): s.station, s.line = i, state["lines"][0]
+        return out
+
+    def test_trains_between_towns_wait_where_a_load_comes_in_time(self):
+        import strategy
+        g, state = Valley(), self.line(src="t3", dst="t4"); told = {}; real = g.cmd; w_ = world.World(g); q = state["lines"][0]
+        def cmd(name, a, test=True):
+            if name != "order_load": return real(name, a, test)
+            if told.get(a["station"]): return {"ok": False, "error": "unknown"}  # shared by all trains
+            if not test: told[a["station"]] = a["full"]; g.today[2] += 1
+            return {"ok": True, "cost": 0, "posted": not test}
+        g.cmd = cmd; o, = r.waiting(g, w_, state, self.ends(g, state, 3, (25, 20)), {}); self.assertEqual([e[0] for e in o.data["expect"]], [7, 8]); self.assertGreater(o.gain, 0); self.assertGreater(o.data["expect"][0][2], 65)
+        self.assertEqual(r.wait(g, o, state, w_), 0); self.assertEqual((told, q["waits"]), ({7: True, 8: True}, [7, 8])); self.assertEqual(r.waiting(g, w_, state, self.ends(g, state, 3, (25, 20)), {}), [])
+        plan = {"stations": [{"depot": [1, 1]}] * 2, "mainline": {}}; old, strategy.cut_off = strategy.cut_off, lambda p: False
+        try: self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q, plan)], [True, None, True]); q["waits"] = [8]; self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q, plan)], [None, None, True]); self.assertEqual([p["args"].get("full_load") for p in strategy.orders(q | {"src": 0}, plan)], [True, None, None])
+        finally: strategy.cut_off = old
+
+    def test_not_where_trains_would_queue_or_the_client_cannot(self):
+        g, state, why = Valley(), self.line(src="t3", dst="t4"), {}; w_ = world.World(g); real = g.cmd
+        g.cmd = lambda name, a, test=True: {"ok": True, "cost": 0} if name == "order_load" else real(name, a, test)
+        o, = r.waiting(g, w_, state, self.ends(g, state, 4, (45, 10)), why); self.assertEqual([e[0] for e in o.data["expect"]], [7]); self.assertIn("too few people", why[8][0])
+        g.cmd = lambda name, a, test=True: {"ok": False, "error": "unknown command"} if name == "order_load" else real(name, a, test); self.assertEqual(r.waiting(g, w_, state, self.ends(g, state, 3, (25, 20)), {}), [])
+
+
 class House(Base):
     def test_no_statue_that_takes_a_house_a_station_needs(self):
         class Game:
