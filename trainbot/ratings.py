@@ -278,7 +278,7 @@ def back(c, world, state, found):
 def open_to(n, s, kind):
     """May this kind of work on the trains be done for the source? Not while the last one must still show what it does, nor when it failed there.
     Where the trains can take less than SHORT of what the source should give, one step more cannot be too much: that waits for a round trip only."""
-    if s.capacity() < SHORT * s.made * 12 * GOAL / 100 and (kind == 'trains' or f'{s.station} {kind}' not in n.get('failed', {})): return not any(t['station'] == s.station and n.get('today', 0) - t['day'] < s.trip for t in n.get('tried', []))
+    if economy.cover(s.capacity(), s.made) < SHORT and (kind == 'trains' or f'{s.station} {kind}' not in n.get('failed', {})): return not any(t['station'] == s.station and n.get('today', 0) - t['day'] < s.trip for t in n.get('tried', []))
     return f'{s.station} {kind}' not in n.get('failed', {}) and not any(t['station'] == s.station and t['kind'] not in ('statue', 'waiting') for t in n.get('tried', []))
 
 
