@@ -6,6 +6,7 @@ import test_strategy as base  # sets the settings for a throwaway data folder
 from test_strategy import Island, engine, industry, wagon
 
 import config
+import economy
 import options
 import renewal
 import routes
@@ -199,6 +200,13 @@ class Renewal(unittest.TestCase):
         s["cargo"] = [[1, 0, 70, 0]]; a = renewal.Line(w, q, specs, 0); s["cargo"] = [[1, 2000, 40, 0]]; b = renewal.Line(w, q, specs, 0); e, g, n = a.usual
         self.assertEqual(a.pace(.5), 1); self.assertLess(b.pace(.5), 1); self.assertAlmostEqual(a.net(e, g, n, .5), b.net(e, g, n, .5), delta=abs(a.net(e, g, n, .5)) * .05 + 50)
         self.assertGreater(b.net(e, g, 2 * n, .5) - b.net(e, g, n, .5), a.net(e, g, 2 * n, .5) - a.net(e, g, n, .5))
+
+    def test_a_line_between_towns_is_judged_by_its_people_and_keeps_the_trains_it_needs(self):
+        g = self.g; state = strategy.load(); q = state["lines"][0]; mine = renewal.look(g, world.World(g), state)[0]; q["src"] = "t1"
+        f = config.DATA / "line_1.json"; plan = json.loads(f.read_text(encoding="utf-8")); f.write_text(json.dumps(plan | {"supply": 5000}), encoding="utf-8")
+        a = renewal.look(g, world.World(g), state)[0]; self.assertEqual(a.made, 5000); self.assertEqual(a.cargo["payment"], 2 * mine.cargo["payment"])  # both ends load
+        k = len(a.trains); self.assertGreater(a.net(*a.usual, 1), a.net(*a.usual, 1, k - 1)); self.assertFalse(a.enough(*a.usual, k - 1)); self.assertTrue(a.enough(*a.usual, k))  # with nobody to carry, the fewest trains always won
+        self.assertLess(economy.cover(renewal.takes(a.world, a.cargo, *a.usual, k, a.distance), a.made), 1); self.assertEqual(economy.cover(900, 100), 1)
 
     def test_longer_trains_do_the_work_with_fewer(self):
         renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; k = o.data["todo"]["1"]["trains"]; self.assertLess(k, self.n); had, self.n = self.n, k

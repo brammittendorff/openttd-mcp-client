@@ -77,19 +77,31 @@ def worn(v):
 def usable(e, railtype): return bool(e['railtypes'] & (1 << railtype | (1 if railtype == ELECTRIC else 0)))  # the old trains also run under the wire
 
 
-def yearly(world, cargo, e, wagon, n, k, distance, made, pace=1):
-    """(income, running costs) a year of k equal trains on a line, with the same assumptions as economy.offers. pace: how many of the calculated trips they really make."""
+def rides(world, cargo, e, wagon, n, distance):
+    """(days for a round, days loaded) of a train with n wagons; None when it cannot get up the hills."""
     heads = 2 if e['dual'] else 1; load = wagon['capacity']; weigh = e['weight'] * heads
     full = wagon['weight'] + load * cargo['weight'] / 16 * (world.limits.get('freight_weight', 1) if cargo['freight'] else 1)
     e = dict(e, speed=min(e['speed'], wagon['speed'] or e['speed'])); slope = world.limits['slope']; tonnes = weigh + n * full
     up, flat = economy.speed_on(e, tonnes, min(tonnes, weigh + full), slope), economy.speed_on(e, tonnes, 0, slope)
-    if up < min(20, e['speed'] / 3): return 0, k * (e['running'] + n * wagon['running'])
+    if up < min(20, e['speed'] / 3): return None
     tiles = distance * 1.1; there = tiles / (economy.TILES_A_DAY * (.85 * flat + .15 * up) * .9); back = tiles / (economy.TILES_A_DAY * e['speed'] * .9)
     if world.limits['breakdowns']: slow = 1 + (100 - e['reliability']) / 400; there *= slow; back *= slow
-    trip = there + back + 8; away = max(0, trip / k - 4)
+    return there + back + 8, there
+
+
+def takes(world, cargo, e, wagon, n, k, distance):
+    """Units a year that k such trains can carry."""
+    r = rides(world, cargo, e, wagon, n, distance); return k * n * wagon['capacity'] * 365 / r[0] if r else 0
+
+
+def yearly(world, cargo, e, wagon, n, k, distance, made, pace=1):
+    """(income, running costs) a year of k equal trains on a line, with the same assumptions as economy.offers. pace: how many of the calculated trips they really make."""
+    costs = k * (e['running'] + n * wagon['running']); r = rides(world, cargo, e, wagon, n, distance)
+    if not r: return 0, costs
+    trip, there = r; e = dict(e, speed=min(e['speed'], wagon['speed'] or e['speed'])); away = max(0, trip / k - 4)
     rating = min(.95, max(.25, .75 - .0045 * away) + min(43, max(0, e['speed'] - 85) / 4) / 255)
-    carried = min(k * n * load * 365 / trip * pace, made * 12 * rating)
-    return economy.income(cargo, carried, distance, there + 4), k * (e['running'] + n * wagon['running'])
+    carried = min(k * n * wagon['capacity'] * 365 / trip * pace, made * 12 * rating)
+    return economy.income(cargo, carried, distance, there + 4), costs
 
 
 def speeds(world, cargo, e, g, n):
@@ -98,12 +110,14 @@ def speeds(world, cargo, e, g, n):
     return economy.speed_on(e, tonnes, 0, world.limits['slope']), economy.speed_on(e, tonnes, own + (n + 1) // 2 * full, world.limits['slope'])
 
 
-def fills(trains, n0, n, load, a_day, heap, before, after):
+def fills(trains, n0, n, load, a_day, heap, before, after, meets=0):
     """Is a longer train sure enough to do good? In 1951 one steam train with 12 instead of 4 oil wagons brought a rating of 68 down to 35%, where paper
     promised 89 (of 46 such cases 36 became worse, from 64 to 49% on average): it takes months to fill, crawls up the hills and is away all that time. So
     only for a line with more trains, a step at a time, only what fills soon at the rating of today (a_day; None: it does not wait for a full load) or
-    from a heap that lies there, and only when the engine is as fast with it. before, after: speeds(). ratings.py asks this too."""
-    return trains > 1 and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
+    from a heap that lies there, and only when the engine is as fast with it. before, after: speeds(). ratings.py asks this too, and knows meets: units that gather until the next train comes. When
+    that is more than the longer train takes, it finds its load there and waits for nothing, so then a line with one train may have it as well."""
+    there = meets and (load <= .8 * meets or load <= heap)
+    return (trains > 1 or there) and (n <= MORE * n0 or n <= n0 + 1) and (a_day is None or load <= FILL * a_day or heap >= 2 * load or there) and after[0] >= .97 * before[0] and after[1] >= .9 * before[1] > 0
 
 
 class Line:
@@ -117,6 +131,8 @@ class Line:
         self.paces, self.short = {}, lies if lies >= 3 * full > 0 else None
         src = next((i for i in world.industries if i['id'] == q['src']), None)
         self.made = next((p[1] for p in src['produces'] if p[0] == q['cargo']), 0) if src else 0
+        if isinstance(q['src'], str):  # between towns: both ends load, so every trip is paid twice. Without this the cheapest and fewest trains always won
+            self.made = self.plan.get('supply') or 0; self.cargo = self.cargo | {'payment': 2 * self.cargo['payment']}
         if src and src.get('turns'): self.made = usual(src, q['cargo'])  # a factory works in batches: one good month says nothing
 
     def make(self, v):
@@ -214,6 +230,7 @@ class Line:
     def enough(self, e, g, n, k):
         """Can k such trains do with fewer what all of them do now, with room to spare? Without it no train waits at the source, its rating falls and with it the cargo."""
         if k >= len(self.trains): return True
+        if self.made and economy.cover(takes(self.world, self.cargo, e, g, n, k, self.distance), self.made) < 1: return False
         can = lambda *t: yearly(self.world, self.cargo, *t, self.distance, 10 ** 9)[0]; now = can(*self.usual, len(self.trains))
         return can(e, g, n, k) >= min(now, SPARE * yearly(self.world, self.cargo, e, g, n, k, self.distance, self.made)[0]) if self.short is None else can(e, g, n, k) >= now
 

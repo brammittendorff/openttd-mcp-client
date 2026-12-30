@@ -599,9 +599,18 @@ class FirstLine(unittest.TestCase):
     def test_no_room_for_the_second_lane_keeps_the_single_line(self):
         g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         x, y = json.loads((config.DATA / "mainline_1.json").read_text())["lanes"]["back"][20][:2]; g.row(x, y)[0] = 0x30  # a house
+        near, strategy.planner.second_lane = strategy.planner.second_lane, lambda *a, **k: None; self.addCleanup(setattr, strategy.planner, "second_lane", near)
         old = g.cmd; g.cmd = lambda n, a, test=True: {"ok": False, "cost": 0, "error": "house in the way"} if [x, y] in (list(a.get("tile", ())), list(a.get("end", ()))) else old(n, a, test)
         strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]
-        self.assertEqual((q["state"], q["double"], q["trains"], q["no_double"]), ("running", False, 1, True))
+        self.assertEqual((q["state"], q["double"], q["trains"], q["no_double"]), ("running", False, 1, strategy.day_of(world.World(g).status))); self.assertTrue(strategy.no_lane(world.World(g), q))
+
+    def test_the_second_lane_goes_around_a_house(self):
+        g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
+        x, y = json.loads((config.DATA / "mainline_1.json").read_text())["lanes"]["back"][20][:2]; g.row(x, y)[0] = 0x30
+        old = g.cmd; g.cmd = lambda n, a, test=True: {"ok": False, "cost": 0, "error": "house in the way"} if [x, y] in (list(a.get("tile", ())), list(a.get("end", ()))) else old(n, a, test)
+        strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"][0]; self.assertEqual((q["state"], q["double"], "no_double" in q), ("running", True, False))
+        main, plan = (json.loads((config.DATA / f"{k}_1.json").read_text()) for k in ("mainline", "line")); self.assertNotIn([x, y], [p[:2] for p in main["lanes"]["back"]]); self.assertEqual(main["lanes"]["back"], plan["mainline"]["lanes"]["back"])
+        b = strategy.crew(g, 0, 0); b.use(plan); self.assertEqual([s for s in plan["steps"] if s["name"] == "track" and not b.exists(s)], [])
 
     def test_saves_a_little_for_a_much_better_line(self):
         g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)]), industry(5, "Bad mine", (100, 140), [(1, 30, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
