@@ -72,6 +72,7 @@ class Jams(unittest.TestCase):
         self.addCleanup(setattr, strategy, 'renews', strategy.renews); strategy.renews = lambda state: False  # what is sold: test_workless.py
         self.dir = Path(tempfile.mkdtemp()); self.old = config.DATA, config.STOP, jams.crew, jams.repair, jams.w.log, config.SERVER, config.COMPANY
         config.DATA, config.STOP = self.dir, self.dir / 'STOP'; self.said = []; self.fixed = None; config.SERVER, config.COMPANY = '127.0.0.1:1', 1; self.land = Land(); self.addCleanup(setattr, routes, 'look', routes.look); routes.look = lambda c: self.land
+        self.addCleanup(setattr, jams, 'HOLD', jams.HOLD)
         jams.crew = Post; jams.repair = lambda c, line, state: self.fixed; jams.w.log = lambda *a: self.said.append(' '.join(map(str, a)))
         self.g = Game(); self.line = {'id': 1, 'state': 'running', 'double': True, 'stations': [1, 2], 'cargo': 1, 'src': 5, 'dst': 6, 'a': 'Mine', 'b': 'Plant'}
         self.state = {'lines': [self.line]}
@@ -278,7 +279,14 @@ class Jams(unittest.TestCase):
         (self.dir / 'stations.json').write_text(json.dumps({'1': {'job': {'before': site | {'tile': [10, 10]}, 'after': site}}})); self.assertEqual(jams.rebuilt(plan), {(10, 10), (90, 10)})
 
     # -- spacing
+    def test_a_bunch_is_left_alone_and_who_was_held_back_drives_on(self):
+        for i in range(1, 13): self.g.train(i, [70 - 2 * i, 10], speed=20 + i)
+        self.g.waiting = 395; self.assertEqual(self.days(60), []); self.assertEqual(self.g.sent, [])
+        self.g.trains[3].update(stopped=True, in_depot=True, order=1, tile=[12, 12]); m = jams.load(); m['held'] = {'3': {'line': 1, 'since': 0}}; m['spacing']['1']['on'] = 1; jams.save(m)
+        self.days(20); self.assertFalse(self.g.trains[3]['stopped']); self.assertEqual(jams.load()['held'], {})
+
     def test_bunch_is_seen_although_nobody_stands_still(self):
+        jams.HOLD = True
         for i in range(1, 13): self.g.train(i, [70 - 2 * i, 10], speed=20 + i)
         self.days(12); self.g.waiting = 395; found = self.days(27); self.assertEqual(found[0]['lines'], [1]); self.assertFalse(jams.advice(1)['add_trains']); self.assertTrue(any('one bunch' in s for s in self.said))
         # They load and leave: the first goes, the next ones wait in the depot, each starts a while after the one before.
@@ -292,6 +300,18 @@ class Jams(unittest.TestCase):
                 if v['stopped'] is False and v['in_depot']: v.update(in_depot=False, order=2, tile=[60, 10], speed=90); starts.append(self.g.tick // DAY)
         self.assertEqual(self.names().count('to_depot'), 3); self.assertEqual(len(starts), 3); self.assertGreaterEqual(min(b - a for a, b in zip(starts, starts[1:])), 4); self.assertEqual(jams.load()['held'], {})
 
+    def test_holding_trains_back_never_makes_the_round_longer(self):
+        plan = json.loads((self.dir / 'line_1.json').read_text(encoding='utf-8')); straight = jams.trip(self.line, [80]); plan['stats']['distance'] = 300
+        plan['mainline'] = {'lanes': {'out': [[0, 0, 0, 1, 0]] * 400}}; plan['stations'] = [{'length': 5, 'depot': [13, 10]}] * 2; (self.dir / 'line_1.json').write_text(json.dumps(plan))
+        self.assertAlmostEqual(jams.way(plan), 217); self.assertGreater(jams.trip(self.line, [80]), straight)  # 400 diagonal pieces are 200 tiles
+        for i in range(1, 5): self.g.train(i, [12, 12], order=1, load=60, last_station=1)
+        for i in range(1, 5): self.g.trains[i].update(stopped=True, in_depot=True)
+        m = {'spacing': {'1': {'on': 1, 'last': 0, 'seen': [], 'slow': {}}}, 'speeds': {'7': 80}, 'held': {str(i): {'line': 1, 'since': i} for i in range(1, 5)}}; starts = []
+        for day in range(400, 700):
+            V = {v['id']: v for v in self.g.vehicles()}; n = self.names().count('start_stop'); jams.gaps(self.g, m, V, self.state, day * DAY)
+            if self.names().count('start_stop') > n: starts.append(day)
+        drive = 2 * 217 / (.036 * 80 * .9) + 8; self.assertEqual(len(starts), 4); self.assertLessEqual(4 * (starts[1] - starts[0]), drive + 4)
+
     def test_spread_trains_or_no_cargo_are_no_bunch(self):
         for i in range(1, 13): self.g.train(i, [10 + 12 * (i % 6), 10], order=2 * (i > 6), speed=60)
         self.g.waiting = 395; self.assertEqual(self.days(60), [])
@@ -299,6 +319,7 @@ class Jams(unittest.TestCase):
         self.g.waiting = 20; self.assertEqual(self.days(60), []); self.assertEqual(self.g.sent, [])
 
     def test_a_bunch_at_a_small_source_but_not_on_a_single_line(self):
+        jams.HOLD = True
         [self.g.train(i, [70 - 2 * i, 10], speed=60) for i in range(1, 6)]; self.g.waiting = 40; self.line.update(double=False, loops=[[30, 40]])
         self.days(60); self.assertFalse(jams.load().get("spacing", {}).get("1", {}).get("on"))  # there trains wait for each other: holding one back helps nobody
         self.line.update(double=True); self.days(60); self.assertTrue(jams.load()["spacing"]["1"]["on"])

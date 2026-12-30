@@ -29,6 +29,7 @@ AGAIN = 3 * 365              # a jam at the same place within this time is a pat
 SAMPLES, OFTEN = 10, 7       # looks remembered, and how many of them must show a bunch
 HURRY = 3                    # as OFTEN, for a line whose rating falls fast
 HELD_UP = 4                  # of those looks: at the others the trains behind a slow engine are loading
+HOLD = False                 # hold trains of a bunch back to spread them? In a test game the company earned a quarter less with it
 BUNCH, SPREAD = .5, .3       # largest part of the round without a train: above it they run in a bunch, below it they are spread again
 ASTRAY, RETRY = 60, 30       # days lost before a train goes to a depot; days between two tries for one lost train
 MISSING = 30                 # more missing pieces than this is no damage but a changed line: hands off
@@ -378,6 +379,12 @@ def renewing():
 def crew_of(line, V): return [v for v in V.values() if v['stops'] == line['stations'] and not v['stopped'] and not (v['to_depot'] and str(v['id']) in load().get('parked', {}))]
 
 
+def way(plan):
+    """Tiles a train drives from one end to the other. A diagonal piece is half a tile, so this can be a third less than the distance that is paid for."""
+    out = plan.get('mainline', {}).get('lanes', {}).get('out')
+    return sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in out) + 2 * plan['stations'][0]['length'] + 7 if out else plan['stats']['distance']
+
+
 def supported(c, line, V):
     """How many trains the source fills: one more than it takes to carry what it makes, so that one is always loading.
     A single track carries one train at a time, so there it is one on the way and one that loads."""
@@ -388,8 +395,7 @@ def supported(c, line, V):
     if at.get('turns'):  # a factory works in batches: one month says nothing, its year does
         import world
         made = max(made, world.usual(at, line['cargo']))
-    plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); out = plan.get('mainline', {}).get('lanes', {}).get('out')
-    tiles = sum(.5 if p[2] != p[3] else p[4] + 2 if p[4] else 1 for p in out) + 2 * plan['stations'][0]['length'] + 7 if out else plan['stats']['distance']
+    plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); tiles = way(plan)
     speed = {e['id']: e['speed'] for e in c.engines()}; mine = [v for v in V.values() if v['stops'] == line['stations']]
     if not mine: return 1
     # Engines that are no longer for sale are not in the list; they were slower than what is.
@@ -502,9 +508,10 @@ def spacing(c, m, V, state, tick):
         # Without cargo that waits a bunch at the source is a queue, and the number of trains is the trouble. A small source never has two loads waiting:
         # there half a load is enough when no train stands at it.
         empty = not any(v['loading'] and v['last_station'] == q['stations'][0] for v in mine); b['seen'] = [*b['seen'], hole >= BUNCH and waits >= room * (.5 if empty else 2)][-SAMPLES:]
-        if not b['on'] and sum(b['seen']) >= (HURRY if tick - m.get('urgent', {}).get(str(q['id']), -10 ** 9) < 60 * DAY else OFTEN):
+        if not HOLD: b.update(on=0)  # what an older version held back leaves by itself, see gaps()
+        elif not b['on'] and sum(b['seen']) >= (HURRY if tick - m.get('urgent', {}).get(str(q['id']), -10 ** 9) < 60 * DAY else OFTEN):
             b['on'] = tick; w.log(f"jam: the {len(mine)} trains of {q['a']} - {q['b']} run in one bunch, {hole:.0%} of the round is empty and {waits} waits at {q['a']}. They leave one by one now.")
-        elif b['on'] and hole <= max(SPREAD, 1.25 / len(mine)):  # four trains are never closer than a quarter of the round
+        elif b['on'] and hole <= max(SPREAD, 1.6 / len(mine)):  # four trains are never closer than a quarter of the round
             b.update(on=0, seen=[]); w.log(f"jam: the trains of {q['a']} - {q['b']} are spread again")
         fast = sorted(top[str(v['engine'])] for v in mine)[len(mine) // 2]
         for v in mine:
@@ -533,14 +540,15 @@ def slow_ones(c, m, V, state, tick):
 
 
 def gaps(c, m, V, state, tick):
-    """While a line runs in a bunch, a loaded train waits in the depot beside the source until the one before it is far enough away."""
+    """While a line runs in a bunch, a loaded train waits in the depot beside the source until the one before it is far enough away.
+    That is a little less than an equal share of the round: with too much, every round takes longer and the line carries less than the bunch did."""
     held, busy = m.setdefault('held', {}), renewing()
     for i in [i for i, h in held.items() if int(i) not in V or not V[int(i)]['stopped'] and not V[int(i)]['to_depot'] and tick - h['since'] > 5 * DAY]: del held[i]
     for q in state['lines']:
         b = m.get('spacing', {}).get(str(q['id'])); own = [i for i, h in held.items() if h['line'] == q['id']]
         if not b or not (b['on'] or own): continue
         mine = [v for v in V.values() if v['stops'] == q['stations'] and (not v['stopped'] or str(v['id']) in held)]
-        gap = trip(q, [m['speeds'].get(str(v['engine']), 60) for v in mine]) * DAY / max(1, len(mine)); far = tick - b['last']; crw = crew(c)
+        gap = .8 * trip(q, [m['speeds'].get(str(v['engine']), 60) for v in mine]) * DAY / max(1, len(mine)); far = tick - b['last']; crw = crew(c)
         ready = sorted((i for i in own if V[int(i)]['stopped'] and V[int(i)]['in_depot']), key=lambda i: held[i]['since'])
         if ready and far >= gap:
             i = ready[0]; v = V[int(i)]; del held[i]; b['last'] = far = tick; save(m)
@@ -560,7 +568,7 @@ def gaps(c, m, V, state, tick):
 def trip(line, fast):
     """Days for a round at the speed most trains have."""
     import economy
-    tiles = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8'))['stats']['distance']
+    tiles = way(json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')))
     return 2 * tiles * 1.15 / (economy.TILES_A_DAY * sorted(fast)[len(fast) // 2] * .85) + 10
 
 

@@ -61,6 +61,32 @@ class Workless(base.Jams):
         f.write_text(json.dumps(plan | {'railtype': 3})); self.assertEqual(tried(), []); f.write_text(whole)
         q['trouble'] = 'closed'; self.assertEqual(tried(), []); del q['trouble']; self.assertEqual(tried(), ['share_orders', 'start_stop'])
 
+    # -- nobody takes the cargo any more
+    def shut(self, ago):
+        self.line.update(trouble='Town does not accept it any more', refused=True, shut=self.g.tick - ago * DAY)
+
+    def test_trains_of_a_line_without_a_taker_wait_a_year_and_then_work_elsewhere(self):
+        self.other(); self.goods(s1=(80, 0), s3=(50, 200)); self.shut(200); self.rest(5, 150, 'no taker'); self.days(150); self.assertEqual(self.names(), []); self.days(40)
+        self.assertEqual(self.names(), ['share_orders', 'start_stop']); self.assertEqual(self.g.trains[5]['stops'], [3, 4]); self.assertEqual(jams.parked(), set())
+
+    def test_they_go_back_to_their_own_line_when_somebody_takes_it_again(self):
+        self.other(); self.goods(s1=(80, 0), s3=(50, 200)); self.shut(200); self.rest(5, 150, 'no taker'); self.days(60)
+        for k in ('trouble', 'refused', 'shut'): del self.line[k]
+        self.days(12); self.assertEqual(self.names(), ['start_stop']); self.assertEqual(self.g.trains[5]['stops'], [1, 2])
+
+    def test_they_are_sold_only_when_no_line_can_use_them_and_never_with_a_load(self):
+        self.other(); self.goods(s1=(80, 0), s3=(90, 0)); self.shut(400); self.rest(5, 300, 'no taker'); self.rest(6, 300, 'no taker', load=60); self.days(80); self.assertEqual(self.names(), []); self.days(40)
+        self.assertEqual(self.g.sent, [('sell', {'vehicle': 5})]); self.days(400); self.assertEqual(self.names(), ['sell']); self.assertTrue(any('nobody takes their cargo' in s for s in self.said))
+
+    def test_nothing_is_sold_while_another_line_takes_them_one_by_one(self):
+        self.other(); jams.trip, old = lambda q, fast: 60, jams.trip; self.addCleanup(setattr, jams, 'trip', old); self.goods(s1=(80, 0), s3=(50, 200)); self.shut(400)
+        for i in (5, 6, 7): self.rest(i, 300, 'no taker')
+        self.days(300); self.assertNotIn('sell', self.names()); self.assertEqual(self.names().count('share_orders'), 3)
+
+    def test_a_load_only_goes_where_it_is_wanted(self):
+        self.other(); self.shut(400); self.rest(5, 300, 'no taker', load=60); cargo = lambda takes: [{'id': i, 'name': f'S{i}', 'tile': [10 * i, 10], 'cargo': [[1, 200, 50, t]]} for i, t in ((1, 0), (3, 0), (4, takes))]
+        self.g.stations = lambda: cargo(0); self.days(200); self.assertEqual(self.names(), []); self.g.stations = lambda: cargo(1); self.days(30); self.assertEqual(self.names(), ['share_orders', 'skip_to', 'start_stop'])
+
     # -- sold
     def test_it_is_sold_when_nobody_needs_it(self):
         self.other(); self.goods(s1=(80, 0), s3=(80, 0)); self.g.train(1, [10, 10], loading=True, last_station=1); self.rest(5, 60); self.days(15); self.assertEqual(self.g.sent, []); self.days(30); self.assertEqual(self.names(), ['sell']); self.assertEqual(jams.parked(), set())

@@ -94,6 +94,27 @@ def put_feet(c, plan, kind, free, cargo, i, j):
     return ''
 
 
+ANGRY, FORGETS = {}, 180  # town -> day: its council still refused after all the trees there was room for; days until trees are tried again
+
+
+def welcome(c, world, plan):
+    """May every station of this plan be built, joined tiles too? An angry council gets trees first. False when that is not enough: the line waits.
+
+    Most of the anger comes from trees that our own tracks cleared on its land: -35 each, a new one gives +7 and a month +5.
+    """
+    for s in plan['stations']:
+        for a in ({'tile': s['tile'], 'axis': s['axis'], 'platforms': s['platforms'], 'length': s['length']}, {'tile': s.get('foot'), 'axis': 0, 'platforms': 1, 'length': 1}):
+            if not a['tile']: continue
+            refused = lambda: 'authority' in str(c.cmd('station', a | {'tile': list(a['tile']), 'railtype': plan['railtype']}, test=True).get('error'))
+            for last in (False, False, False, True):
+                if not refused(): break
+                world = World(c); town = min(world.towns, key=lambda t: apart(t, {'tile': a['tile']})); at, day = tuple(town['tile']), day_of(world.status)
+                if day - ANGRY.get(at, -10 ** 6) < FORGETS: return False
+                if last or not accept.plant(c, world, town, crew):
+                    ANGRY[at] = day; w.log(f"The council of {town['name']} refuses a station ({town['rating']}) and there is no room for more trees. Lines there wait until it thinks better of us."); return False
+    return True
+
+
 def lay_feet(b, plan, line):
     """Join the tiles beside the industries, before any track is paid for."""
     for n, (sid, s) in enumerate(zip(line['stations'], plan['stations'])):
@@ -312,7 +333,7 @@ def again(c, world, d, retry=True):
     fits = [o for o in new.offers if o.need <= world.spendable and o.net * patience(world) > o.capital]
     fits = [o for o in fits if o.double == d.offer.double and o.trains <= d.offer.trains]  # not a bigger version: the rest of the money may be meant for another line
     if not fits: return None
-    new.offer = max(fits, key=lambda o: o.worth); return new
+    new.offer = max(fits, key=lambda o: o.worth); return new if welcome(c, world, plan) else None
 
 
 def full_length(world): return min(world.limits['train_length'], 7)
@@ -720,6 +741,8 @@ def watch(c, state, last):
         if not trouble and accept.missing(world, q): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
         idle = unpaid(world, q)
         if not trouble and idle: trouble = q['trouble'] if 'no income' in q.get('trouble', '') else f"no income for {idle} days"
+        if not accept.missing(world, q): q.pop('shut', None)
+        elif 'shut' not in q: q['shut'] = s['tick'] - ((day_of(s) - q.get('paid', day_of(s))) * accept.DAY if 'does not accept' in q.get('trouble', '') else 0)  # an older version did not write it down
         if trouble != q.get('trouble', ''):
             q['trouble'] = trouble
             if not trouble: q.pop('refused', None)

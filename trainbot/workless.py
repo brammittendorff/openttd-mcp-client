@@ -9,6 +9,7 @@ One train that waits for a load is good: it raises the rating. What counts is ho
 A train that somebody else stopped is never touched. Where it is not certain who did it, it stays and the log says so once.
 """
 import json
+import types
 
 import config, routes
 import lines_base as w
@@ -20,6 +21,7 @@ SEEN, KEEP = 30, 45  # days a line must have been watched; days an average looks
 MANY = 1.5         # so many trains waiting on average: one of them is too many
 SHORT, SELL = 30, 90  # days in the depot before a train may go to another line, and before it is sold
 WAIT = 20          # days between two trains that go back to one line, or a round trip when that is longer: the first must show what it does
+GONE = 365         # days nobody has taken the cargo of a line before its trains get other work; until then they wait, for a town may take it again
 SLIP = 5           # points the rating may lose after trains were put to rest
 
 
@@ -166,11 +168,12 @@ def suits(c, v, o, plan, state, V):
 
 def place(c, m, i, v, V, state, stations, tick, busy, say):
     """Give a resting train to the line that needs it most. True when it drives."""
-    import jams, strategy
+    import accept, jams, strategy
     own = next((q for q in state['lines'] if q['id'] == m['parked'][i]['line']), None); f = own and config.DATA / f"line_{own['id']}.json"
     plan = json.loads(f.read_text(encoding='utf-8')) if f and f.exists() else None; rows = []
     for o in state['lines']:
         if o['state'] != 'running' or not o.get('stations') or o is own or o['id'] in busy or not (o['double'] or o.get('loops')) or o.get('trouble') or o.get('settle') or o.get('adding'): continue
+        if v['load'] and accept.missing(types.SimpleNamespace(stations=stations), o): continue  # what it carries must be wanted there
         if not (why := wants(c, o, m, V, stations, tick)): continue
         crew = jams.crew_of(o, V)
         if len(crew) >= o.get('room', 99): continue
@@ -181,7 +184,7 @@ def place(c, m, i, v, V, state, stations, tick, busy, say):
         m['parked'][i].update(line=o['id'], stops=o['stations'], since=tick, why='found'); jams.save(m); m.setdefault('released', {})[str(o['id'])] = tick
         if jams.wake(c, m, i, b._vehicle(v['id']), tick, 0 if not v['load'] else v['orders'] - 1):
             o['trains'] = len(crew := jams.crew_of(o, V)) + 1; strategy.save(state)
-            w.log(f"jam: train {i}, without work since its line has too little, works on {o['a']} - {o['b']} now: {why} there"); return True
+            w.log(f"jam: train {i}, without work since {f"{own['b']} does not take its cargo" if own and own.get('shut') is not None and own.get('trouble') else 'its line has too little'}, works on {o['a']} - {o['b']} now: {why} there"); return True
         return False
     return False
 
@@ -228,8 +231,15 @@ def step(c, m, V, state, stations, tick):
         gone = q['state'] != 'running'; cap = m.get('caps', {}).get(str(q['id']), {}).get('why')
         lost = p.get('why') == 'astray'
         if lost and tick - p['since'] < 365 * DAY: continue  # jams.release starts it as soon as there is a way
-        if cap == 'no taker': continue  # jams.release waits until somebody takes the cargo again
-        if not gone and p.get('why') == 'no taker':  # somebody takes it again
+        dead = cap == 'no taker'
+        if dead:
+            if tick - q.get('shut', tick) < GONE * DAY or tick < p.get('asked', 0): continue  # somebody may take the cargo again
+            p['asked'] = tick + WAIT * DAY; p.setdefault('offered', tick)
+            if place(c, m, i, v, V, state, stations, tick, busy, w.log): return
+            # Other lines take one train at a time, so as long as one of them took any lately, the next may go there too. A load is never thrown away.
+            if v['load'] or p['line'] != q['id'] or tick - p['offered'] < SELL * DAY or any(o['cargo'] == q['cargo'] and tick - m.get('released', {}).get(str(o['id']), -10 ** 9) < SELL * DAY for o in state['lines']): continue
+        if not dead: p.pop('offered', None)
+        if not gone and not dead and p.get('why') == 'no taker':  # somebody takes it again
             if jams.wake(c, m, i, v, tick, jams.next_stop(v) if v['load'] else None): w.log(f"jam: train {i} goes to work again on {q['a']} - {q['b']}"); return
             continue
         if not gone and not lost and p.get('why') != 'slow' and tick >= p.get('again', 0) and tick - p['since'] >= WAIT / 2 * DAY and (why := wants(c, q, m, V, stations, tick)):
@@ -238,17 +248,18 @@ def step(c, m, V, state, stations, tick):
             if jams.wake(c, m, i, v, tick, jams.next_stop(v) if v['load'] or v['order'] == p['order'] else None): w.log(f"jam: train {i} goes to work again on {q['a']} - {q['b']}: {why}"); return
             continue
         if tick - p['since'] < SHORT * DAY and p.get('why') not in ('moved', 'found'): continue
-        if tick >= p.get('asked', 0):
+        if not dead and tick >= p.get('asked', 0):
             p['asked'] = tick + WAIT * DAY
             if place(c, m, i, v, V, state, stations, tick, busy, w.log): return
         if tick - p['since'] < SELL * DAY or not strategy.renews(state) or config.STOP.exists(): continue
         # The same rule as in renewal.py: nothing is sold while cargo waits or the rating is low.
-        if not gone and not lost and ends(q) and mean(q, m) is None: continue  # one look says little: a month first
-        if not gone and not lost and (short(q, V.values(), stations) or low(q, m) or len(jams.crew_of(q, V)) < 1): continue
+        if not gone and not lost and not dead and ends(q) and mean(q, m) is None: continue  # one look says little: a month first
+        if not gone and not lost and not dead and (short(q, V.values(), stations) or low(q, m) or len(jams.crew_of(q, V)) < 1): continue
         b = b or jams.crew(c); worth = v.get('value', 0)
+        if dead and ((u := b._vehicle(v['id'])) is None or u['load'] or u['stops'] != q['stations']): continue  # it got other orders meanwhile
         if not b._post({'name': 'sell', 'args': {'vehicle': v['id']}}).get('ok'): p['since'] = tick; continue
         if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'a train was sold but is still there')
         del m['parked'][i]; jams.save(m); sold.setdefault(q['id'], []).append(i); room[q['id']] = room.get(q['id'], 0) + worth
     for n, ids in sold.items():
-        q = lines[n]; w.log(f"jam: train{'s' * (len(ids) > 1)} {', '.join(ids)} of {q['a']} - {q['b']} {'are' if len(ids) > 1 else 'is'} sold for {room[n]:,}: " + ('that line was moved' if q['state'] != 'running' else 'the others carry all there is') + ' and no other line can use ' + ('them' if len(ids) > 1 else 'it'))
+        q = lines[n]; w.log(f"jam: train{'s' * (len(ids) > 1)} {', '.join(ids)} of {q['a']} - {q['b']} {'are' if len(ids) > 1 else 'is'} sold for {room[n]:,}: " + ('that line was moved' if q['state'] != 'running' else 'nobody takes their cargo any more' if q.get('trouble') and q.get('refused') else 'the others carry all there is') + ' and no other line can use ' + ('them' if len(ids) > 1 else 'it'))
         if q['state'] == 'running': q['trains'] = len(jams.crew_of(q, V)); strategy.save(state)
