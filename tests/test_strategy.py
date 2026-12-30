@@ -594,7 +594,9 @@ class FirstLine(unittest.TestCase):
         g.wants = [5]; g.places[0]["rating"] = -400; line["dst"] = "t3"; real = g.cmd
         g.cmd = lambda name, a, test=True: {"ok": False, "error": "local authority refuses to allow this"} if name == "station" and g.places[0]["rating"] < -200 else {"ok": True, "cost": 20, "posted": True} if name == "trees" and not g.posts.append((name, a)) else real(name, a, test)
         self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 3000)); trees = [a["tile"] for n, a in g.posts if n == "trees"]; self.assertEqual(len({tuple(t) for t in trees}), 36)
-        g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001))
+        line["shut"] = g.status()["tick"] - 100 * accept.DAY; accept.widen(g, world.World(g), line, strategy.crew, 3000 + accept.WAIT); self.assertFalse(line["refused"])  # new trees may still help
+        line["shut"] -= 100 * accept.DAY; accept.widen(g, world.World(g), line, strategy.crew, 3000 + 2 * accept.WAIT); self.assertTrue(line["refused"])  # half a year is enough
+        g.places[0]["rating"] = -148; self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 3001 + 2 * accept.WAIT))
         # The tile beside an industry, refused after the track cost trees: trees, and at once again.
         g.places[0]["rating"] = -300; keep = g.cmd; g.cmd = lambda name, a, test=True: (g.places[0].update(rating=-150) if name == "trees" else None) or keep(name, a, test)
         strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]}); self.assertEqual(g.posts[-1][1]["join"], 8)
@@ -611,6 +613,12 @@ class FirstLine(unittest.TestCase):
         g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; g.works[0]["produces"] = [[1, 160, 150]]; left = lambda: next((r[3] for r in world.World(g).routes() if r[1]["id"] == 0), 0); self.assertEqual(left(), 10)
         q.update(trouble="Plant does not accept Coal any more", refused=True); strategy.save(state); self.assertEqual(left(), 160); self.assertEqual(world.stranded(state["lines"]), {(0, 1)})
         state["lines"].append(q | {"id": 2, "trouble": "", "refused": False}); strategy.save(state); self.assertEqual(left(), 10)  # it has one
+
+    def test_the_day_since_which_nobody_takes_the_cargo_is_written_down(self):
+        g = self.two_mines(); real, no = accept.missing, [True]; accept.missing = lambda *a: no[0]; self.addCleanup(setattr, accept, "missing", real); self.addCleanup(setattr, accept, "widen", accept.widen); accept.widen = lambda *a: False
+        def look(**k): state = strategy.load(); q = state["lines"][0]; q.update(k); strategy.watch(g, state, None); return q.get("shut")
+        now = g.status()["tick"]; self.assertEqual(look(), now); self.assertEqual(look(shut=5), 5); no[0] = False; self.assertIsNone(look()); no[0] = True
+        self.assertEqual(look(trouble="Plant does not accept Coal any more", paid=strategy.day_of(g.status()) - 100), now - 100 * accept.DAY)  # noticed by an older version
 
     def test_a_rich_company_plans_its_routes_in_the_background(self):
         g = Island(); w_ = world.World(g); now = strategy._survey(g, w_, 9, self.said.append); self.assertTrue(now); strategy.PLANS.clear()

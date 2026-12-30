@@ -741,6 +741,8 @@ def watch(c, state, last):
         if not trouble and accept.missing(world, q): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
         idle = unpaid(world, q)
         if not trouble and idle: trouble = q['trouble'] if 'no income' in q.get('trouble', '') else f"no income for {idle} days"
+        if not accept.missing(world, q): q.pop('shut', None)
+        elif 'shut' not in q: q['shut'] = s['tick'] - ((day_of(s) - q.get('paid', day_of(s))) * accept.DAY if 'does not accept' in q.get('trouble', '') else 0)  # an older version did not write it down
         if trouble != q.get('trouble', ''):
             q['trouble'] = trouble
             if not trouble: q.pop('refused', None)

@@ -186,7 +186,7 @@ reserve for running costs and interest, and repays once a full year has brought 
 
 **Stations without room.** When there is no land for platforms beside a busy factory, the station stands farther away and gets one joined tile beside
 it. A town whose houses changed may stop taking goods; then the station there also gets one more tile, after planting trees when the council refuses.
-The bot never pays a council. When nothing helps, the trains of that line rest in a depot and the factory may get a line to another town. A line whose
+The bot never pays a council. When nothing helps, the trains of that line rest in a depot and the factory may get a line to another town, after half a year at the latest. After a year those trains go to another line with the same cargo, or are sold when no line needs them and they are empty. A line whose
 trains are not paid for more than two round trips gets no more trains.
 
 **Renewal** (`trainbot/renewal.py`) is the plug-in of the growth loop that keeps the trains modern. Only one system replaces trains: the game itself.
