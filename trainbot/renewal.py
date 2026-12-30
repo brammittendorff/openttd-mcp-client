@@ -95,6 +95,7 @@ class Line:
         rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
         self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = self.plan['stations'][0]['length'] * 16
         lies = next((g[1] for s in world.stations if s['id'] == q['stations'][0] for g in s.get('cargo', ()) if g[0] == q['cargo']), 0); full = max((v['room'] for v in self.trains), default=0)
+        self.most = q.get('most', 99)  # ratings.py found that longer trains did harm here
         self.paces, self.short = {}, lies if lies >= 3 * full > 0 else None
         src = next((i for i in world.industries if i['id'] == q['src']), None)
         self.made = next((p[1] for p in src['produces'] if p[0] == q['cargo']), 0) if src else 0
@@ -158,7 +159,7 @@ class Line:
                 if not pulls(e, railtype): continue
                 if railtype != self.railtype and usable(e, self.railtype): continue  # that one does not need other rails
                 own = e['length'] * (2 if e['dual'] else 1)
-                for n in range(n0, int((self.room - own) // g['length']) + 1):
+                for n in range(n0, min(self.most, int((self.room - own) // g['length'])) + 1):
                     for k in ks:
                         if e['id'] == e0['id'] and g is g0 and n == n0: continue
                         price = self.price(e, g, n, k, rebuild)
@@ -178,7 +179,7 @@ class Line:
             for e in self.world.engines:
                 own = e['length'] * (2 if e['dual'] else 1)
                 if not pulls(e, railtype): continue
-                for n in range(n0, int((self.room - own) // g['length']) + 1):
+                for n in range(n0, max(n0, min(self.most, int((self.room - own) // g['length']))) + 1):
                     for k in ks:
                         value = self.net(e, g, n, real, k) - k * (e['cost'] / life(e) + n * g['cost'] / 15 + CROWD * e['running'])
                         if best is None or value > best[0]: best = value, e, g, n, k
@@ -530,7 +531,7 @@ def _wish(t): return t['engine'], t['wagon'], t['wagons']
 def _kinds(c): return {e['id']: e for e in c.call('engines', all=True)['engines']}
 def _cars(v, kinds): return [u[0] for u in v['units'] if kinds[u[0]]['wagon']]
 def _right(v, wish, kinds): return v['engine'] == wish[0] and set(_cars(v, kinds)) <= {wish[1]}  # the right types
-def _is(v, wish, kinds): return _right(v, wish, kinds) and len(_cars(v, kinds)) >= wish[2]
+def _is(v, wish, kinds, most=False): return _right(v, wish, kinds) and (len(_cars(v, kinds)) == wish[2] if most else len(_cars(v, kinds)) >= wish[2])
 
 
 def _passes_depot(v, plan, town=False):
@@ -595,7 +596,7 @@ def _trains(c, b, job, memory, state):
             short = {o: j for v in wrong for o, j in [(v['engine'], wish[0]), *((u, wish[1]) for u in _cars(v, kinds))] if o != j}
             _rules(c, b, q, {str(o): [j, False] for o, j in short.items()}, memory); open_ = True; continue
         _rules(c, b, q, {}, memory)
-        if not all(_is(v, wish, kinds) for v in mine): open_ = True; _lengthen(c, b, q, wish, kinds, mine, job, memory, tick)
+        if not all(_is(v, wish, kinds, job['todo'][i].get('most')) for v in mine): open_ = True; _lengthen(c, b, q, wish, kinds, mine, job, memory, tick)
     if over: return 'given up' if left else 'done'
     return 'busy' if open_ else 'done'
 
@@ -624,10 +625,11 @@ def _surplus(c, b, q, mine, job, memory, tick):
 
 def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     """Hang the missing wagons behind trains that stand in a depot, and call the next ones in."""
-    rest = jams.parked(); _follow(mine, memory); sent = memory['sent']; plan = _plan(q)
+    rest = jams.parked(); _follow(mine, memory); sent = memory['sent']; plan = _plan(q); most = job['todo'][str(q['id'])].get('most')
     for v in mine:
         if str(v['id']) not in sent or not (v['stopped'] and v['in_depot']): continue
         try:
+            if most and len(_cars(v, kinds)) > wish[2]: _post(b, 'shorten', vehicle=v['id'], keep=wish[2]); b._wait(lambda: len(_cars(b._vehicle(v['id']), kinds)) == wish[2])
             while len(_cars(b._vehicle(v['id']), kinds)) < wish[2]: _hang(c, b, v['id'], wish[1], b._vehicle(v['id'])['units'][-1][1])
         except Halt as h:
             if h.status not in ('budget', 'failed'): raise
@@ -638,7 +640,7 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     free = max(1, len(mine) // 3) - sum(r['line'] == q['id'] for r in sent.values()); ids = {v['id'] for v in mine}
     for v in _fleet(c, q):
         if free <= 0: break
-        if str(v['id']) in sent or v['stopped'] or v['id'] in rest or v['id'] not in ids or _is(v, wish, kinds): continue
+        if str(v['id']) in sent or v['stopped'] or v['id'] in rest or v['id'] not in ids or _is(v, wish, kinds, most): continue
         if _passes_depot(v, plan, isinstance(q['src'], str)) and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
 
 
