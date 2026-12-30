@@ -90,8 +90,8 @@ class Moving(unittest.TestCase):
         self.option.profit = 29_000; self.assertEqual(move.options(self.g, self.g.state), []); self.option.profit = 90_000
         self.assertEqual(move.options(self.g, self.g.state), []); self.g.day = 400; self.assertEqual(len(move.options(self.g, self.g.state)), 1); self.assertEqual(self.g.posts, [])
 
-    def test_not_to_a_station_with_a_separate_way_in_and_out(self):
-        (config.DATA / 'line_1.json').write_text(json.dumps({'stations': [{}, {'kind': 'through'}]})); self.assertEqual(move.options(self.g, self.g.state), [])
+    def test_also_to_a_station_with_a_separate_way_in_and_out(self):
+        (config.DATA / 'line_1.json').write_text(json.dumps({'stations': [{}, {'kind': 'through'}]})); self.assertEqual(len(move.options(self.g, self.g.state)), 1)
 
     def test_a_branch_at_the_old_station_waits_and_nobody_else_touches_these_lines(self):
         self.assertEqual(move.busy(), set()); m = {'moves': [{'old': 2, 'new': 3, 'phase': 'building'}], 'asked': {}}; move.save(m); self.assertTrue(move.waits(3)); self.assertFalse(move.waits(2)); self.assertEqual(move.busy(), {2, 3})
