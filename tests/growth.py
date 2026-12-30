@@ -6,6 +6,7 @@
   python tests/growth.py lines DIR                        what each line was expected to earn and what it did earn
   python tests/growth.py rebuilt DIR                      lines whose station was rebuilt: a year before and after, lost trains
   python tests/growth.py unpaid DIR                       lines whose trains brought in nothing for 8 months or more
+  python tests/growth.py stock DIR                        ratings per source, age, reliability and makes of the trains, per year
   python tests/growth.py stop DIR                         close a world that was left open
 
 run writes DIR/years.jsonl, one line per finished game year, and DIR/months.jsonl. busy_s: seconds the bot was at work (2 seconds are a day);
@@ -30,12 +31,13 @@ OUT = 'years.jsonl'
 # -- inside the bot's process ------------------------------------------------
 class Recorder:
     """Rides along on the bot's own connection, because the client answers only one. It only reads."""
-    def __init__(self, d, until, warp):
+    def __init__(self, d, until, warp, hurry=None):
         self.d, self.until, self.warp, self.shift, self.busy = d, until, warp, 0.0, False
         self.clock, self.start = time.monotonic, None
         f = d / 'recorder.json'; self.m = json.loads(f.read_text()) if f.exists() else {'year': None, 'sum': {}, 'seen': {}, 'lines': {}, 'last': None}
         self.next = 0; self.link = 0.0; self.nap = 0.0; self.mark = self.clock(); self.gap = 0.0
         self.stretch, self.napped, self.calm = 1.0, 0.0, None
+        self.hurry, self.base = hurry, 100  # from which year on the server runs at which speed while the bot works
 
     def patch(self, bridge_client):
         real, nap, mono, wall, me = bridge_client.BridgeClient._exchange, time.sleep, time.monotonic, time.time, self
@@ -51,7 +53,7 @@ class Recorder:
         def sleep(s):
             a = mono()
             if me.warp and s >= 1 and threading.active_count() == 1:
-                me.warp.write_text(str(FAST)); nap(s * 100 / FAST * me.stretch); me.warp.write_text('100'); me.shift += s - (mono() - a); me.mark = mono(); me.napped += s; me.add('idle_s', s)
+                me.warp.write_text(str(FAST)); nap(s * 100 / FAST * me.stretch); me.warp.write_text(str(me.base)); me.shift += s - (mono() - a); me.mark = mono(); me.napped += s; me.add('idle_s', s)
             else: nap(s)
             me.nap += s
         bridge_client.BridgeClient._exchange, time.sleep = exchange, sleep
@@ -68,7 +70,8 @@ class Recorder:
         f = self.d / 'play.json'
         try: known = json.loads(f.read_text(encoding='utf-8'))['lines'] if f.exists() else []
         except (OSError, ValueError): known = []
-        if m['year'] is not None and s['year'] != m['year']: self.close_year(ask('companies'), s, V, known)
+        if m['year'] is not None and s['year'] != m['year']: self.close_year(ask('companies'), s, V, known, ask('engines').get('engines', []))
+        if self.warp and self.hurry and s['year'] >= self.hurry[0] and self.base != self.hurry[1]: self.base = self.hurry[1]; self.warp.write_text(str(self.base))
         m['year'] = s['year']; days = max(0, min(400, (tick - m['last']) / DAY)) if m['last'] else 0; m['last'] = tick
         self.pace(tick); T = [v for v in V if v['primary']]; self.add('days', days); self.add('cash', days * s['money']); self.add('unused_loan', days * (s['max_loan'] - s['loan']))
         self.add('train_days', days * len(T)); seen, now = {}, {}
@@ -143,21 +146,33 @@ class Recorder:
         n = self.now(); self.start = self.start if self.start is not None else n
         self.add('s_link', self.link); self.add('s_wait', self.nap); self.add('s_all', n - self.start); self.link = self.nap = 0.0; self.start = n
 
-    def close_year(self, books, s, V, known):
+    @staticmethod
+    def stock(T, names):
+        """Age in years, reliability in percent and make of these trains. old: past the life the maker gives them."""
+        if not T: return {}
+        makes = {}
+        for v in T: k = names.get(str(v['engine']), str(v['engine'])); makes[k] = makes.get(k, 0) + 1
+        return {'age': round(sum(v['age'] for v in T) / len(T) / 365, 1), 'oldest': round(max(v['age'] for v in T) / 365, 1), 'old': sum(v['age'] > v['max_age'] for v in T),
+                'reliability': round(sum(v['reliability'] for v in T) / len(T)), 'worst': round(min(v['reliability'] for v in T)), 'makes': makes}
+
+    def close_year(self, books, s, V, known, engines=()):
+        names = self.m.setdefault('engines', {}); names.update({str(e['id']): e['name'] for e in engines})  # a make that is no longer sold drops out of the list
         self.flush(); m, t = self.m, self.m['sum']; g = lambda k: t.get(k, 0); days = max(g('days'), 1); old = books['years'][1] if len(books['years']) > 1 else {}
         us = next(q for q in books['companies'] if q['ours']); td = max(g('train_days'), 1); per, rows = {}, {}
+        whose = {}
         for v in V:
-            if v['primary']: per.setdefault(str(self.line_of(v, known)), []).append(v['profit_last'])
+            if v['primary']: per.setdefault(str(self.line_of(v, known)), []).append(v['profit_last']); whose.setdefault(str(self.line_of(v, known)), []).append(v)
         for n, r in m['lines'].items():
             d, rated = max(r.get('train_days', 0), 1), max(r.get('rated', 0), 1)
             rows[n] = {'profit': sum(per.get(n, [])), 'trains': len(per.get(n, [])), 'delivered': r.get('delivered', 0), 'rating': round(r.get('rating', 0) / rated),
-                       'heap': round(r.get('heap', 0) / rated), 'waiting': round(r.get('waiting', 0) / d, 3), 'loading': round(r.get('loading', 0) / d, 3)}
+                       'heap': round(r.get('heap', 0) / rated), 'waiting': round(r.get('waiting', 0) / d, 3), 'loading': round(r.get('loading', 0) / d, 3), **self.stock(whose.get(n, []), names)}
         row = {'year': m['year'], 'value': us['value'], 'cash': s['money'], 'loan': s['loan'], 'income': old.get('train_income', 0),
                'result': sum(old.get(k, 0) for k in ('train_income', 'train_running', 'property', 'interest', 'other')), 'track_cost': -old.get('construction', 0), 'train_cost': -old.get('new_vehicles', 0),
                'trains': us['vehicles'], 'rail': us['rail'], 'lines': len(set(per) - {'None'}), 'given_up': sum(q.get('state') == 'given up' for q in known),
                'delivered': g('delivered'), 'idle_cash': round(g('cash') / days), 'unused_loan': round(g('unused_loan') / days)}
         row |= {k: round(g(k) / td, 3) for k in ('waiting', 'loading', 'moving', 'lost', 'crashed', 'stopped')}
         row |= {'speed': round(g('days') * DAY * TICK / max(g('s_all'), 1), 2), 'work_speed': round(g('work_ticks_s') / g('work_s'), 2) if g('work_s') else None, 'stalls': g('stalls'), 'seen_days': round(days), 'busy_s': round(g('s_all') - g('idle_s')), 'pauses': g('pauses'), 'pause_s': round(g('pause_s')), 'longest': round(g('longest'), 1), 's_think': round(g('s_all') - g('s_link') - g('s_wait')), 's_link': round(g('s_link')), 's_wait': round(g('s_wait')), 'per_line': rows}
+        row['stock'] = self.stock([v for v in V if v['primary']], names)
         with open(self.d / OUT, 'a') as f: f.write(json.dumps(row, separators=(',', ':')) + '\n')
         m['sum'], m['lines'] = {}, {}
 
@@ -187,7 +202,8 @@ def bot(a):
     import bridge_client, strategy
     for x in json.loads((a.dir / 'run.json').read_text()).get('define', []):  # another value for a constant of the bot
         k, v = x.split('=', 1); name, key = k.split('.'); m = __import__(name); getattr(m, key); setattr(m, key, json.loads(v))
-    Recorder(a.dir, a.until, a.dir / 'speed' if a.warp else None).patch(bridge_client); keep_estimates(a.dir, strategy)
+    info = json.loads((a.dir / 'run.json').read_text()); hurry = info.get('hurry')
+    Recorder(a.dir, a.until, a.dir / 'speed' if a.warp else None, [info['year'] + hurry[0], hurry[1]] if hurry else None).patch(bridge_client); keep_estimates(a.dir, strategy)
     sys.argv = ['bot.py', 'play', '--build']
     runpy.run_path(str(a.dir / 'code' / 'trainbot' / 'bot.py'), run_name='__main__')
 
@@ -227,7 +243,7 @@ def run(a):
     with tarfile.open(fileobj=io.BytesIO(git('archive', '--format=tar', a.commit, 'trainbot'))) as z: z.extractall(d / 'code', filter='data')
     for x in a.add:  # a file that another branch has and this commit does not have yet
         rev, name = x.split(':', 1); (d / 'code' / 'trainbot' / name).write_bytes(git('show', f'{rev}:trainbot/{name}'))
-    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add, 'define': a.define, 'own_client': bool(a.client_exe)}
+    info = {'commit': git('rev-parse', '--short', a.commit).decode().strip(), 'seed': a.seed, 'year': a.year, 'map': a.map, 'official': a.official, 'set': a.set, 'add': a.add, 'define': a.define, 'hurry': [int(x) for x in a.hurry.split(':')] if a.hurry else None, 'own_client': bool(a.client_exe)}
     (d / 'run.json').write_text(json.dumps(info)); (d / 'speed').write_text('100')
     if not a.official: os.environ['OTTD_TEST_SPEED_FILE'] = str(d / 'speed')
     exe = a.server_exe or (r'C:\Program Files\OpenTTD\openttd.exe' if a.official else str(ROOT / 'build' / 'warp' / 'openttd.exe'))
@@ -345,15 +361,28 @@ def unpaid(a, months=8, least=1500):
             since = k
 
 
+def stock(a):
+    """Per year: profit, ratings at the sources, and how old and reliable the trains are. Then every line in the last year."""
+    R, names = rows(a.dir), {str(q['id']): f"{q['a']} - {q['b']}" for q in json.loads((a.dir / 'play.json').read_text(encoding='utf-8'))['lines']}
+    for r in R:
+        rated = sorted(q['rating'] for q in r['per_line'].values() if q['trains'] and q['rating']); t = r.get('stock') or {}
+        print(r['year'], f"result {r['result']:,}, value {r['value']:,}, cash {r['cash']:,}, {r['trains']} trains, ratings: middle {rated[len(rated) // 2] if rated else '-'}%, {sum(x < 60 for x in rated)} of {len(rated)} below 60%, {sum(x >= 70 for x in rated)} at 70% or more; "
+              f"age {t.get('age')} on average, {t.get('oldest')} at most, {t.get('old')} past their life; reliability {t.get('reliability')}%, lowest {t.get('worst')}%; {t.get('makes')}")
+    for n, q in sorted(R[-1]['per_line'].items(), key=lambda x: x[1]['rating']) if R else ():
+        if q['trains']: print(f"  {names.get(n, n)}: rating {q['rating']}%, {q['heap']} waiting, {q['trains']} trains, age {q.get('age')} (oldest {q.get('oldest')}), reliability {q.get('reliability')}%, profit {q['profit']:,}, {q.get('makes')}")
+
+
 if __name__ == '__main__':
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); q = p.add_subparsers(required=True)
     x = q.add_parser('run'); x.set_defaults(fn=run); x.add_argument('dir', type=Path); x.add_argument('--commit', default='HEAD'); x.add_argument('--set', action='append', default=[]); x.add_argument('--add', action='append', default=[]); x.add_argument('--define', action='append', default=[])
     for n, v in (('port', 4021), ('bridge', 48021), ('seed', 1), ('year', 1950), ('years', 5), ('map', 8), ('wait', 6), ('limit', 150)): x.add_argument('--' + n, type=int, default=v)
+    x.add_argument('--hurry', help='6:300 runs the server at 300%% while the bot works, from the seventh year on: for runs of decades, in which the growth itself is slowed down')
     x.add_argument('--official', action='store_true'); x.add_argument('--server-exe'); x.add_argument('--client-exe', help='the client built from the client/ folder of the measured commit, called openttd.exe')
     x = q.add_parser('queue'); x.set_defaults(fn=queue); x.add_argument('jobs', type=Path)
     x = q.add_parser('compare'); x.set_defaults(fn=compare); x.add_argument('first', type=Path); x.add_argument('second', type=Path)
     x = q.add_parser('lines'); x.set_defaults(fn=lines); x.add_argument('dir', type=Path)
     x = q.add_parser('rebuilt'); x.set_defaults(fn=rebuilt); x.add_argument('dir', type=Path)
+    x = q.add_parser('stock'); x.set_defaults(fn=stock); x.add_argument('dir', type=Path)
     x = q.add_parser('unpaid'); x.set_defaults(fn=unpaid); x.add_argument('dir', type=Path)
     x = q.add_parser('stop'); x.set_defaults(fn=lambda a: world('stop', a.dir.resolve())); x.add_argument('dir', type=Path)
     x = q.add_parser('_bot'); x.set_defaults(fn=bot); x.add_argument('dir', type=Path); x.add_argument('--until', type=int, required=True); x.add_argument('--warp', action='store_true')
