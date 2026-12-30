@@ -23,6 +23,8 @@ ALREADY = re.compile(r"already (built|flat)", re.I)
 
 LATER = "stopped", "refused", "slow"  # no fault of what was tried: leave everything as it is and go on at another look
 
+NOWHERE = 65535  # last_station of a train that has never been at one
+
 
 def off(h, c):
     """Did this Halt come from outside, so that it says nothing about the work itself? Also when the link broke in the middle of it."""
@@ -411,18 +413,38 @@ class Builder:
             self._buy({"name": "start_stop", "args": {"vehicle": vid}},
                       lambda: (u := self._vehicle(vid)) and not u["stopped"])
 
+    def _arrival(self, depot, engine=None, like=None):
+        """Ask this before a purchase: it returns the check that finds the new train in this depot, for _buy.
+
+        The number alone does not tell: a renewal can free one between the list and the purchase and the game gives it to the new train, and
+        a train that is renewed in this depot gets a new one. So the train must be of the right type, stopped and without orders; a copy
+        (like: the id of its original) has the orders of the original from the start. With a number that was there before it must not have
+        stood in this depot, and a copy must never have been at a station: else a train of its line that has just come in would pass for it."""
+        depot, was = list(depot), {v["id"]: v for v in self.c.vehicles()}
+        src = was.get(like, {})
+        engine, orders, stops = src.get("engine", engine), src.get("orders", 0), src.get("stops", [])
+
+        def new(v):
+            if not v["primary"] or list(v["tile"]) != depot or v["engine"] != engine or not v["stopped"] or v["crashed"]:
+                return False
+            if v["orders"] != orders or v.get("stops", stops) != stops:
+                return False
+            old = was.get(v["id"])
+            return not old or list(old["tile"]) != depot and (like is None or v.get("last_station") == NOWHERE)
+        return lambda: next((v["id"] for v in self.c.vehicles() if new(v)), None)
+
     def _first_train(self, depot, pick, stops, full_load):
         at = [v for v in self.c.vehicles() if v["tile"] == depot]
-        # Finish a train an interrupted run left behind: stopped in this depot, without its full orders.
+        # Finish a train an interrupted run left behind: stopped in this depot, without its full orders. Orders to other stations: another line's.
+        calls = [q["args"].get("station") if isinstance(q, dict) else q for q in stops if not isinstance(q, dict) or q["name"] == "order_station"]
         left = [v for v in at if v["primary"] and v["stopped"] and not v["crashed"]
-                and v["engine"] == pick["engine"]["id"] and v["orders"] < len(stops)]
+                and v["engine"] == pick["engine"]["id"] and v["orders"] < len(stops)
+                and v.get("stops", []) == calls[:len(v.get("stops", []))]]
         if left:
             vid = left[0]["id"]
         else:
-            before = {v["id"] for v in self.c.vehicles()}
             vid = self._buy({"name": "buy", "args": {"tile": depot, "engine": pick["engine"]["id"]}},
-                            lambda: next((v["id"] for v in self.c.vehicles() if v["id"] not in before and v["primary"]
-                                          and v["tile"] == depot and v["engine"] == pick["engine"]["id"]), None))
+                            self._arrival(depot, pick["engine"]["id"]))
         parts = self._vehicle(vid)["parts"]
         # A resumed train may already have wagons; only its bare engine length (1, or 2 when dual-headed) is known when new.
         engine_parts = parts if not left else min(parts, 2)
@@ -474,10 +496,8 @@ class Builder:
                 first = self._first_train(depot, pick, stops or [ids[tuple(a["tile"])], ids[tuple(b["tile"])]], full_load)
                 out["trains"].append(first)
             while len(out["trains"]) < count:
-                before = {v["id"] for v in self.c.vehicles()}
                 vid = self._buy({"name": "clone", "args": {"tile": depot, "vehicle": first, "share": True}},
-                                lambda: next((v["id"] for v in self.c.vehicles() if v["id"] not in before and v["primary"]
-                                              and v["tile"] == depot), None))
+                                self._arrival(depot, like=first))
                 out["trains"].append(vid)
                 self._start(vid)
             out["status"] = "done"

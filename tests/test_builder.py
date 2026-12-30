@@ -293,6 +293,49 @@ class Checks(unittest.TestCase):
             self.assertEqual(sum(k == "buy" for k, _ in g.posts), 13)
             self.assertEqual({v["parts"] for v in g.veh.values()}, {14})
 
+    def reuse(self, g, at):
+        """Before purchase number `at` of a whole train the renewal sells train 50, which is under way elsewhere, and the new one gets its number."""
+        real, seen = g.apply, []
+        def apply(name, a, t):
+            if name == "clone" or name == "buy" and a["engine"] < 3:
+                seen.append(name)
+                if len(seen) == at:
+                    del g.veh[50]; g.next = 49
+                    real(name, a, t); g.next = 500; g.veh[50] |= {"last_station": 65535}; return
+            real(name, a, t)
+        g.apply = apply
+        g.veh[50] = {"id": 50, "crashed": False, "orders": 2, "stopped": False, "parts": 9, "primary": True, "tile": [90, 90], "engine": 2, "last_station": 3}
+
+    def test_a_number_that_a_renewal_has_just_freed_is_a_new_train(self):
+        for at in (1, 2):  # the first train gets it, a copy gets it
+            g = FakeGame(); self.go(g); self.reuse(g, at)
+            r = self.builder(g).trains(plan(), 3)
+            self.assertEqual((r["status"], len(set(r["trains"])), 50 in r["trains"]), ("done", 3, True), r)
+            self.assertEqual({(v["parts"], v["orders"], v["stopped"]) for v in g.veh.values()}, {(14, 2, False)})
+            self.assertEqual(([k for k, _ in g.posts].count("clone"), sum(k == "buy" and a["engine"] == 2 for k, a in g.posts)), (2, 1))
+
+    def test_a_train_of_another_line_in_the_same_depot_is_never_taken(self):
+        depot = plan()["stations"][0]["depot"]; row = {"crashed": False, "orders": 2, "stopped": True, "parts": 14, "primary": True, "engine": 2, "last_station": 7}
+        for came in (False, True):  # it rests there already; it comes in between the list and the purchase
+            for lost in ("buy", "clone"):  # and the purchase itself does not appear, so the other train is the only one to be seen
+                g = FakeGame(); self.go(g); g.veh[50] = row | {"id": 50, "tile": [90, 90] if came else list(depot), "stopped": not came}; real = g.apply
+                def apply(name, a, t):
+                    if came and (name == lost): g.veh[50].update(tile=list(depot), stopped=True)
+                    if name != lost or name == "buy" and a["engine"] > 2: real(name, a, t)
+                g.apply = apply; r = self.builder(g).trains(plan(), 2)
+                self.assertEqual((r["status"], 50 in r["trains"], g.veh[50]["parts"], g.veh[50]["orders"], g.veh[50]["stopped"]), ("uncertain", False, 14, 2, True), (came, lost, r))
+
+    def test_a_train_of_another_line_that_is_renewed_in_the_depot_is_not_taken(self):
+        depot = plan()["stations"][0]["depot"]; stops = [{"name": "order_station", "args": {"station": i}} for i in (7, 8, 9)]
+        for renewed in (True, False):  # it gets a new number at the moment of the purchase; it rests there with fewer orders than ours will have
+            g = FakeGame(); self.go(g); real = g.apply
+            g.veh[50] = {"id": 50, "crashed": False, "orders": 2, "stops": [3, 4], "stopped": True, "parts": 14, "primary": True, "engine": 2, "last_station": 3, "tile": list(depot)}
+            def apply(name, a, t):
+                if renewed and name == "buy" and 50 in g.veh: g.veh = {51: g.veh.pop(50) | {"id": 51}} | g.veh
+                real(name, a, t)
+            g.apply = apply; r = self.builder(g).trains(plan(), 1, stops=stops); other = g.veh[51 if renewed else 50]
+            self.assertEqual((r["status"], other["id"] in r["trains"], other["orders"], other["parts"], other["stopped"]), ("done", False, 2, 14, True), r)
+
     def test_a_purchase_that_never_appears_is_not_repeated_for_ever(self):
         g, date = FakeGame(), [1000]
         self.go(g)
