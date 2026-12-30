@@ -125,7 +125,7 @@ class Remedies(Base):
         (o,) = r.options(g, state, 12); self.assertEqual((o.kind, o.data["town"], o.price), ("statue", 4, 100_000)); self.assertGreater(o.gain, 0); self.assertTrue(all(test for _, test in g.asked))
         o.maker = "ratings"; options.do(g, o, state); self.assertTrue(g.places[1]["statue"]); self.assertFalse(g.places[0]["statue"]); self.assertEqual(sum(not t for _, t in g.asked), 1)
         self.assertEqual(r.do(g, o, state), 0); self.assertEqual(sum(not t for _, t in g.asked), 1)  # never twice
-        self.assertGreater(r.notes()["seen"]["7"]["from"], 0); self.assertEqual(r.statues(g, world.World(g), r.sources(g, world.World(g), state), {}), [])
+        self.assertGreater(r.notes()["seen"]["7"]["from"], 0); self.assertEqual(r.statues(g, world.World(g), state, r.sources(g, world.World(g), state), {}), [])
 
     def test_no_statue_that_does_not_pay_or_is_refused(self):
         g, state = Valley(rating=68, made=6), self.line(); g.loads = True; self.watched(g, state); self.assertEqual(r.options(g, state, 12), [])
@@ -224,9 +224,9 @@ class House(Base):
             ground, slope, takes = 3, 0, 9
             def tiles(self, x, y, w, h): return [[(self.ground if k == 7 else 3) << 4, 0, 0, 0, 0, 0, 0, self.slope, 0] for k in range(w * h)]
             def call(self, op, **a): return {"areas": [{"accepts": {"5": self.takes}} for _ in a["list"]]}
-        w_ = type("W", (), {"status": {"map": [256, 256]}, "stations": [{"name": "Shops", "tile": [55, 50], "w": 2, "h": 5, "cargo": [[5, 0, 0, True]]}]}); town = {"tile": [50, 50]}; g = Game()
-        self.assertEqual(r.costs_house(g, w_, town), "Shops"); g.takes = 16; self.assertIsNone(r.costs_house(g, w_, town)); g.takes, g.ground = 9, 0; self.assertIsNone(r.costs_house(g, w_, town))
-        g.slope = 23; self.assertEqual(r.costs_house(g, w_, town), "Shops"); w_.stations[0]["cargo"][0][3] = False; self.assertIsNone(r.costs_house(g, w_, town))
+        w_ = type("W", (), {"status": {"map": [256, 256]}, "stations": [{"id": 9, "name": "Shops", "tile": [55, 50], "w": 2, "h": 5, "cargo": [[5, 0, 0, True]]}]}); town = {"tile": [50, 50]}; g = Game()
+        self.assertEqual(r.costs_house(g, w_, town, {(9, 5)}), "Shops"); g.takes = 16; self.assertIsNone(r.costs_house(g, w_, town, {(9, 5)})); g.takes, g.ground = 9, 0; self.assertIsNone(r.costs_house(g, w_, town, {(9, 5)}))
+        g.slope = 23; self.assertEqual(r.costs_house(g, w_, town, {(9, 5)}), "Shops"); w_.stations[0]["cargo"][0][3] = False; self.assertIsNone(r.costs_house(g, w_, town, {(9, 5)}))
 
 
 class Watching(Base):

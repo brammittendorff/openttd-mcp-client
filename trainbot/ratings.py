@@ -257,26 +257,26 @@ def judge(found, today, busy=()):
 
 def open_to(n, s, kind):
     """May this kind of work on the trains be done for the source? Not while the last one must still show what it does, nor when it failed there."""
-    return f'{s.station} {kind}' not in n.get('failed', {}) and not any(t['station'] == s.station and t['kind'] != 'statue' for t in n.get('tried', []))
+    return f'{s.station} {kind}' not in n.get('failed', {}) and not any(t['station'] == s.station and t['kind'] not in ('statue', 'waiting') for t in n.get('tried', []))
 
 
 # -- remedies -----------------------------------------------------------------
-def costs_house(c, world, town):
+def costs_house(c, world, town, brought):
     """The station that might stop accepting what we bring when this statue is built, or None. The game takes open land among the 25 tiles in
     the middle of the town, and without that it tears down the house nearest to it, which can be the one a station needs."""
     (x, y), size = town['tile'], world.status['map']; ox, oy = max(1, x - 2), max(1, y - 2)
     if any(q[0] >> 4 in (0, 4) and not (len(q) > 7 and q[7] & 16) for q in c.tiles(ox, oy, min(size[0] - 1 - ox, 5), min(size[1] - 1 - oy, 5))): return None  # 16: too steep
-    near = [s for s in world.stations if abs(s['tile'][0] - x) + abs(s['tile'][1] - y) < 40 and any(g[3] for g in s['cargo'])]
+    near = [s for s in world.stations if abs(s['tile'][0] - x) + abs(s['tile'][1] - y) < 40 and any(g[3] and (s['id'], g[0]) in brought for g in s['cargo'])]
     for s, area in zip(near, c.call('catchment', list=[[*s['tile'], s['w'], s['h']] for s in near])['areas'] if near else ()):
         for cargo, _, _, taken in s['cargo']:
-            if taken and area['accepts'].get(str(cargo), 0) < 16: return s['name']  # 8 is needed and one house gives up to 8
+            if taken and (s['id'], cargo) in brought and area['accepts'].get(str(cargo), 0) < 16: return s['name']  # 8 is needed and one house gives up to 8
     return None
 
 
-def statues(c, world, found, why):
+def statues(c, world, state, found, why):
     """One statue helps every station of its town, for good. The game asks for no good name with the town, only for the money and a tile near its middle."""
     from options import Option
-    out = []
+    out, brought = [], {(i, q['cargo']) for q in state['lines'] for i in (q.get('stations') or [])[0 if isinstance(q['src'], str) else 1:]}
     for town in world.towns:
         mine = [s for s in found if s.town == town['id']]
         if town.get('statue', True) or not any(s.rating < AIM for s in mine): continue
@@ -285,7 +285,7 @@ def statues(c, world, found, why):
         if gain <= 0: say('a statue would bring no cargo that the trains can carry'); continue
         test = c.cmd('statue', {'town': town['id']}, test=True)
         if not test.get('ok'): say(f"a statue is refused, {test.get('error')}"); continue  # no money, no room in the middle, or a town that does not want us
-        if name := costs_house(c, world, town): say(f'a statue would take a house away, and then {name} may accept less'); continue
+        if name := costs_house(c, world, town, brought): say(f'a statue would take a house away, and then {name} may accept less'); continue
         say(f"a statue costs {test['cost']:,} for {gain:,.0f} a year")
         out.append(Option('statue', f"a statue in {town['name']}: 10% more rating for {', '.join(s.name for s in mine)}, {sum(x for _, x, _ in rows):,.0f} more cargo a year", test['cost'], gain - test['cost'] * world.limits['interest'] / 100, 30,
                           'ratings', {'line': f"statue {town['id']}", 'town': town['id'], 'expect': [[s.station, s.rating, min(100, s.rating + STATUE / 2.55)] for s in mine]}))
@@ -433,7 +433,7 @@ def options(c, state, years=4):
     from world import World
     import jams
     world = World(c); today, found, why = day_of(world.status), sources(c, world, state), {}; known = [s for s in found if s.seen >= KNOWN]; judge(found, today, jams.renewing())
-    out = statues(c, world, found, why) + waiting(c, world, state, found, why) + longer(c, world, state, found, why) + more_trains(world, state, found, why)
+    out = statues(c, world, state, found, why) + waiting(c, world, state, found, why) + longer(c, world, state, found, why) + more_trains(world, state, found, why)
     # Under GOAL all that pays is good; from there to AIM only what pays back in half the time.
     out = [o for o in out if o.payback < years * (1 if min(b for _, b, _ in o.data['expect']) < GOAL else .5)]
     for o in out:
