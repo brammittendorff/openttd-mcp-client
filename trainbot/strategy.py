@@ -1029,7 +1029,7 @@ def turned_down(world, memory, o): return day_of(world.status) - memory.get('fai
 
 def attempt(c, o, state, memory):
     """Carry out an option. When it does not work it rests for two months and something else gets the money."""
-    w.log(f'{o.text}: about {o.price:,.0f}, ' + (f'needed, though it earns only about {o.gain:,.0f} a year.' if o.must else f'earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.'))
+    w.log(f'{o.text}: about {o.price:,.0f}, ' + (f'done in any case, earns about {o.gain:,.0f} a year.' if o.must else f'earns about {o.gain:,.0f} a year and pays back in {o.payback:.1f} years.'))
     try: options.do(c, o, state) if o.maker else add_trains(c, o, state); return True
     except Halt as h:
         if h.status in ('stopped', 'refused'): raise
