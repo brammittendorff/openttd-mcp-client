@@ -184,6 +184,15 @@ def follow_until(game, tile, d, stop):
     return seen
 
 
+class Bridge(unittest.TestCase):
+    def test_a_train_reaches_what_lies_behind_a_bridge(self):
+        import types
+        rail = lambda bits: [0x10, 1, 0, 0, 0, 0, bits, 0, 1]; end = lambda d: [0x90, 1, 0, 0, 0, 0, 128 | d, 0, 1]; d = 2  # direction 2: x + 1
+        x = 1 << int(st.planner.TRACK[d, d]); rows = [rail(x), end(d), [0, 0, 0, 0, 0, 0, 0, 0, 1], end(0), rail(x)]
+        land = types.SimpleNamespace(x0=5, y0=5, w=5, h=1, rows=rows); self.assertIn(((9, 5), d, d), st.reached(land, (5, 5), d))
+        rows[3] = end(d); self.assertNotIn(((9, 5), d, d), st.reached(land, (5, 5), d))
+
+
 class Rebuild(unittest.TestCase):
     def setUp(self):
         for f in Path(BOX.name).glob("*.json"):

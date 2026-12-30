@@ -292,7 +292,16 @@ def reached(land, tile, d):
     while todo:
         (x, y), d, before = todo.pop()
         if not (land.x0 <= x < land.x0 + land.w and land.y0 <= y < land.y0 + land.h): continue
-        t = land.rows[(y - land.y0) * land.w + x - land.x0]; rail = t[0] >> 4 == planner.RAIL and t[6] >> 6 < 2
+        t = land.rows[(y - land.y0) * land.w + x - land.x0]
+        if t[0] >> 4 == builder.TILE_BRIDGE:  # over the bridge or through the tunnel: on behind its other end
+            if t[6] & 3 != d or ((x, y), d, d) in seen: continue
+            seen.add(((x, y), d, d)); dx, dy = int(planner.DX[d]), int(planner.DY[d]); x, y = x + dx, y + dy
+            while land.x0 <= x < land.x0 + land.w and land.y0 <= y < land.y0 + land.h:
+                q = land.rows[(y - land.y0) * land.w + x - land.x0]
+                if q[0] >> 4 == builder.TILE_BRIDGE and q[6] & 3 == (d + 2) % 4 and q[6] & 128 == t[6] & 128: todo.append(((x + dx, y + dy), d, None)); break
+                x, y = x + dx, y + dy
+            continue
+        rail = t[0] >> 4 == planner.RAIL and t[6] >> 6 < 2
         for e in range(4):
             track = int(planner.TRACK[d, e])
             if t[0] >> 4 == builder.TILE_STATION: ok = e == d
