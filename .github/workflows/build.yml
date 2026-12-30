@@ -27,7 +27,7 @@ jobs:
       - name: Unit tests
         run: |
           python -m pip install --quiet -r requirements.txt; if ($LASTEXITCODE) { exit 1 }
-          foreach ($t in 'test_builder', 'test_watch', 'test_live_control', 'test_merge', 'test_move', 'test_strategy', 'test_renewal', 'test_stations', 'test_jams') { python "tests\$t.py"; if ($LASTEXITCODE) { exit 1 } }
+          foreach ($t in 'test_builder', 'test_watch', 'test_live_control', 'test_merge', 'test_move', 'test_strategy', 'test_renewal', 'test_stations', 'test_jams', 'test_ratings') { python "tests\$t.py"; if ($LASTEXITCODE) { exit 1 } }
       # The finished client, reused while nothing in client/ changes. A release is always built from scratch.
       - name: Client cache
         id: client

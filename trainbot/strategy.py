@@ -707,7 +707,7 @@ def swims(world):
 
 def limit_for(world, o):
     """The years in which this option must earn its price back. What makes existing lines better may take as long as it lasts when money lies idle."""
-    return LASTS if o.maker in ('renewal', 'stations') and swims(world) else patience(world)
+    return LASTS if o.maker in ('renewal', 'stations', 'ratings') and swims(world) else patience(world)
 
 
 def day_of(s): return s['year'] * 365 + s['month'] * 30 + s['day']
@@ -1068,6 +1068,7 @@ def grow(c, state, memory):
     s = c.status()
     if s.get('paused'): return
     options.ask('stations', 'look', c, state)
+    options.ask('ratings', 'look', c, state)
     if renews(state): options.ask('renewal', 'step', c, state)
     elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
     options.ask('move', 'step', c, state); moved = options.ask('move', 'busy', default=set())
@@ -1113,7 +1114,7 @@ def grow(c, state, memory):
     if rich:  # one look takes a month of the game: all good trains at once, then one piece of building on the lines there are, then new lines
         found = [o for o in found if o not in more]; busy = {o.data['line'] for o in done}; one = 0
         for o in sorted(found, key=lambda o: o.payback):
-            lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.kind == 'better trains'
+            lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.kind == 'better trains' or o.maker == 'ratings'
             if o.payback >= limit_for(world, o) or o.price * 1.03 + 1_000 > World(c).spendable or lines & busy or not trains and one: continue
             if attempt(c, o, state, memory): done.append(o); busy |= lines; one += not trains
         quiet = []; world = World(c)
