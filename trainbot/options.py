@@ -89,7 +89,7 @@ def hooks(c, world, state, memory):
     said = memory.setdefault('alone', set())
     def say(text):
         if (name := text.split(' is not')[0]) not in said: said.add(name); w.log(text)
-    own = ask(None, strategy.better_alone, c, world, [o.data['option'] for o in out], say, default=set())
+    own = ask(None, strategy.better_alone, c, world, [o.data['option'] for o in out if not any(q['cargo'] == o.data['option'].cargo and q['dst'] == o.data['option'].dst['id'] and q['double'] for q in state['lines'])], say, default=set())
     return [o for o in out if o.data['option'].src['id'] not in own]
 
 
