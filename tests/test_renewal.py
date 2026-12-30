@@ -5,6 +5,7 @@ import unittest
 import test_strategy as base  # sets the settings for a throwaway data folder
 from test_strategy import Island, engine, industry, wagon
 
+import builder
 import config
 import economy
 import options
@@ -421,6 +422,23 @@ class Renewal(unittest.TestCase):
         for at in (0, buys[0] + 2, buys[1] + 2):
             for first in (-1, -2):  # the engine or its first wagon
                 with self.subTest(first=first, at=at): self.assertEqual(posts(first, at), posts(None, at))
+
+    def test_a_successor_may_get_a_number_that_was_freed_a_moment_ago(self):
+        def is_train(name, a): return name == "clone" or name == "buy" and a["engine"] in (3, 11, 12)
+        unseen, buy = [], builder.Builder._buy
+        def watched(b, cmd, found):
+            try: return buy(b, cmd, found)
+            except Halt as h: unseen.append(h.reason); raise
+        builder.Builder._buy = watched; self.addCleanup(setattr, builder.Builder, "_buy", buy)
+        for at in (1, 2):  # the first successor, a copy of it
+            self.setUp(); unseen.clear(); o = self.rails(MONO); g, real, seen = self.g, self.g.apply, []
+            other = 900
+            def apply(name, a, t):
+                if name == "convert" and other not in g.veh: last = g.next; g.next = other - 1; g.new(tile=[1, 1], engine=2, stopped=False, in_depot=False); g.next = last; g.veh[other]["stops"] = [98, 99]
+                seen.append(name) if is_train(name, a) else None
+                if is_train(name, a) and len(seen) == at: del g.veh[other]; last = g.next; g.next = other - 1; real(name, a, t); g.next = last; g.veh[other]["last_station"] = 65535
+                else: real(name, a, t)
+            with self.subTest(at=at): g.apply = apply; self.play(o); self.assertEqual((unseen, g.veh[other]["engine"]), ([], 11)); self.assertEqual({v["engine"] for v in self.healthy()}, {11}); self.assertEqual((len(g.veh), len(g.sold), len(seen), other in g.veh), (self.n, self.n, self.n, True))
 
     def test_too_little_money_for_all_of_it_changes_nothing(self):
         o = self.rails(MONO); renewal.do(self.g, o, strategy.load()); self.g.money = int(o.price * .7); self.play()

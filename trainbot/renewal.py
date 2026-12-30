@@ -860,12 +860,10 @@ def _successors(c, b, q, m, park, depot, job, memory):
             _post(b, 'sell', vehicle=v['id']); memory['sent'].pop(str(v['id']), None); job['sold'] = job.get('sold', 0) + v['value']
             if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'an old train was sold but is still there')
         if len(done) >= goal: return
-        before = {v['id'] for v in c.vehicles()}
-        def bought(): return next((v['id'] for v in c.vehicles() if v['id'] not in before and v['primary'] and v['tile'] == depot), None)
-        if done: b._buy({'name': 'clone', 'args': {'tile': depot, 'vehicle': done[0]['id'], 'share': True}}, bought); continue
+        if done: b._buy({'name': 'clone', 'args': {'tile': depot, 'vehicle': done[0]['id'], 'share': True}}, b._arrival(depot, like=done[0]['id'])); continue
         # An unfinished one from before an interruption is used again.
         vid = next((v['id'] for v in c.vehicles() if v['primary'] and v['tile'] == depot and v['stopped'] and v['engine'] == m['engine'] and not v['stops']), None)
-        if vid is None: vid = b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': m['engine']}}, bought)
+        if vid is None: vid = b._buy({'name': 'buy', 'args': {'tile': depot, 'engine': m['engine']}}, b._arrival(depot, m['engine']))
         while sum(u[0] == m['wagon'] for u in b._vehicle(vid)['units']) < m['wagons']: _hang(c, b, vid, m['wagon'], q['cargo'])
         if not old: raise Halt('uncertain', 'no old train is left to take the orders from')
         _post(b, 'share_orders', vehicle=vid, **{'from': old[0]['id']})
