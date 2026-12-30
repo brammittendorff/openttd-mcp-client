@@ -305,6 +305,12 @@ class Watching(Base):
         r.judge([s], 200); self.assertIn("something else comes next", self.said[-1]); n = r.notes(); self.assertFalse(r.open_to(n, s, "better trains")); self.assertTrue(r.open_to(n, s, "trains"))
         r.judge([s], 200 + r.REST); self.assertTrue(r.open_to(r.notes(), s, "better trains"))
 
+    def test_the_longest_single_part_sets_how_many_trains_help(self):
+        import passing
+        lane = [[x, 0, 0, 0, 0] for x in range(169)]; two = [[50, 57], [95, 105]]; self.assertAlmostEqual(passing.widest(lane, two), 64 / 169)
+        self.assertEqual(passing.longer(1, 1), 1); self.assertEqual(passing.longer(2, .38), passing.SLOWER); self.assertTrue(1.6 < passing.longer(4, 64 / 169) < 1.75)  # measured: 219 to 227 days instead of 135
+        self.assertAlmostEqual(4 / passing.longer(4, .4), 5 / passing.longer(5, .4))  # it is full: a fifth train carries nothing more
+
     def test_new_trains_are_judged_from_the_day_they_came(self):
         g, state = Valley(rating=41, heap=1400, trains=3), self.line(); self.watched(g, state); s = self.only(g, state); s.rating, s.seen = 45, 100; s.line = s.line | {"settle": {"more": 3}}
         r.keep(r.notes() | {"tried": [{"station": 7, "cargo": s.cargo, "line": 1, "kind": "trains", "day": 0, "before": 40, "expected": 80}]}); r.judge([s], 400); self.assertEqual((len(r.notes()["tried"]), r.notes()["failed"]), (1, {}))

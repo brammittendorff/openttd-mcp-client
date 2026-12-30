@@ -284,6 +284,15 @@ class Jams(unittest.TestCase):
         for i in range(1, 13): self.g.train(i, [70 - 2 * i, 10], speed=60)
         self.g.waiting = 20; self.assertEqual(self.days(60), []); self.assertEqual(self.g.sent, [])
 
+    def test_a_bunch_at_a_small_source_but_not_on_a_single_line(self):
+        [self.g.train(i, [70 - 2 * i, 10], speed=60) for i in range(1, 6)]; self.g.waiting = 40; self.line.update(double=False, loops=[[30, 40]])
+        self.days(60); self.assertFalse(jams.load().get("spacing", {}).get("1", {}).get("on"))  # there trains wait for each other: holding one back helps nobody
+        self.line.update(double=True); self.days(60); self.assertTrue(jams.load()["spacing"]["1"]["on"])
+
+    def test_a_train_that_loads_at_a_small_source_is_no_bunch(self):
+        for i in range(1, 6): self.g.train(i, [70 - 2 * i, 10], speed=60)
+        self.g.train(6, [10, 10], loading=True, last_station=1); self.g.waiting = 40; self.days(60); self.assertFalse(jams.load()["spacing"]["1"]["on"])
+
     def test_trains_whose_cargo_nobody_takes_rest_until_somebody_does(self):
         self.line.update(trouble='Plant does not accept it any more'); self.g.train(1, [30, 10], speed=60).train(2, [60, 10], speed=60)
         self.days(60); self.assertEqual(self.g.sent, [])  # that may still be helped

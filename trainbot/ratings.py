@@ -178,7 +178,7 @@ def town_of(world, name, tile):
 
 def sources(c, world, state, seen=None):
     """Every cargo source of the running lines, as it did lately."""
-    import strategy
+    import passing, strategy
     seen = notes().get('seen', {}) if seen is None else seen; here = {s['id']: s for s in world.stations}; places = world.places(); out = []
     speeds = {e['id']: e['speed'] for e in c.call('engines', all=True)['engines']}; count = {}
     for q in state['lines']:
@@ -196,9 +196,10 @@ def sources(c, world, state, seen=None):
             if not town: continue
             made = plan.get('supply') if i or isinstance(q['src'], str) else world.usual(at, q['cargo']) if at.get('turns') else next((p[1] for p in at['produces'] if p[0] == q['cargo']), 0)
             if isinstance(at['id'], str): made = reach(world, at, q['cargo'], [seen.get(str(o['stations'][k])) for o in state['lines'] if o['state'] == 'running' and o.get('stations') and o['cargo'] == q['cargo'] for k in ends(o) if o['src' if k == 0 else 'dst'] == at['id']]) or made
+            slow = passing.longer(len(mine), passing.widest(plan['mainline']['lanes']['out'], q['loops'])) if q.get('loops') else 1
             grows = not isinstance(at['id'], str) and not at.get('turns') and not at.get('processing') and not (world.status.get('climate') == 0 and world.cargos[q['cargo']]['label'] == 'OIL_')  # oil wells in a temperate land only shrink
             out.append(Source(q, sid, i, at['name'], q['cargo'], town['id'], (made or 0) / count[q['src'], q['cargo']] * (.5 if at.get('other_stations') else 1), grows, len(mine), sum(v['room'] for v in mine) / len(mine),
-                              trip_days(far, pace), far, sum(speed_points(speeds.get(v['engine']) or 0) for v in mine) / len(mine), sum(age_points(v.get('age', 9999) / 365) for v in mine) / len(mine), best,
+                              trip_days(far, pace) * slow, far, sum(speed_points(speeds.get(v['engine']) or 0) for v in mine) / len(mine), sum(age_points(v.get('age', 9999) / 365) for v in mine) / len(mine), best,
                               m['rating'], m['waiting'], m['heap'], m['loading'], bool(town.get('statue')), m['days'], world.cargos[q['cargo']]))
     return out
 
@@ -333,22 +334,30 @@ def more_trains(c, world, state, found, why):
         if content(s) or q.get('settle') or q.get('adding'): continue
         if q['id'] in world.renewing and not (q['id'] in world.midway and world.wishes.get(q['id']) and economy.cover(s.capacity(), s.made) < SHORT): say('its trains are being replaced first'); continue  # only far too little room cannot wait for that
         if today - max([q.get('added', 0), *q.get('adds', [])]) < s.trip or not jams.advice(q['id'], line=q)['add_trains'] or strategy.stuck(world, q): continue  # the last ones must show first what they do
-        plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); places = {} if q['double'] else {0: (0, None, None, passing.most(len(q['loops'])))} if q.get('loops') else {k: (*v, passing.most(k)) for k, v in passing.offer(c, world, q).items()}; least, _ = strategy.pace(world, state, q)
+        plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); places, had = {}, q.get('loops') or []; least, _ = strategy.pace(world, state, q)
         limit = min([world.slots, 3, q.get('room', 99) - s.trains])
         for sid in q['stations']:  # both ends, with the trains of all lines that go there
             if sid not in ends_: continue
             line, which, at = ends_[sid]; use = stations.fullness(world, sid, line, which, at, all_.get(str(sid), {}).get('meter')); limit = min(limit, int((stations.WARN - use['full']) * use['can'] * s.trip / 30.4))
+        if not q['double'] and 'mainline' in plan:
+            lane = plan['mainline']['lanes']['out']; places = {0: (0, None, None, passing.most(len(had)), passing.widest(lane, had))} if had else {}
+            places |= {k: (*v, passing.most(len(had) + k), passing.widest(lane, [*had, *v[1]])) for k, v in passing.offer(c, world, q).items()}
         if none and not places: say('there is no room for a second lane nor for a passing place, so it keeps one train')
-        ways = [(0, None, 99)] if q['double'] else [(cost, k, all_in) for k, (cost, _, _, all_in) in places.items()] + ([] if none or q.get('loops') else [(strategy.track_cost(q), None, 99)])
+        ways = [(0, None, 99, 0)] if q['double'] else [(cost, k, all_in, part) for k, (cost, _, _, all_in, part) in places.items()] + ([] if none or had else [(strategy.track_cost(q), None, 99, 0)])
+        alone = s.trip / passing.longer(s.trains, passing.widest(plan['mainline']['lanes']['out'], had)) if had else s.trip  # days for a round when no train had to wait
         best, tried = None, None
+        for k in places if had else ():  # its trains wait for each other: one more place alone may help
+            if not k: continue
+            track, part = places[k][0], places[k][4]; money, rows = better(both, s.trains, s.load, alone * passing.longer(s.trains, part)); gain = money - .02 * track
+            if gain > 0 and track <= world.spendable and (best is None or gain - world.scarce * track > best[0]): best = gain - world.scarce * track, gain, track, 0, None, rows, k
         if limit < 1: say('no more trains fit on its line and stations')
         for o in economy.offers(strategy.fast_only(world, least), plan['railtype'], q['cargo'], s.made, s.distance, s.distance * 1.15, lambda double: 0, strategy.fits(q, plan, state), 1, both=isinstance(q['src'], str), rated=.75) if limit > 0 else ():
             load = o.wagons * o.wagon['capacity']; trip = trip_days(s.distance, o.engine['speed'])
             if not o.double or 2 * load < s.load: continue  # a tiny train takes as much of the track as a full one
             wish = world.wishes.get(q['id'])
             if wish and (o.engine['id'], o.wagon['id']) != (wish['engine'], wish['wagon']): continue
-            for track, loops, n in [(t, k, n) for t, k, all_in in ways for n in range(1, min(limit, all_in - s.trains) + 1)]:
-                new = s.trains + n; mean = (s.trains * s.load + n * load) / new; money, rows = better(both, new, mean, new / (s.trains / s.trip + n / trip) * (passing.SLOWER if loops is not None else 1))
+            for track, loops, part, n in [(t, k, part, n) for t, k, all_in, part in ways for n in range(1, min(limit, all_in - s.trains) + 1)]:
+                new = s.trains + n; mean = (s.trains * s.load + n * load) / new; money, rows = better(both, new, mean, new / (s.trains / alone + n / trip) * (passing.longer(new, part) if loops is not None else 1))
                 gain = money - n * (o.engine['running'] + o.wagons * o.wagon['running'] + o.train_cost / max(5, o.engine['life'] / 365)); price = n * o.train_cost + track
                 worth = gain - o.rate * price
                 if tried is None or gain > tried[1]: tried = price, gain, n
@@ -356,6 +365,9 @@ def more_trains(c, world, state, found, why):
         if tried: say(f"{tried[2]} more trains cost {tried[0]:,.0f} for {tried[1]:,.0f} a year")
         if best:
             _, gain, price, n, o, rows, loops = best
+            if o is None:
+                out.append(Option('trains', f"{s.name} keeps a rating of {s.rating:.0f}%, its trains wait for each other: {loops} more passing place{'s' if loops > 1 else ''}, for about {rows[0][2]:.0f}%", price, gain, s.trip, 'ratings',
+                                  {'line': q['id'], 'offer': None, 'expect': rows, 'places': places[loops][1:3]})); continue
             out.append(Option('trains', f"{s.name} keeps a rating of {s.rating:.0f}%, {explain(s)['lack']}: {n} more {o.engine['name']} with {o.wagons} {o.wagon['name']}, for about {rows[0][2]:.0f}%" + ('' if q['double'] or loops == 0 else f", and {loops} passing place{'s' if loops > 1 else ''}" if loops else ', and the second lane'), price, gain, s.trip, 'ratings',
                               {'line': q['id'], 'offer': dataclasses.replace(o, trains=n, capital=price, net=gain), 'expect': rows} | ({'places': places[loops][1:3]} if loops else {})))
     return out
@@ -516,8 +528,9 @@ def passes(c, option, state):
     """Passing places first; strategy.settle() buys the trains once the old one has driven through."""
     import passing, strategy
     q = next(q for q in state['lines'] if q['id'] == option.data['line']); o = option.data['offer']; had = q.get('spent', 0); strategy.track_cost(q)
-    if passing.lay(c, q, state, *option.data['places'], o.trains):
-        q['train'] = {'engine': o.engine['id'], 'wagon': o.wagon['id'], 'wagons': o.wagons}; q['train_cost'] = o.train_cost; q['added'] = strategy.day_of(c.status()); strategy.save(state)
+    if passing.lay(c, q, state, *option.data['places'], o.trains if o else 0):
+        if o: q['train'] = {'engine': o.engine['id'], 'wagon': o.wagon['id'], 'wagons': o.wagons}; q['train_cost'] = o.train_cost
+        q['added'] = strategy.day_of(c.status()); strategy.save(state)
     return q.get('spent', 0) - had
 
 

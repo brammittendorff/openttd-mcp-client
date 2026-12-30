@@ -488,7 +488,12 @@ class FirstLine(unittest.TestCase):
         for v in g.veh.values(): v["tile"] = list(lane[i][:2])
         strategy.settle(g, state); self.assertEqual(len(g.veh), had)  # in the middle of it is not through it
         for v in g.veh.values(): v["tile"] = list(lane[-2][:2])
-        strategy.settle(g, state); self.assertGreater(len([v for v in g.veh.values() if v["primary"]]), 1); self.assertNotIn("settle", strategy.load()["lines"][0]); self.assertEqual(passing.offer(g, w_, strategy.load()["lines"][0]), {})
+        strategy.settle(g, state); self.assertGreater(len([v for v in g.veh.values() if v["primary"]]), 1); self.assertNotIn("settle", strategy.load()["lines"][0])
+        # One place more goes into the longest part that is left, and with no new trains nothing has to be waited for.
+        state = strategy.load(); q = state["lines"][0]; passing.KNOWN.clear(); had = passing.widest(lane, q["loops"]); _, extra, todo = passing.offer(g, world.World(g), q)[1]; (u, v), = extra; n = len(g.veh)
+        self.assertTrue(v < i or u > j); self.assertLess(passing.widest(lane, [*q["loops"], *extra]), had + 1e-9)
+        for t in g.veh.values(): t["tile"] = list(lane[1][:2])
+        self.assertTrue(passing.lay(g, q, state, extra, todo, 0)); q = strategy.load()["lines"][0]; self.assertEqual(q["loops"], sorted([[i, j], [u, v]])); self.assertNotIn("settle", q); self.assertEqual(len(g.veh), n)
 
     def test_a_passing_place_that_fails_leaves_the_line_as_it_was(self):
         import passing

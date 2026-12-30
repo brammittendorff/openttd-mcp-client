@@ -503,11 +503,12 @@ def spacing(c, m, V, state, tick):
         if any(n not in stations for n in q['stations']): continue
         ends = {n: stations[n]['tile'] for n in q['stations']}; at = {v['id']: around(q, v, ends) for v in mine}; hole = widest(at.values())
         waits = next((g[1] for g in stations[q['stations'][0]]['cargo'] if g[0] == q['cargo']), 0); room = sum(v['room'] for v in mine) / len(mine)
-        # Without cargo that waits a bunch at the source is a queue, and the number of trains is the trouble.
-        b['seen'] = [*b['seen'], hole >= BUNCH and waits >= 2 * room][-SAMPLES:]
+        # Without cargo that waits a bunch at the source is a queue, and the number of trains is the trouble. A small source never has two loads waiting:
+        # there half a load is enough when no train stands at it.
+        empty = not any(v['loading'] and v['last_station'] == q['stations'][0] for v in mine); b['seen'] = [*b['seen'], hole >= BUNCH and waits >= room * (.5 if empty else 2)][-SAMPLES:]
         if not b['on'] and sum(b['seen']) >= (HURRY if tick - m.get('urgent', {}).get(str(q['id']), -10 ** 9) < 60 * DAY else OFTEN):
             b['on'] = tick; w.log(f"jam: the {len(mine)} trains of {q['a']} - {q['b']} run in one bunch, {hole:.0%} of the round is empty and {waits} waits at {q['a']}. They leave one by one now.")
-        elif b['on'] and hole <= SPREAD:
+        elif b['on'] and hole <= max(SPREAD, 1.25 / len(mine)):  # four trains are never closer than a quarter of the round
             b.update(on=0, seen=[]); w.log(f"jam: the trains of {q['a']} - {q['b']} are spread again")
         fast = sorted(top[str(v['engine'])] for v in mine)[len(mine) // 2]
         for v in mine:

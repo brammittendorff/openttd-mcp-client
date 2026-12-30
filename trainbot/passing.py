@@ -10,11 +10,12 @@ import config
 import planner
 
 RAIL = 1
-SHARES = ((.5,), (1 / 3, 2 / 3))  # where the places lie along the line, for one and for two of them
-AWAY = .15                        # so far from there at most, as a part of the line
+PLACES = 4                        # on one line at most, laid at once or later
+AWAY = .15                        # so far from its best spot at most, as a part of the line
 PATIENCE = 45                     # seconds to wait until the train is out of the way
 TRIED = 60                        # pairs of points that are looked at
 SLOWER = 1.15                     # a round takes longer when trains wait for each other
+CROSS = 1.1                       # time in the longest part of single track, against driving through it only (measured: 55 days for 51)
 
 
 def most(places): return 2 * places + 1
@@ -23,12 +24,28 @@ def most(places): return 2 * places + 1
 def size(p): return 16 * (p[4] + 2) if p[4] else 16 if p[2] == p[3] else 8  # units, 16 to a tile
 
 
+def parts(lane, loops):
+    """The parts of the line where only one train fits, as [(units, first piece, last piece)] from the source on."""
+    edge = [0, *(e for p in sorted(map(tuple, loops)) for e in p), len(lane)]; return [(sum(map(size, lane[i:j])), i, j) for i, j in zip(edge[::2], edge[1::2])]
+
+
+def widest(lane, loops):
+    """The longest of them, as a part of the line."""
+    return max(p[0] for p in parts(lane, loops)) / max(1, sum(map(size, lane)))
+
+
+def longer(trains, part):
+    """How much longer a round takes than for a train alone. Every train needs the longest single part twice a round, and only one can be there: when that
+    is full, one train more only makes all others wait."""
+    return 1 if trains < 2 else max(SLOWER, trains * part * CROSS)
+
+
 def plain(grid, p):
     """Is this piece of the first lane flat and still just this one track of ours, without a signal? Only there points or a signal can come."""
     x, y = p[:2]; return not p[4] and grid['type'][y, x] >> 4 == RAIL and grid['m5'][y, x] == 1 << int(planner.TRACK[p[2], p[3]])
 
 
-def spot(grid, main, n, share, blocked):
+def spot(grid, main, n, share, blocked, away=AWAY):
     """A place for trains of n tiles near this part of the line: (first piece, last piece, second track, piece with the signal), or None. The second track may
     bend and bridge as it likes, it only has to leave the first one and come back to it."""
     lane = main['lanes']['out']; kind, free, over = planner.masks(grid, blocked); allow = planner.allowed(grid, free); room = 16 * (n + 1)
@@ -46,7 +63,7 @@ def spot(grid, main, n, share, blocked):
         for j in ends:
             inside = long[j] - long[i + 1]
             if inside > room * 2.5 or j > len(lane) - n - 9: break
-            if j > i and inside >= room + 16 and abs((long[i] + long[j]) / 2 - middle) < AWAY * long[-1] + 8 * n: pairs.append((abs((long[i] + long[j]) / 2 - middle) / 40 + inside / 16, i, j))
+            if j > i and inside >= room + 16 and abs((long[i] + long[j]) / 2 - middle) < away * long[-1] + 8 * n: pairs.append((abs((long[i] + long[j]) / 2 - middle) / 40 + inside / 16, i, j))
     for _, i, j in sorted(pairs)[:TRIED]:
         s = next((k for k in range(j - 1, i, -1) if plain(grid, lane[k])), None)  # the signal where a train waits before the points
         if s is None or long[s + 1] - long[i + 1] < room: continue
@@ -69,13 +86,18 @@ def steps(lane, place, rt, bridges, speed):
             + [planner._signal(q['tile'], turn(q['e']), turn(q['d']), 'loop'), planner._signal(old[:2], old[2], old[3], 'loop')])
 
 
-def find(grid, plan, places, blocked=(), bridges=None, speed=0, least=0):
-    """([(first piece, last piece)], steps) for so many places on this single line, or None."""
+def find(grid, plan, places, blocked=(), bridges=None, speed=0, least=0, had=()):
+    """([(first piece, last piece)], steps) for so many places on this single line, on top of those it had, or None."""
     main = plan['mainline']; n = max([least, main['train_length'], *(s['length'] for s in plan['stations'][:2])]); out = []
-    for share in SHARES[places - 1]:
-        if not (got := spot(grid, main, n, share, blocked)): return None
+    lane = main['lanes']['out']; whole = sum(map(size, lane))
+    for k in range(places):
+        if had:  # one more in the middle of the longest single part
+            units, i, j = max(parts(lane, [*had, *(g[:2] for g in out)])); share, away = (sum(map(size, lane[:i])) + units / 2) / whole, .3 * units / whole
+        else: share, away = (k + 1) / (places + 1), min(AWAY, .4 / (places + 1))
+        if not (got := spot(grid, main, n, share, blocked, away)): return None
         out.append(got)
-    if len(out) > 1 and out[0][1] + n >= out[1][0]: return None
+    all_ = sorted([*map(tuple, had), *(g[:2] for g in out)])
+    if any(a[1] + n >= b[0] for a, b in zip(all_, all_[1:])): return None
     return [g[:2] for g in out], [json.loads(json.dumps(s, default=int)) for g in out for s in steps(main['lanes']['out'], g, plan['railtype'], bridges, speed)]
 
 
@@ -83,17 +105,18 @@ KNOWN = {}  # {line: (day, what was found)}, for the search takes a second or tw
 
 
 def offer(c, world, q):
-    """{places: (cost, where, steps)} that can be laid on this line now. Reads and tests only."""
+    """{places: (cost, where, steps)} that can be laid on this line now, on top of what it has. Reads and tests only."""
     import strategy
     f = config.DATA / f"line_{q['id']}.json"; plan = json.loads(f.read_text(encoding='utf-8'))
-    if q['double'] or q.get('loops') or 'mainline' not in plan: return {}
+    had = q.get('loops') or []
+    if q['double'] or 'mainline' not in plan: return {}
     today = strategy.day_of(world.status)
     if q['id'] in KNOWN and 0 <= today - KNOWN[q['id']][0] < 60: return KNOWN[q['id']][1]
     speed = max((e['speed'] for e in world.engines if e['id'] == q['train']['engine']), default=0); grid, out = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])), {}
-    for places in (1, 2):
+    for places in range(1, min(PLACES - len(had), 2 if had else PLACES) + 1):
         blocked, least = set(), strategy.full_length(world)  # as long as the platforms may ever become, else as long as they are
         for attempt in range(8):
-            if not (got := find(grid, plan, places, blocked, world.bridges, speed, least)):
+            if not (got := find(grid, plan, places, blocked, world.bridges, speed, least, had)):
                 if not least: break
                 least = 0; continue
             where, todo = got; b = strategy.crew(c, 0, world.reserve); b.use(plan | {'steps': plan['steps'] + todo}); e = b.estimate(todo)
@@ -124,8 +147,10 @@ def lay(c, q, state, where, todo, more):
         if r['status'] != 'failed': raise Halt(r['status'], r.get('reason'))
         return False
     plan['steps'] += todo; f.write_text(json.dumps(plan), encoding='utf-8')
-    q.update(loops=[list(p) for p in where], spent=q.get('spent', 0) + b.spent, settle={'more': more, 'since': strategy.day_of(world.status), 'at': here(), 'loops': True}); q.pop('no_double', None); strategy.save(state)
-    strategy.w.log(f"{q['a']} - {q['b']}: {len(where)} passing place{'s' if len(where) > 1 else ''} laid for {b.spent:,}; {more} more trains follow as soon as the old one has driven through"); return True
+    q.update(loops=sorted([*q.get('loops', []), *(list(p) for p in where)]), spent=q.get('spent', 0) + b.spent); q.pop('no_double', None)
+    if more: q['settle'] = {'more': more, 'since': strategy.day_of(world.status), 'at': here(), 'loops': True}
+    strategy.save(state)
+    strategy.w.log(f"{q['a']} - {q['b']}: {len(where)} passing place{'s' if len(where) > 1 else ''} laid for {b.spent:,}" + (f'; {more} more trains follow as soon as the old ones have driven through' if more else '')); return True
 
 
 def safe(q, plan, at, tile):
