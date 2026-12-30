@@ -1226,13 +1226,12 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
     if act and 'track_price' not in load():
         grid = planner.grid_from_bridge(c._exchange, tuple(c.status()['map'])); state['track_price'] = round(track_price(c, grid, planner.masks(grid)[1], World(c).railtypes()[0])); save(state)
     while tries < 5 and built < most:
-        if act and memory is None and options.ask('gather', 'join', c, state): built += 1; say('A source has joined a main line.'); continue
-        if act and memory is not None: options.ask('gather', 'join', c, state, 0)  # only asks what a branch would cost and earn, builds nothing
+        if act: options.ask('gather', 'join', c, state, 0)  # only asks what a branch would cost and earn, builds nothing
         world = World(c); picks, why = choose(c, world, say, most - built, memory, versus)
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
-        if act and memory is not None:  # a source that can join a main line does so when nothing on offer pays back faster
-            quickest = min([versus, *(d.offer.payback for d in picks), *([memory['goal']['payback']] if not picks and memory.get('goal') else [])])
+        if act:  # a source that can join a main line does so when nothing on offer pays back faster
+            quickest = min([versus, *(d.offer.payback for d in picks), *([memory['goal']['payback']] if not picks and (memory or {}).get('goal') else [])])
             if options.ask('gather', 'join', c, state, quickest): built += 1; say('A source has joined a main line.'); continue
         goal = options.ask('gather', 'saving', state, world) if act and versus == math.inf and memory is not None else None; day = day_of(world.status)
         if not goal or memory.get('joining', {}).get('a') != goal[2]['a']: (memory if memory is not None else {}).pop('joining', None)

@@ -247,12 +247,15 @@ JOINERS = 4        # sources that are really planned at one look
 BETTER = .7        # a source waits when another one, the time to save for it included, pays back in this share of its time
 SAVING = 60        # days: how long the bot saves at most for a source that can join, and only when nothing on offer pays back faster
 SHORT = 30         # tiles between the stations: a shorter line has no room for the switches of a branch
+HOLD = 2           # years: a source whose branch pays back within this gets no line of its own to another place meanwhile
+SHARE = True       # False: new sources get lines of their own, to measure what sharing costs or brings
 REFUSED = 90       # days before a source that cannot join is asked again
 
 
 def first(c, world, found, say=print):
     """The first line, chosen together with the sources of the same cargo that can join it: (choice, why) or None. Joiners are estimates."""
     import planner, strategy
+    if not SHARE: return None
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); free = planner.masks(grid)[1]; tile, rows = {}, []; apart = strategy.apart
     for d in found:
         good = [o for o in d.offers if o.double and o.need <= world.spendable and o.net * strategy.patience(world) > o.capital]; rt = d.plan['railtype']
@@ -283,6 +286,14 @@ def singles(state):
     """Freight lines with one lane, whose second lane can still be laid so that others can join."""
     return [q for q in state['lines'] if q['state'] == 'running' and not q['double'] and not q.get('hook') and not q.get('no_double') and not q.get('trouble') and q['dst'] is not None and not isinstance(q['src'], str)
             and not any(m['cargo'] == q['cargo'] and m['dst'] == q['dst'] for m in shared(state))]
+
+
+def enough(offers, limit):
+    """The offer to begin with: the fastest payback, and more or longer trains only while what they cost more pays back sooner than anything else."""
+    best = min(offers, key=lambda o: o.payback)
+    for o in sorted(offers, key=lambda o: o.capital):
+        if o.capital > best.capital and o.net > best.net and (o.capital - best.capital) / (o.net - best.net) <= limit: best = o
+    return best
 
 
 def needs(o, i, m): return {'need': round(o.need), 'payback': round(o.payback, 2), 'a': i['name'], 'main': m['id'], 'cost': round(o.capital), 'net': round(o.net)}
@@ -333,22 +344,25 @@ def new_rails():
 
 def held(state, src, cargo, dst):
     """Whether this source must not get a line of its own to this place: it can join a main line, or nobody has looked yet."""
+    if not SHARE: return False
     refused = load().get('refused', {})
+    def waits(r, here):  # to another place it may go by itself when joining would take long to pay back
+        return r is None or r['how'] in ('money', 'later') and (here or r.get('payback', 0) <= HOLD) or r['how'] == 'poor' and here
     for m in shared(state):
         if m['cargo'] != cargo: continue
         r = refused.get(f"{src},{cargo},{m['id']}"); f = config.DATA / f"mainline_{m['id']}.json"
         if not f.exists() or set(json.loads(f.read_text(encoding='utf-8')).get('built', [])) != {'out', 'back'}: continue
-        if r is None: return True
-        if r['how'] in ('money', 'later') or r['how'] == 'poor' and dst == m['dst']: return True
+        if waits(r, dst == m['dst']): return True
     for m in singles(state):
         r = refused.get(f"{src},{cargo},{m['id']}")
-        if m['cargo'] == cargo and (r is None or r['how'] in ('money', 'later') or r['how'] == 'poor' and dst == m['dst']): return True
+        if m['cargo'] == cargo and waits(r, dst == m['dst']): return True
     return False
 
 
 def join(c, state, limit=math.inf):
     """Hook the best open source of the same cargo onto a main line. True when one was built. limit: years in which something else on offer pays back."""
     import strategy
+    if not SHARE: return False
     g = load(); refused = g.setdefault('refused', {}); world = World(c); day = strategy.day_of(world.status); taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - strategy.stranded(state['lines']); best = None
     for k in [k for k, r in refused.items() if day - r['day'] >= (30 if r['how'] in ('money', 'later') else REFUSED) or r['how'] in ('money', 'later') and world.spendable >= r.get('need', 0) and r.get('payback', 0) <= limit]: del refused[k]  # its turn has come: ask again at once
     for r in refused.values():
@@ -378,7 +392,7 @@ def join(c, state, limit=math.inf):
             if now and (quick := min(x.payback for x in now)) > limit:  # something else pays back faster: the mine waits, not the company
                 refused[key(i)] = {'day': day, 'how': 'later', 'why': why} | needs(min(now, key=lambda x: x.payback), near[i][0], m); continue
             if now:
-                o.offer = max([x for x in now if x.payback <= limit], key=lambda x: x.worth)  # the rest of its trains follow
+                o.offer = enough(now, limit)  # the rest of its trains follow
                 refused.pop(key(i))
                 if best is None or o.offer.worth > best[0].offer.worth: best = o, m
                 continue

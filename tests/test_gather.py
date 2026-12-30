@@ -1,4 +1,6 @@
 """Bringing the lines of one cargo together: the choice and the steps, with a pretend world. Nothing here touches a game."""
+import math
+import types
 import json
 import os
 import sys
@@ -120,6 +122,10 @@ class Gather(unittest.TestCase):
     def test_small_sources_count_for_fewer_years(self):
         self.assertLess(gather.lasts(24, 50), 10); self.assertGreater(gather.lasts(24, 85), 14); self.assertGreater(gather.lasts(336, 50), 14.9); self.assertEqual(gather.lasts(5, 85), 0)
 
+    def test_more_trains_only_while_they_pay_back_sooner_than_anything_else(self):
+        O = lambda capital, net: types.SimpleNamespace(capital=capital, net=net, payback=capital / net); offers = [O(35_000, 47_000), O(52_000, 55_000), O(70_000, 56_000)]
+        self.assertEqual([gather.enough(offers, x).capital for x in (1.2, 3, math.inf)], [35_000, 52_000, 70_000])
+
     def test_the_same_cargo_joins_and_only_what_cannot_join_may_stand_apart(self):
         main, open_ = self.state['lines'][0], [12, 13]; self.state['lines'] = [main]; self.state['main'] = 1; (config.DATA / 'mainline_1.json').write_text(json.dumps({'built': ['out', 'back'], 'railtype': 0}))
         self.world.renewing = (); self.world.industries += [{'id': 21, 'name': 'Plant 21', 'tile': [0, 0], 'produces': []}]; self.world.stations = [{'id': 3, 'tile': [0, 0], 'cargo': []}]; W = {i['id']: i for i in self.world.industries}
@@ -131,6 +137,7 @@ class Gather(unittest.TestCase):
             old = getattr(m, n); setattr(m, n, v); self.addCleanup(setattr, m, n, old)
         self.assertTrue(gather.join(self, self.state)); self.assertEqual((built, self.wide), ([12], 1)); self.assertFalse(gather.held(self.state, 13, 1, 21))  # nowhere for a station: it may have its own line
         plans[12].offer.need = 10 ** 9; self.state['lines'][0]['id'] = 1; self.assertFalse(gather.join(self, self.state)); self.assertTrue(gather.held(self.state, 12, 1, 21)); self.assertIn('money', gather.load()['refused']['12,1,1']['how'])  # it waits for the money
+        self.assertTrue(gather.held(self.state, 12, 1, 99)); g = gather.load(); g['refused']['12,1,1']['payback'] = 4; gather.save(g); self.assertFalse(gather.held(self.state, 12, 1, 99)); self.assertTrue(gather.held(self.state, 12, 1, self.state['lines'][0]['dst'])); g['refused']['12,1,1']['payback'] = .8; gather.save(g)
         r = gather.load()['refused']['12,1,1']; self.assertEqual((r['need'], r['main']), (10 ** 9, 1)); self.assertIsNone(gather.saving(self.state, self.world)); g = gather.load(); g['refused']['12,1,1']['need'] = self.world.spendable + 10_000; gather.save(g)
         self.world.status = self.status() | {'year': 1951}; self.assertLess(gather.saving(self.state, self.world)[1], strategy.SAVE); self.world.status = self.status()
         self.day = 5; self.world.status = self.status(); self.assertFalse(gather.join(self, self.state)); self.world.spendable += 10_000; plans[12].offer.need = 1; self.assertTrue(gather.join(self, self.state))
