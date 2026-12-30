@@ -23,7 +23,8 @@ Nothing has to be installed first: Python, the game client and its graphics are 
 | macOS 14 or newer on Apple Silicon | `openttd-trainbot-macos-arm64.tar.gz` |
 
 There is no download for a Mac with an Intel processor: a library the bot needs (numba) is no longer made for it.
-A release has the Linux and macOS files only when their test passed.
+A release has the Linux and macOS files only when their test passed. Version 0.1.0 has only the Windows file;
+the first files for Linux and macOS come with version 0.2.0. Until then you can build it yourself, see below.
 
 Releases are early test versions, marked *Pre-release* on the releases page.
 
