@@ -38,6 +38,7 @@ EARLY = 6         # months before the maximum age: from here on the game renews 
 PATIENCE = 5      # days a stopped train may stand in a depot without work
 DAY = 74          # ticks
 WORN = 40         # percent reliability below which a train that is half through its life is worn out
+SLOW = 20         # seconds to wait for a batch of commands
 CROWD = .5        # what one more train on the track costs the others, as a part of its running costs
 FEWER = .5        # smallest part of the trains of a line that longer ones may replace all of them with, at once
 DEPOT_ORDER = 1   # every line: load, pass the depot, unload
@@ -678,6 +679,11 @@ def _convert(c, b, net, tiles, target):
             b.spent += cost; b.posted += len(good)
             try: c.call('post_many', cmds=[x for x, _ in good])
             except builder.BridgeError as e: raise Halt('uncertain', f'no reply after a batch: {e}') from e
+            # A server throws a player out who has more than 16 commands waiting. They are carried out in order, so the last one tells that all are through.
+            a = good[-1][0]['args']; last = [[x, y] for x in range(a['tile'][0], a['end'][0] + 1) for y in range(a['tile'][1], a['end'][1] + 1)]; end = time.monotonic() + SLOW
+            while any(q and q[1] != target for q in c.call('railtypes', list=last)['types']):
+                if time.monotonic() > end: raise Halt('waiting', 'the server is slow to convert the rails; the next look goes on with it')
+                b._sleep(.05)
         end = time.monotonic() + 5
         while time.monotonic() < end and any(r and r[1] != target for r in c.call('railtypes', list=[list(t) for t in left[-4000:]])['types']): b._sleep(.05)
     raise Halt('uncertain', f'{len(left)} tiles could not be converted, the first at {left[0]}', tile=left[0])
