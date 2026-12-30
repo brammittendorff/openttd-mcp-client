@@ -27,7 +27,7 @@ import merge
 import planner
 import tracks
 import lines_base as w
-from builder import Halt
+from builder import Halt, off
 from world import World
 
 MORE = .5          # a move must earn at least this much more than the old line earns now. And it needs more trains than before: in the tests a longer
@@ -173,7 +173,7 @@ def _step(c, state, m, q):
         if q['phase'] == 'parking' and new['state'] != 'running':
             try: hook.resume(c, new, state)
             except Halt as h:
-                if h.status != 'failed' and day - q['day'] <= PATIENCE: raise  # no money now, or told to stop: go on at a later look
+                if off(h, c) or h.status != 'failed' and day - q['day'] <= PATIENCE: raise  # no money now, or told to stop: go on at a later look
                 undo(c, state, m, q, h.reason); return
         _watch.pop(q['new'], None); phase('trial', 'the old trains wait in their depot, the new ones run over the main line'); return
     S = merge.State.load(new['hook']); W = _watch.get(q['new'])

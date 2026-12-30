@@ -1,6 +1,7 @@
 """Batched building (one bot, 12 commands per round) and spread stations. """
 import time
 import builder, config
+from bridge_client import Out, Slow, seen, settle
 from builder import Halt, command, step_tiles
 BATCH = 12
 
@@ -71,12 +72,15 @@ class PipeMixin:
                 self._log(event='post_many', cmds=[g[1] for g in good], cost=cost, company=st['company'], server=st.get('server_address'))
                 self.spent += cost; self.posted += len(good)
                 try: res = self.c.call('post_many', cmds=[g[1] for g in good])['results']
+                except Slow as e: self.spent -= cost; self.posted -= len(good); raise Halt('slow', str(e)) from e
                 except builder.BridgeError as e: raise Halt('uncertain', f'no reply after a batch: {e}') from e
                 sent = [s for g, r in zip(good, res) if r.get('ok') and r.get('posted') for s in g[0]]; end = time.monotonic() + 6
                 while sent and time.monotonic() < end:
                     self._load(steps)
-                    if all(self.exists(s) for s in sent): break
+                    if all(self.exists(s) for s in sent): seen(self.c); break
                     time.sleep(.03)
+                else:  # a slow server, or it refused something: only when all of it is through does the map say what is missing
+                    if sent: self._through(); self._load(steps)
                 for s in sent:
                     if self.exists(s): done.add(id(s)); self.mine.append(s); self.log_built.append(s)
         finally: self.cache = None
@@ -84,6 +88,9 @@ class PipeMixin:
             if id(s) in old: self.count['existing'] += 1
             elif id(s) in done: self.count['built'] += 1
             else: self.count[self._build_step(start + i, s)] += 1
+    def _through(self):
+        try: settle(self.c)
+        except Slow as e: raise Halt('slow', str(e)) from e
     def undo_batch(self, steps):
         """Remove our own open-line pieces of an abandoned plan."""
         for i in range(0, len(steps), BATCH):
@@ -91,11 +98,14 @@ class PipeMixin:
             cmds = [{'name': 'remove_track', 'args': {'tile': s['args']['tile'], 'track': s['args']['track']}} if s['name'] == 'track' else {'name': 'clear', 'args': {'tile': s['args']['tile']}} for s in there]
             if not cmds: continue
             st = self._guard(); self._log(event='post_many', cmds=cmds, cost=0, company=st['company'], server=st.get('server_address'))
-            self.c.call('post_many', cmds=cmds); end = time.monotonic() + 5
+            try: self.c.call('post_many', cmds=cmds)
+            except Slow as e: raise Halt('slow', str(e)) from e
+            end = time.monotonic() + 5
             while time.monotonic() < end:
                 self._load(there); gone = not any(self.exists(s) for s in there); self.cache = None
-                if gone: break
+                if gone: seen(self.c); break
                 time.sleep(.03)
+            else: self._through()
             key = lambda s: (s['name'], tuple(s['args']['tile']), s['args'].get('track'))
             self._load(there); dead = {key(s) for s in there if not self.exists(s)}; self.cache = None
             self.log_built[:] = [s for s in self.log_built if key(s) not in dead]  # another bot may build here next
@@ -122,7 +132,7 @@ class PipeMixin:
                     i = j
                 out['status'] = 'done'
         except Halt as h: out.update(status=h.status, reason=h.reason, step=h.step, avoid=h.tile)
-        except builder.BridgeError as e: out.update(status='uncertain', reason=str(e))
+        except builder.BridgeError as e: out.update(status='refused' if isinstance(e, Out) else 'uncertain', reason=str(e))
         return out | self.count | {'spent': self.spent}
 
 SPREAD, R = 12, 4

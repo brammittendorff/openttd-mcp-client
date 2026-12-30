@@ -6,6 +6,7 @@ import test_strategy as base  # sets the settings for a throwaway data folder
 from test_strategy import Island, engine, industry, wagon
 
 import config
+import options
 import renewal
 import routes
 import strategy
@@ -68,7 +69,7 @@ class Yard(Island):
             if a["railtype"] != 1 and any(u["tile"] == list(t) for t in hit for u in self.veh.values()): return no("train in the way")
             if not hit: return no("no rails")
             self.prices["convert"] = 500 * sum(max(1, bin(self.row(*t)[6] & 63).count("1")) if self.row(*t)[0] == 16 and self.row(*t)[6] < 128 else 1 for t in hit)
-        self.prices |= {"group": 0, "order_depot": 0, "skip_order": 0, "skip_to": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0}
+        self.prices |= {"group": 0, "order_depot": 0, "skip_order": 0, "skip_to": 0, "replace_engine": 0, "renew": 0, "to_depot": 0, "share_orders": 0, "sell": -500, "attach": 0, "shorten": -500}
         costs = {e["id"]: e["cost"] for e in self.catalogue()}
         if name == "buy": self.prices["buy"] = costs[a["engine"]]
         if name == "clone": self.prices["clone"] = sum(costs[u[0]] for u in v["units"])
@@ -109,6 +110,7 @@ class Yard(Island):
         elif name == "clone": self.src = self.veh[a["vehicle"]]; super().apply(name, a, t)
         elif name == "buy" and a["engine"] in (3, 11, 12): self.new(tile=list(t), engine=a["engine"], parts=1)
         elif name == "buy" and a["engine"] in (5, 6, 15): self.new(tile=list(t), engine=a["engine"], primary=False, stopped=False)
+        elif name == "shorten": units = v["units"]; cars = [u for u in units if u[0] in (5, 6, 15)]; v["units"] = [u for u in units if u not in cars] + cars[:a["keep"]]
         elif name == "attach": self.veh[a["to"]]["units"] += v["units"]; self.veh[a["to"]]["parts"] += 1; del self.veh[a["vehicle"]]
         elif name == "to_depot": v.update(tile=list(self.home(v)), stopped=True, in_depot=True, loading=False); self.replace(v)
         elif name == "start_stop": super().apply(name, a, t); v["in_depot"] = v["stopped"]; v.update(self.away(v) if not v["stopped"] else {})
@@ -213,12 +215,36 @@ class Renewal(unittest.TestCase):
         g.call = slow; renewal._convert(g, b, net, net.tiles, 1); self.assertGreater(len(most), 1); self.assertLessEqual(max(most), 12); self.assertEqual({g.types.get(t) for t in net.tiles}, {1})
         g.call = lambda op, **a: {"results": []} if op == "post_many" else call(op, **a); old = renewal.SLOW; renewal.SLOW = .1; self.addCleanup(setattr, renewal, "SLOW", old)
         with self.assertRaises(Halt) as h: renewal._convert(g, b, net, net.tiles, 2)
-        self.assertEqual(h.exception.status, "waiting")
+        self.assertEqual(h.exception.status, "slow")
 
-    def test_trains_too_many_that_cannot_be_sold_are_paid_for(self):
-        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; cheap = o.price; k = o.data["todo"]["1"]["trains"]; self.assertLess(k, self.n)
-        renewal.do(self.g, o, strategy.load()); m = renewal.load(); m["jobs"][0]["from"] -= 400 * 74; m["sent"] = {}; renewal.save(m); renewal.step(self.g, strategy.load())
-        self.assertGreater(renewal.load()["jobs"][0]["price"], cheap); self.play(); wish = renewal._wish(o.data["todo"]["1"]); self.assertEqual({v["units"][1:].__len__() for v in self.healthy()}, {wish[2]}); self.assertEqual((len(self.healthy()), self.g.sold), (self.n, []))
+    def test_no_longer_train_where_it_is_alone_fills_slowly_or_crawls(self):
+        ok = lambda trains=3, n=5, load=120, a_day=7, heap=0, after=(60, 40): renewal.fills(trains, 3, n, load, a_day, heap, (60, 40), after)
+        self.assertTrue(ok()); self.assertTrue(ok(load=400, heap=800)); self.assertTrue(ok(load=400, a_day=None))
+        for bad in ({"trains": 1}, {"n": 6}, {"load": 400}, {"after": (60, 20)}, {"after": (50, 40)}): self.assertFalse(ok(**bad), bad)
+        g = self.g; state = strategy.load(); q = state["lines"][0]; a = renewal.look(g, world.World(g), state)[0]; e, w_, n = a.usual; a.heap = 0
+        self.assertEqual((q["stations"][0] in q.get("waits", []) or not isinstance(q["src"], str)), True)
+        a.made, a.rating = 4000, 80; self.assertTrue(a.grows(e, w_, n + 1, 2)); self.assertFalse(a.grows(e, w_, n + 1, 1))
+        a.made = 5; self.assertFalse(a.grows(e, w_, n + 1, 2)); self.assertTrue(a.grows(e, w_, n, 1))
+        for best in (a.fresh(0, 1), a.top(0, 1)): self.assertTrue(best is None or n in best)  # both keep the length
+
+    def test_trains_too_many_are_sold_only_after_enough_are_longer(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; k = o.data["todo"]["1"]["trains"]; wish = renewal._wish(o.data["todo"]["1"]); self.assertLess(k, self.n); had, self.n = self.n, k; real = self.g.apply
+        for v in self.g.veh.values(): v["load"] = 0
+        def watch(name, a, t):
+            if name == "sell": self.assertGreaterEqual(sum(len(v["units"]) - 1 >= wish[2] and v["engine"] == wish[0] for v in self.healthy()), k)
+            real(name, a, t)
+        self.g.apply = watch; self.play(o); self.assertEqual(len(self.g.sold), had - k)
+
+    def test_trains_bought_meanwhile_are_not_sold_as_too_many(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; k = o.data["todo"]["1"]["trains"]; had = self.n; self.assertLess(k, had); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)
+        for v in self.g.veh.values(): v["load"] = 0
+        def bought(c, b, q, mine, ready, job, memory, tick): job["count"]["1"] = had - 1; return old(c, b, q, mine, ready, job, memory, tick)  # one of them came after the work began
+        renewal._surplus = bought; self.n = k + 1; self.play(o); self.assertEqual((len(self.healthy()), len(self.g.sold)), (k + 1, had - k - 1))
+
+    def test_trains_too_many_that_cannot_be_sold_stay(self):
+        renewal.FEWER = .5; self.g.modern = True; o = self.options()[0]; wish = renewal._wish(o.data["todo"]["1"]); old = renewal._surplus; self.addCleanup(setattr, renewal, "_surplus", old)
+        def late(c, b, q, mine, ready, job, memory, tick): job["todo"]["1"].setdefault("ready", tick - 400 * 74); return old(c, b, q, mine, ready, job, memory, tick)
+        renewal._surplus = late; self.play(o); self.assertEqual({len(v["units"]) - 1 for v in self.healthy()}, {wish[2]}); self.assertEqual((len(self.healthy()), self.g.sold), (self.n, []))
 
     def test_platforms_grow_at_both_ends_and_longer_trains_follow(self):
         import longer
@@ -289,6 +315,11 @@ class Renewal(unittest.TestCase):
         self.g.modern = True; self.play(rounds=1); renewal.do(self.g, self.options()[0], strategy.load()); self.g.money = 100
         for i in range(60): self.g.date += 80; self.g.service(); renewal.step(self.g, strategy.load())
         self.assertEqual((self.g.swaps, self.g.rules, renewal.load()["jobs"]), (0, {}, [])); self.assertFalse(any(v["stopped"] for v in self.healthy()))
+
+    def test_trains_that_became_too_long_lose_their_last_wagons(self):
+        v = self.healthy()[0]; engine, cars = v["engine"], [u[0] for u in v["units"][1:]]; self.assertGreater(len(cars), 1); job = lambda most: {"kind": "trains", "lines": [1], "todo": {"1": {"engine": engine, "wagon": cars[0], "wagons": len(cars) - 1} | most}}
+        for most, left in (({}, len(cars)), ({"most": True}, len(cars) - 1)):
+            self.play(options.Option("shorter trains", "test", 0, 500, data=job(most))); self.assertEqual({len(v["units"]) - 1 for v in self.healthy()}, {left})
 
     def test_a_line_whose_cargo_nobody_takes_is_not_renewed_any_further(self):
         self.g.modern = True; self.play(rounds=1); renewal.do(self.g, self.options()[0], strategy.load()); self.assertTrue(renewal.load()["jobs"]); state = strategy.load()

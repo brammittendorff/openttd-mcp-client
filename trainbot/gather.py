@@ -29,7 +29,7 @@ import link
 import merge
 import move
 import lines_base as w
-from builder import Halt
+from builder import Halt, off
 from options import Option
 from world import World
 
@@ -405,7 +405,7 @@ def join(c, state, limit=math.inf):
     w.log(f"{o.src['name']} joins the main line {m['a']} - {m['b']}: {o.reason}")
     try: hook.hook(c, o, state)
     except Halt as h:
-        if h.status in ('stopped', 'refused'): raise
+        if off(h, c): raise
         w.log(f"{o.src['name']}: {h.status}, {h.reason}")
         if any(q['src'] == o.src['id'] and q['cargo'] == o.cargo and q['state'] == 'building' for q in state['lines']): raise  # part of it stands: it is finished later
         g = load(); g.setdefault('refused', {})[f"{o.src['id']},{o.cargo},{m['id']}"] = {'day': day, 'how': 'no way', 'why': h.reason}; save(g); return False
@@ -450,7 +450,7 @@ def step(c, state):
             w.log(f"{q['a']} goes to {main['b']} over the line of {main['a']}, {len(r['taken'])} of {len(r['taken']) + len(r['todo'])}: {o.reason}. Until now {far} tiles to {q['b']}, {now:,.0f} a year.")
             try: move.do(c, Option('move', '', o.capital, o.profit - now, 0, 'move', {'old': n, 'now': now, 'option': o, 'whole': True}), state)
             except Halt as h:
-                if h.status in ('stopped', 'refused'): raise
+                if off(h, c): raise
                 w.log(f"{q['a']}: {h.reason}. The growth loop tries again.")
             return
     for k in sorted({q['cargo'] for q in state['lines'] if q['state'] == 'running' and not isinstance(q['src'], str)}):

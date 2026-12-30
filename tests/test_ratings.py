@@ -176,6 +176,16 @@ class Remedies(Base):
         g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.small(g, 5); self.watched(g, state); self.assertEqual(self.longer(g, state), [])
         g = Valley(trains=3, heap=20, rating=69, made=30); g.loads = True; self.watched(g, state); self.assertEqual(self.longer(g, state), [])
 
+    def test_the_old_length_again_where_longer_trains_did_harm(self):
+        g, state = Valley(trains=3, heap=20, rating=35, made=100), self.line(); self.small(g, 4); self.watched(g, state); n = r.notes(); day = r.day_of(world.World(g).status)
+        n["tried"] = [{"station": 7, "cargo": self.only(g, state).cargo, "line": 1, "kind": "better trains", "day": day - r.CHECK, "before": 68, "expected": 89, "was": [5, 2]}]; r.keep(n)
+        w_ = world.World(g); found = r.sources(g, w_, state); r.judge(found, day); self.assertEqual(r.notes()["back"], {"1": [5, 2, 68]})
+        (o,) = r.back(g, w_, state, found); self.assertEqual((o.kind, o.data["todo"]["1"]["wagons"], o.data["todo"]["1"]["most"]), ("shorter trains", 2, True))
+        import renewal; old, renewal.do = renewal.do, lambda *a: 0
+        try: r.do(g, o, state)
+        finally: renewal.do = old
+        self.assertEqual((state["lines"][0]["most"], r.notes()["back"]), (2, {}))
+
     def test_a_heap_shows_what_the_trains_really_do(self):
         g, state = Valley(trains=12, heap=1400, rating=41, made=300), self.line(); self.watched(g, state); s = self.only(g, state); self.assertLess(s.real, 1); self.assertAlmostEqual(s.capacity(), max(.3 * s.paper, 300 * 12 * s.rating / 100), delta=1)
         g = Valley(trains=12, heap=40, rating=69, made=300); self.watched(g, state); self.assertEqual(self.only(g, state).real, 1)
