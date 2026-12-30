@@ -26,7 +26,7 @@ The caller holds data/link.lock, like for every use of the link.
 import json, time
 from dataclasses import dataclass
 
-import builder, config, economy, jams, merge, planner, stations
+import builder, config, economy, jams, merge, planner, routes, stations
 import lines_base as w
 from builder import DIRS, Halt
 from options import Option
@@ -554,8 +554,10 @@ def _go(b, vid, memory):
     """Start a train that we stopped. One that was called in while loading still has that station as its order: it would wait beside the station for
     a free platform behind all other trains, for years on a busy line. So it goes on to the other end with what it has."""
     v = b._vehicle(vid)
-    if v and v['order'] == 0 and v['load'] > 0: b._post({'name': 'skip_order', 'args': {'vehicle': vid, 'position': DEPOT_ORDER + 1}})
-    b._start(vid); memory['sent'].pop(str(vid), None); save(memory)
+    if v and not v['in_depot']: b._start(vid)
+    elif v and not routes.wake(b.c, b, v, DEPOT_ORDER + 1 if v['order'] == 0 and v['load'] > 0 else None):
+        jams.strand(v, memory['sent'].get(str(vid), {}).get('line'), b.c.status()['tick']); w.log('renewal WARNING: train', vid, 'cannot reach any station of its line from the depot at', tuple(v['tile']), 'and stays there')
+    memory['sent'].pop(str(vid), None); save(memory)
 
 
 def _post(b, name, **args):
@@ -631,7 +633,7 @@ def _lengthen(c, b, q, wish, kinds, mine, job, memory, tick):
     for v in _fleet(c, q):
         if free <= 0: break
         if str(v['id']) in sent or v['stopped'] or v['id'] in rest or v['id'] not in ids or _is(v, wish, kinds): continue
-        if _passes_depot(v, plan): free -= _send(b, v, q['id'], memory, tick)
+        if _passes_depot(v, plan) and routes.fit(c, v): free -= _send(b, v, q['id'], memory, tick)
 
 
 def _note(c, q, wish, state):

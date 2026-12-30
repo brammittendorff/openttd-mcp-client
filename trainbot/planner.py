@@ -121,8 +121,26 @@ class Site:
 WEIGHT = None
 
 
-def find_sites(grid, free, kind, town, length, toward, radius=30, keep=12):
-    """Flat free sites, best house coverage first, with near-duplicates dropped."""
+EDGE = (12, 6, 3, 9)  # the two corners at the side of a tile in each direction, as bits of the slope
+
+
+def level_with(d, length):
+    """Slopes on which each tile of a terminus still becomes level, on a foundation as high as its highest corner: {(u, v): table per slope}."""
+    n, right, left = length, (d + 1) % 4, (d + 3) % 4
+    tracks = {(u, v): [TRACK[d, d]] for u in range(n, n + 7) for v in (0, 1)}
+    for at, more in (((n + 1, 0), [TRACK[d, right]]), ((n + 1, 1), [TRACK[right, d]]), ((n + 2, 1), [TRACK[d, left]]), ((n + 2, 0), [TRACK[left, d]]), ((n + 4, 1), [TRACK[d, right], TRACK[left, d]])):
+        tracks[at] += more
+    out = {at: np.array([s == 0 or s < 16 and all(_LEVEL[s] >> t & 1 for t in ts) for s in range(256)]) for at, ts in tracks.items()}
+    ends = EDGE[d], EDGE[(d + 2) % 4]
+    platform = np.array([s == 0 or s < 16 and bool(s & ends[0]) and bool(s & ends[1]) for s in range(256)])
+    out |= {(u, v): platform for u in range(n) for v in (0, 1)}
+    out[n + 4, 2] = np.array([s == 0 or s < 16 and bool(s & EDGE[left]) for s in range(256)])
+    out |= {(n + 6, v): np.arange(256) == 0 for v in (0, 1)}  # the open line starts at the height of the ground
+    return out
+
+
+def find_sites(grid, free, kind, town, length, toward, radius=30, keep=12, slopes=False, fit=None):
+    """Flat free sites, best house coverage first, with near-duplicates dropped. slopes: also where foundations make it level, and with little room in front. fit: a test that each site must pass."""
     h, w = kind.shape
     value = (kind == HOUSE) if WEIGHT is None else WEIGHT  # WEIGHT: optional people per tile, in tens
     acc = np.pad(value.astype(np.int64), ((1, 0), (1, 0))).cumsum(0).cumsum(1)
@@ -132,7 +150,8 @@ def find_sites(grid, free, kind, town, length, toward, radius=30, keep=12):
     for d in range(4):
         ref = Site(0, 0, d, length, 0, None)
         need = np.array(ref.footprint())
-        ahead = np.array(ref.runout(0) + ref.runout(1))
+        run = 1 if slopes else 4  # where room is short the way may turn at once
+        ahead = np.array(ref.runout(0)[:run] + ref.runout(1)[:run])
         plat = np.array([ref.at(u, v) for u in range(length) for v in (0, 1)])
         x0, y0 = plat.min(0) - CATCHMENT
         x1, y1 = plat.max(0) + CATCHMENT + 1
@@ -141,8 +160,15 @@ def find_sites(grid, free, kind, town, length, toward, radius=30, keep=12):
                           max(tx - radius, 1 - lo[0]):min(tx + radius + 1, w - 1 - hi[0])]
         ok = np.ones(xs.shape, bool)
         z = grid["z"][ys, xs]
-        for dx, dy in need:
-            ok &= flat[ys + dy, xs + dx] & (grid["z"][ys + dy, xs + dx] == z)
+        if slopes:
+            (ox, oy), top = ref.at(length + 6, 0), grid["z"] + (grid["slope"] > 0)
+            z = top[ys + oy, xs + ox]
+            for (u, v), table in level_with(d, length).items():
+                dx, dy = ref.at(u, v)
+                ok &= free[ys + dy, xs + dx] & table[grid["slope"][ys + dy, xs + dx]] & (top[ys + dy, xs + dx] == z)
+        else:
+            for dx, dy in need:
+                ok &= flat[ys + dy, xs + dx] & (grid["z"][ys + dy, xs + dx] == z)
         for dx, dy in ahead:
             ok &= free[ys + dy, xs + dx]
         ax, bx = np.clip(xs + x0, 0, w), np.clip(xs + x1, 0, w)
@@ -156,7 +182,10 @@ def find_sites(grid, free, kind, town, length, toward, radius=30, keep=12):
     out = []
     for _, c, x, y, d in found:
         if all(abs(x - s.x) + abs(y - s.y) > 5 or s.d != d for s in out):
-            out.append(Site(x, y, d, length, c, None))
+            site = Site(x, y, d, length, c, None)
+            if fit and not fit(site):
+                continue
+            out.append(site)
             if len(out) == keep:
                 break
     return out

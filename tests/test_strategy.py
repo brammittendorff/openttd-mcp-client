@@ -1,9 +1,11 @@
 """Tests for the assessment, the choice of a first line, the loan and the paired track layout. No real game is contacted."""
+import argparse
 import concurrent.futures
 import json
 import os
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 
@@ -335,6 +337,17 @@ class FirstLine(unittest.TestCase):
         w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
         self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))
 
+    def test_money_that_stays_idle_may_take_longer_to_come_back(self):
+        world_ = lambda money, day=0: types.SimpleNamespace(spendable=money, most_loan=300_000, status={'year': 1953, 'month': 1, 'day': day})
+        start = strategy.day_of(world_(0).status); self.addCleanup(setattr, strategy, 'EMPTY', None)
+        self.assertEqual(strategy.patience(world_(600_000, 180)), 4); self.assertIsNone(strategy.World.limit(world_(600_000)))
+        strategy.EMPTY = start
+        self.assertEqual([strategy.patience(world_(600_000, d)) for d in (0, 90, 180, 900)], [4, 7, 10, strategy.LASTS])
+        self.assertEqual(strategy.patience(world_(200_000, 900)), 4); self.assertIsNone(strategy.World.limit(world_(200_000, 900)))  # money is short again
+        strategy.spent(world_(600_000), 9_000, .5); self.assertIsNotNone(strategy.EMPTY)  # one train does not use up the money
+        strategy.spent(world_(600_000), 90_000, 8); self.assertIsNotNone(strategy.EMPTY)  # nor is a slow line a sign that better ones are back
+        strategy.spent(world_(600_000), 90_000, 2); self.assertIsNone(strategy.EMPTY)
+
     def test_goes_on_looking_before_it_rests_and_says_why_money_is_idle(self):
         g = self.two_mines(); g.works[1]["produces"] = []; g.money = 3_000_000; memory, told = {}, []; real, log = strategy.expand, strategy.w.log
         def nothing(c, act, state, say, most, mem, *a): say("  Coal: X - Y: no flat free land"); say("No line pays back soon enough."); say("Nothing is built."); mem["unseen"] = left[0]; return False
@@ -459,6 +472,18 @@ class FirstLine(unittest.TestCase):
         strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]}); self.assertEqual(g.posts[-1][1]["join"], 8)
         takes[:] = [[5, 0, 0, True]]; self.assertFalse(accept.missing(world.World(g), line))
 
+    def test_a_town_station_with_hardly_a_house_to_spare_gets_a_tile_in_time(self):
+        g = Island(); g.places = [{"id": 3, "name": "Town", "population": 2000, "tile": [60, 60], "supply": []}]; g.st = [{"id": 8, "tile": [68, 58], "w": 2, "h": 4, "name": "Town"}]; have, best = [9], 14; real = g.call
+        g.stations = lambda: [s | {"cargo": [[5, 0, 0, True]]} for s in g.st]; line = {"id": 1, "cargo": 5, "stations": [7, 8], "a": "Works", "b": "Town", "dst": "t3"}
+        g.call = lambda op, **a: {"areas": [{"accepts": {"5": have[0] if q[:2] == [68, 58] else best}, "industries": []} for q in a["list"]]} if op == "catchment" else real(op, **a)
+        self.assertTrue(accept.strengthen(g, world.World(g), line, strategy.crew)); self.assertEqual((g.posts[-1][0], g.posts[-1][1]["join"]), ("station", 8)); had = len(g.posts)
+        best = 11; self.assertFalse(accept.strengthen(g, world.World(g), line, strategy.crew)); have[0], best = 12, 30; self.assertFalse(accept.strengthen(g, world.World(g), line, strategy.crew)); self.assertEqual(len(g.posts), had)
+
+    def test_a_source_whose_town_takes_nothing_any_more_gets_a_new_line(self):
+        g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; g.works[0]["produces"] = [[1, 160, 150]]; left = lambda: next((r[3] for r in world.World(g).routes() if r[1]["id"] == 0), 0); self.assertEqual(left(), 10)
+        q.update(trouble="Plant does not accept Coal any more", refused=True); strategy.save(state); self.assertEqual(left(), 160); self.assertEqual(world.stranded(state["lines"]), {(0, 1)})
+        state["lines"].append(q | {"id": 2, "trouble": "", "refused": False}); strategy.save(state); self.assertEqual(left(), 10)  # it has one
+
     def test_a_rich_company_plans_its_routes_in_the_background(self):
         g = Island(); w_ = world.World(g); now = strategy._survey(g, w_, 9, self.said.append); self.assertTrue(now); strategy.PLANS.clear()
         g.money = 5_000_000; w_ = world.World(g); strategy.POOL = threads = Threads(False); found, looks, most = [], 0, 0
@@ -576,10 +601,16 @@ class FirstLine(unittest.TestCase):
         self.start(g); q = strategy.load()["lines"]; self.assertIn(("Sawmill", "t0"), [(x["a"], x["dst"]) for x in q]); self.assertEqual(strategy.load()["goals"]["5"], ["t0"])
         g.wants = []; w2 = world.World(g); self.assertEqual([q for q in w2.routes() if q[0] == 5], [])
 
-    def test_a_line_between_towns_does_not_wait_for_full_loads(self):
+    def test_a_line_between_towns_does_not_wait_until_ratings_says_so(self):
         g = Island(industries=[industry(0, "Dead mine", (80, 80))]); self.towns(g, (30, 40), (125, 110)); self.start(g); q = strategy.load()["lines"][0]
         self.assertEqual((q["src"], q["dst"], q["cargo"], q["state"]), ("t0", "t1", 0, "running")); self.assertNotIn("goals", strategy.load())
         self.assertFalse(any(a.get("full_load") for n, a in g.posts if n == "order_station"))
+
+    def test_a_shared_destination_that_cannot_be_reached_does_not_stop_the_others(self):
+        mine, near, far = {'id': 1, 'name': 'Mine'}, {'id': 2, 'name': 'Near'}, {'id': 3, 'name': 'Far'}; offer = lambda net: argparse.Namespace(net=net)
+        rows = [((1, 0, mine, far, 100, offer(1000)), 0), ((1, 0, mine, near, 100, offer(900)), 0)]; strategy.save({'lines': [], 'goals': {'0': [3]}}); self.addCleanup(strategy.PLANS.clear)
+        self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3])
+        strategy.PLANS[0, 0, 1, 3] = (0, 'no flat free land'); self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3, 2])
 
     def test_a_full_destination_gets_a_second_one(self):
         g = self.two_mines(); state = strategy.load(); w_ = world.World(g); memory = {}

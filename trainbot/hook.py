@@ -67,17 +67,19 @@ def branch(net, site, M, to_b, over=.8, join_before=None, leave_after=None):
 
 
 class Own:
-    """The station of a line that exists already. Its branches leave and join the old track close to it, so nothing is built at the source."""
+    """The station of a line that exists already. Its branches leave and join the old track close to it, so nothing is built at the source.
+    far: how many tiles from the station they may do so; a line that already runs towards the main line uses its own track much longer."""
+    far = 70
 
     def __init__(self, info, line, first): self.town, self.info, self.line, self.first, self.length = info['town'], info, line, first, info['length']
 
     def branch(self, net, M, to_b, join_before=None, leave_after=None):
         O = self.line; ways = ('out', 'back') if self.first == O.a else ('back', 'out'); X, Y = (f'{M.id} out', f'{M.id} back') if to_b else (f'{M.id} back', f'{M.id} out'); x, y = net.lines[X], net.lines[Y]
         away, home = (net.lines[f'{O.id} {v}'] for v in ways)
-        off = [w for w in net.leave(f'{O.id} {ways[0]}', cost=1.5 * away['pos']) if away['pos'][w[5][1]] <= 70]
+        off = [w for w in net.leave(f'{O.id} {ways[0]}', cost=1.5 * away['pos']) if away['pos'][w[5][1]] <= self.far]
         one = off and net.link(f'{self.town} out', off, net.join(X, None, join_before, cost=.8 * (x['pos'][-1] - x['pos'])))
         if not one: return None
-        left = home['pos'][-1] - home['pos']; on = {k: v for k, v in net.join(f'{O.id} {ways[1]}', cost=1.5 * left).items() if left[v[1][1]] <= 70}
+        left = home['pos'][-1] - home['pos']; on = {k: v for k, v in net.join(f'{O.id} {ways[1]}', cost=1.5 * left).items() if left[v[1][1]] <= self.far}
         two = on and net.link(f'{self.town} in', net.leave(Y, leave_after, cost=.8 * y['pos']), on)
         return (one, two) if two and two['pos'][-1] >= net.L + 2 else None
 
@@ -206,11 +208,12 @@ def main_line(c, world, mainline, grid):
     return M
 
 
-def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=None):
+def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4, whole=None, goal=None):
     """What can be hooked onto this main line now, best first: a list of Option, at most one per source.
 
     sources: industry rows or ids; None = every source without a station of ours. As much as possible goes to the shared end station; another
     destination is chosen only when it is worth SHARED times as much, and `reason` then gives both figures. Reads only.
+    goal: id of an end station; only that destination is planned, also when it earns little. For gather.py, which judges all lines together.
     whole: {source id: Own or None} for sources whose present transport by us will stop, so that everything they make counts; with Own their station is kept. A quick estimate for every source comes first; only the best `most` of them are really planned and priced.
     """
     import strategy
@@ -248,6 +251,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
         if off(i) > FAR: say(f"{i['name']}: {off(i)} tiles from the main line, too far"); continue
         jobs = [(guess(cargo, i, amount, spot[e], space[e], True), True, to_b, next((j for j in users if j['id'] in ends[e]), {'id': None, 'name': names[e]}), None, space[e])
                 for e, to_b in ((M.a, False), (M.b, True)) if cargo in takes[e]]
+        if goal is not None: jobs = [(max(1, j[0]), *j[1:]) for j in jobs if (M.b if j[2] else M.a) == goal]; users = []
         known = {j[3]['id'] for j in jobs}; ours = max((j[0] for j in jobs), default=0); long = max(space.values())
         for j in users:
             if j['id'] in known or off(j) > 40 or (d := ahead(M, near(i), near(j))) is None: continue
@@ -266,7 +270,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
             if room < 1: say(f'{name}: {busy.full}'); continue
             o = Option(cargo, i, j, S, [o for o in economy.offers(world, rt, cargo, amount, far, r['round_trip'] / 2, lambda double: S['cost'] if double else 10 ** 9, L, room)
                                         if o.double and o.engine['speed'] >= speed], shared)
-            if not o.offer or o.profit <= 0: say(f"{name}: would not earn back its price of about {S['cost']:,}, or there is not enough money"); continue
+            if not o.offer or o.profit <= 0 and goal is None: say(f"{name}: would not earn back its price of about {S['cost']:,}, or there is not enough money"); continue
             S.update(cargo=cargo, amount=round(amount), distance=far); found.append(o)
         if not found: continue
         best = max(found, key=lambda o: o.offer.worth); ours = max((o for o in found if o.shared), key=lambda o: o.offer.worth, default=None)
@@ -376,11 +380,19 @@ class Hook(Worker):
         end = next(s for s in self.c.stations() if s['id'] == S['dest'])
         size = S.get('fits') or min([S['sites'][0]['length'], *(merge.train_length(tracks.Line(0, 0, ('', ''), [], [], [v])) for v in tracks.trains_of(*S['host_stations'], self.c.vehicles(), S['hubs']))])
         while len(have) < S['want']:  # trains that fit the platforms at both ends
-            plan = {'railtype': S['railtype'], 'stations': [S['sites'][0] | {'length': size}, S['sites'][0] | {'tile': end['tile'], 'town': end['name'], 'length': size}]}
+            plan = {'railtype': S['railtype'], 'stations': [S['sites'][0] | {'length': size} | self._shop(end), S['sites'][0] | {'tile': end['tile'], 'town': end['name'], 'length': size}]}
             r = self.b.trains(plan, 1, template=have[0]['id'] if have else None, stops=self.stops())
             S['trains'] += r['trains']; self._save()
             if r['status'] != 'done': raise Halt(r['status'], r.get('reason'), tile=r.get('avoid'))
             have = self.guests(self.c.vehicles())
+
+    def _shop(self, end):
+        """Where to buy. At a station with a separate way in and out the depot lies on the way out: a new train would first drive empty to the destination
+        and back before it loads. The depot at the destination lies on the way to the source."""
+        f = config.DATA / f"line_{self.S.get('host_id')}.json"
+        if self.S['sites'][0].get('kind') != 'through' or not f.exists(): return {}
+        there = next((s for s in json.loads(f.read_text(encoding='utf-8'))['stations'] if list(s['tile']) == list(end['tile'])), None)
+        return {'depot': there['depot']} if there and there.get('kind') == 'through' and there.get('depot') else {}
 
     def _return(self, days=400):
         t0 = self.c.status()['tick']; told = {}

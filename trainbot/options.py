@@ -18,8 +18,9 @@ import config
 import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
+from world import stranded
 
-PROVIDERS = ['stations', 'longer', 'renewal', 'move']
+PROVIDERS = ['stations', 'longer', 'renewal', 'move', 'ratings']
 
 
 @dataclass
@@ -69,7 +70,7 @@ def hooks(c, world, state, memory):
     import strategy
     m, out, began = module('hook', 'hook_options', 'hook'), [], time.time()
     if not m: return out
-    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}
+    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - stranded(state['lines'])
     for q in state['lines']:
         f = config.DATA / f"mainline_{q['id']}.json"
         if q['state'] != 'running' or not q['double'] or q.get('hook') or q.get('trouble') or q['id'] in world.renewing or not (q['id'] == state.get('main') or q['id'] in state.get('mains', [])) or not f.exists(): continue
@@ -94,7 +95,7 @@ def hooks(c, world, state, memory):
 
 def do(c, option, state):
     m = module(option.maker)
-    if option.maker == 'hook' and any((q['src'], q['cargo']) == (option.data['option'].src['id'], option.data['option'].cargo) and q['state'] != 'given up' for q in state['lines']):
+    if option.maker == 'hook' and any((q['src'], q['cargo']) == (option.data['option'].src['id'], option.data['option'].cargo) and q['state'] != 'given up' for q in state['lines']) and (option.data['option'].src['id'], option.data['option'].cargo) not in stranded(state['lines']):
         raise Halt('failed', 'this source has a line for this cargo already')
     return m.hook(c, option.data['option'], state) if option.maker == 'hook' else m.do(c, option, state)
 
