@@ -307,8 +307,10 @@ def act(c, m, j, d, V, rows, state, tick):
         there = len(crew_of(line, V)); keep = paper = supported(c, line, V); j['acted'] = tick
         if line['double']: keep = max(paper, there - workless.lets_go(line, m, there), m.get('floors', {}).get(str(line['id']), 0))  # on a single track it is a hard limit: more could not pass each other
         if there <= keep: j['rest'] = tick + REST * DAY; save(m); w.log(f"jam: {there} trains fit the cargo of {line['a']}, they only drive too close together. Nothing to do." if there <= paper else f"jam: trains wait for a load at {line['a']}, but that keeps its rating up. Nothing to do."); return
-        m.setdefault('caps', {})[str(line['id'])] = {'keep': keep, 'since': tick, 'why': 'queue', 'rating': min((r for _, r in workless.goods(line, c.stations())), default=0)}; save(m)
-        w.log(f"jam: {line['a']} has " + ('cargo' if line['double'] else 'a single track') + f" for {keep} trains and {there} drive there, so {there - keep} go to rest"); trim(c, m, V, state, tick); return
+        was = m.get('caps', {}).get(str(line['id']), {})
+        m.setdefault('caps', {})[str(line['id'])] = {'keep': keep, 'since': tick, 'why': 'queue', 'rating': min((r for _, r in workless.goods(line, c.stations())), default=0)} | ({'rating': was['rating'], 'looked': was.get('looked', was['since'])} if 'rating' in was else {}); save(m)  # the rating of before the first one went to rest
+        if keep != was.get('keep'): w.log(f"jam: {line['a']} has " + ('cargo' if line['double'] else 'a single track') + f" for {keep} trains and {there} drive there, so {there - keep} go to rest")
+        trim(c, m, V, state, tick); return
     if d['kind'] == 'stalled' and (j['count'] > 1 or j.get('again')) and (there := len(crew_of(line, V))) > 1 and str(line['id']) not in m.get('caps', {}):
         # Sending it off with a part load helps once; when it happens again the line has a train too many.
         m.setdefault('caps', {})[str(line['id'])] = {'keep': max(there - 1, m.get('floors', {}).get(str(line['id']), 0)), 'since': tick, 'why': 'stalled', 'rating': min((r for _, r in workless.goods(line, c.stations())), default=0)}; w.log(f"jam: {line['a']} goes on with {there - 1} trains instead of {there}"); trim(c, m, V, state, tick)
