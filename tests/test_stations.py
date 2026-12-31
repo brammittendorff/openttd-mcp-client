@@ -126,6 +126,14 @@ class Shape(unittest.TestCase):
         st.build_stage(crew(game), game.plan, job)
         return game, st.Place(job["after"]), job
 
+    def test_counted_traffic_beats_the_calculation_only_where_trains_do_not_wait(self):
+        import merge
+        day = st.DAY; note = lambda days, came, waited: {"meter": {"since": 0, "seen": days * day, "arrived": came, "waited": waited * day}}
+        self.assertAlmostEqual(st.calm(1, note(150, 12, 3)), .08); self.assertIsNone(st.calm(1, {}))
+        self.assertIsNone(st.calm(1, note(150, 12, 50)))   # they queue: the count says how little fits, not how much
+        self.assertIsNone(st.calm(1, note(60, 12, 0))); self.assertIsNone(st.calm(1, note(150, 2, 0)))  # not counted long enough
+        tight, free = merge.Load(0, {1: (.22, 2)}), merge.Load(0, {1: (.08, 2)}); trip = {"round_trip": 450}; self.assertGreater(free.room(trip, 112, 3, 1), tight.room(trip, 112, 3, 1))
+
     def test_every_platform_has_its_own_way_in_and_out(self):
         for exit in range(4):
             for lo, hi in ((0, 1), (-2, 1), (0, 3), (-1, 2), (-6, 1), (0, 7)):

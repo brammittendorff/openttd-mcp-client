@@ -494,6 +494,13 @@ def waits_for_platform(world, sid, line):
     return any(g[1] >= max(1, size) for q in world.stations if q['id'] == sid for g in q['cargo'] if g[0] == line['cargo'])
 
 
+def calm(sid, note=None):
+    """Trains a day that were counted at a station where they hardly wait, or None: not counted long enough, or they do wait and then the count says nothing about room."""
+    m = (note if note is not None else notes().get(str(sid), {})).get('meter')
+    if not m or m['seen'] - m['since'] < DAY * 120 or m['arrived'] < 5 or m['waited'] / DAY / m['arrived'] > 1: return None
+    return m['arrived'] / ((m['seen'] - m['since']) / DAY)
+
+
 def fullness(world, sid, line, which, plan, meter):
     """How busy a station is: trains a month, what it can handle, days of waiting before the entry, and the share in use (1 = full)."""
     trains, info = visitors(world, sid), plan['stations'][which]; kinds = {e['id']: e for e in world.engines}

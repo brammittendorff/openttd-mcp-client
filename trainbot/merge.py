@@ -191,6 +191,9 @@ def load_of(engines, M, L, grid, stations):
         flow = len(l.trains) / (l.length / (economy.TILES_A_DAY * .85 * min(speed.get(v['engine']) or 100 for v in l.trains)) + 2 * STOP)
         if l.id == M.id or sum(p['tile'] in own for w in l.ways.values() for p in w) > 10: lane += flow
         for s in ends: ends[s] += flow * (s in (l.a, l.b))
+    import stations as measured
+    for s in ends:  # trains stand long at their source, so on paper far more of them arrive than in the game
+        if (real := measured.calm(s)) is not None: ends[s] = min(ends[s], real)
     return Load(lane, {e: (f, platforms(grid, next(s for s in stations if s['id'] == e))[0]) for e, f in ends.items()}, through())
 
 
