@@ -909,17 +909,17 @@ class Lanes(unittest.TestCase):
 
 class Crowded(unittest.TestCase):
     """A second line for a source whose heap stays."""
-    def ask(self, waiting=5000, rating=42, swims=True, lines=1, **kw):
+    def ask(self, waiting=5000, rating=42, swims=True, lines=1, made=1800, **kw):
         line = {"id": 1, "src": 7, "cargo": 5, "state": "running", "stations": [80, 81], "started": [2100, 1], "added": 0} | kw; old = strategy.swims, strategy.trains_of
         import types; SimpleNamespace = types.SimpleNamespace; w = SimpleNamespace(status={"year": 2170, "month": 1, "day": 1}, stations=[{"id": 80 + 10 * n, "cargo": [[5, waiting, rating, 0]]} for n in range(4)],
-                            places=lambda: {7: {"produces": [(5, 300, 100)]}})
+                            places=lambda: {7: {"produces": [(5, 9000, 100)], "turns": True}}, usual=lambda i, cargo: made)
         strategy.swims, strategy.trains_of = lambda w: swims, lambda w, q: [1]
         try: return strategy.crowded(w, [line | {"id": n, "stations": [80 + 10 * n, 81]} for n in range(lines)])
         finally: strategy.swims, strategy.trains_of = old
 
     def test_only_where_a_heap_stays_with_idle_money(self):
         self.assertEqual(self.ask(), {(7, 5)}); self.assertEqual(self.ask(lines=2), {(7, 5)}); self.assertEqual(self.ask(lines=3), set())
-        for no in ({"waiting": 800}, {"rating": 75}, {"swims": False}, {"trouble": "x"}, {"state": "building"}, {"started": [2169, 1]}, {"added": strategy.day_of({"year": 2169, "month": 1, "day": 1})}):
+        for no in ({"waiting": 1700}, {"waiting": 1400, "made": 300}, {"rating": 75}, {"swims": False}, {"trouble": "x"}, {"state": "building"}, {"started": [2169, 1]}, {"added": strategy.day_of({"year": 2169, "month": 1, "day": 1})}):
             self.assertEqual(self.ask(**no), set(), no)
 
 

@@ -442,7 +442,7 @@ def survey(c, world, count, say):
     finally: background = False
 
 
-HEAP, LINES = 3, 3  # months of output that lie at a station and prove that its line cannot keep up; and the most lines for one cargo of a source
+HEAP, LINES = 1500, 3  # so much at a station gives the lowest rating for waiting cargo; and the most lines for one cargo of a source
 
 
 def crowded(world, lines):
@@ -452,9 +452,9 @@ def crowded(world, lines):
     for q in lines:
         if q['state'] not in ('given up', 'moved', 'closing') and not isinstance(q['src'], str): mine[q['src'], q['cargo']].append(q)
     def full(q):
-        made = next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0); g = next((g for g in goods.get((q.get('stations') or [None])[0], []) if g[0] == q['cargo']), None)
+        made = world.usual(here[q['src']], q['cargo']) if here[q['src']].get('turns') else next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0); g = next((g for g in goods.get((q.get('stations') or [None])[0], []) if g[0] == q['cargo']), None)
         return (q['state'] == 'running' and not q.get('trouble') and not q.get('settle') and today - q.get('added', 0) > 2 * 365 and world.status['year'] - (q.get('started') or [0])[0] > 2
-                and bool(made and g) and g[2] < 60 and g[1] > HEAP * made)
+                and bool(made and g) and g[2] < 60 and g[1] > max(HEAP, made))  # a month of output, and it stays
     out = set()
     for k, qs in mine.items():
         qs = [q for q in qs if q['state'] != 'running' or trains_of(world, q)]  # an old line without trains takes nothing
