@@ -258,6 +258,13 @@ class Line:
         if not (best := self.top(railtype, real)): return None
         _, e, g, n, k = best; return self.net(e, g, n, real, k) - self.net(*self.usual, real), self.price(e, g, n, len(self.trains)), e, g, n, k
 
+    def along(self, railtype, real):
+        """As fresh(), for a line that comes along with the others on its track, also at a loss."""
+        if not self.trains or not self.made or not (best := self.top(railtype, real, fewer=False)): return None
+        _, e, g, n, k = best; price = self.price(e, g, n, k, True); e0 = self.usual[0]
+        wear = k * e['cost'] / life(e) - (k * e0['cost'] / life(e0) if e0['for_sale'] else 0)
+        return self.net(e, g, n, real, k) - self.net(*self.usual, real) - wear - (price - k * e['cost']) / 15, price, e, g, n, k
+
     def price(self, e, g, n, k, rebuild=False):
         """What k such trains cost when the oldest are sold first. Not every train of a line is the same."""
         return sum(self.change(v, e, g, n, rebuild) for v in sorted(self.trains, key=lambda v: v['age'])[:k])
@@ -429,10 +436,13 @@ def piece_price(c, net, target, busy=()):
 
 def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=()):
     """Whole networks that would earn more on other rails. plain: {line: what better trains on the old rails would do}. The wire must beat that,
-    with every price spread over fifteen years, else a network would be converted for what the next diesel does as well."""
-    good = {}
+    with every price spread over fifteen years, else a network would be converted for what the next diesel does as well.
+    With far more money than can be used, monorail and maglev need no quick payback: a network goes there when all its lines together still gain by it
+    after wear and a fifteenth of the price a year. Faster trains also keep the ratings up."""
+    import strategy
+    good = {}; rich = strategy.swims(world); long = lambda t: 10 ** 9 if rich and t != ELECTRIC else years
     for a, t, real in wanted:  # cheap test first: would better trains alone pay, without the track?
-        best = a.fresh(t, real, years, rebuild=t != ELECTRIC)
+        best = a.fresh(t, real, long(t), rebuild=t != ELECTRIC)
         if best: good.setdefault(a.q['id'], {})[t] = a, best, real
     if not good: return []
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); out, done = [], set()
@@ -449,14 +459,15 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
             if each is None: continue
             track = each * net.pieces(t) * 1.05; gain, price, todo, idle, names = 0, track, {}, 0, []
             for b in mine:
-                real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, years, rebuild=t != ELECTRIC)
+                real = b.real(known.get(str(b.q['id']))); best = b.fresh(t, real, long(t), rebuild=t != ELECTRIC)
+                if not best and t != ELECTRIC and rich: best = b.along(t, real)
                 if not best and t != ELECTRIC: break  # this line would have to come along at a loss
                 if not best and t == ELECTRIC and b.q['id'] in plain: best = b.successor(t, real)  # worn out anyway
                 if best: gain += best[0]; price += best[1]; todo[str(b.q['id'])] = {'engine': best[2]['id'], 'wagon': best[3]['id'], 'wagons': best[4], 'trains': best[5]}; names.append(best[2]['name'])
                 if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * (3 * b.days + 30) / 365  # measured: until the last train is in
             else:
                 rest = [plain[b.q['id']] for b in mine if b.q['id'] in plain] if t == ELECTRIC else []
-                if gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
+                if gain > (track + idle) / 15 if rich and t != ELECTRIC else gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
                                       f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest)))
     return out

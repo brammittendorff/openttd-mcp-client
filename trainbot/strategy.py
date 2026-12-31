@@ -804,6 +804,7 @@ def swims(world):
 
 def limit_for(world, o):
     """The years in which this option must earn its price back. What makes existing lines better may take as long as it lasts when money lies idle."""
+    if o.maker == 'renewal' and o.data.get('kind') == 'rail' and o.data['railtype'] > 1 and swims(world): return math.inf  # renewal.rails() has counted wear and price already
     return LASTS if o.maker in ('renewal', 'stations', 'longer', 'ratings') and swims(world) else patience(world)
 
 
