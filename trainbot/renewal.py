@@ -505,13 +505,13 @@ def turns(qs, parks, depots, stations):
         s = at.get(q['stations'][1]); (x, y), far = s['tile'] if s else (0, 0), {}
         if not s: return None
         for d in depots: far[d] = max(x - d[0], 0, d[0] - x - s['w'] + 1) + max(y - d[1], 0, d[1] - y - s['h'] + 1)
-        start[q['id']] = min(far, key=far.get, default=None)
-        if start[q['id']] is None or far[start[q['id']]] > 12: return None
+        start[q['id']] = sorted((d for d in far if far[d] <= 12), key=far.get)  # all that will do: the nearest may hold trains that wait for this line
+        if not start[q['id']]: return None
     left, out = list(qs), []
     while left:
-        q = next((q for q in left if start[q['id']] not in {parks[o['id']] for o in left}), None)
+        held = {parks[o['id']] for o in left}; q, d = next(((q, d) for q in left for d in start[q['id']] if d not in held), (None, None))
         if not q: return None
-        out.append((q, start[q['id']])); left.remove(q)
+        out.append((q, d)); left.remove(q)
     return out
 
 

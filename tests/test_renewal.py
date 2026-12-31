@@ -360,6 +360,8 @@ class Renewal(unittest.TestCase):
         self.assertEqual([(q["id"], d) for q, d in order((2, [2, 0]), (1, [0, 1]))], [(1, (99, 3)), (2, (8, 0))])  # line 2 ends where line 1 keeps its old trains
         self.assertIsNone(order((1, [0, 2]), (2, [2, 0])))  # each waits for the other
         self.assertEqual(len(order((1, [0, 1]), (2, [2, 1]), (3, [3, 1]))), 3)
+        parks, depots = {1: (8, 0), 2: (108, 0)}, [(108, 0), (8, 0), (98, 3)]  # beside station 1 two depots are as near, and the first one holds the trains of line 2
+        self.assertEqual([(q["id"], d) for q, d in order((1, [0, 1]), (2, [1, 0]))], [(1, (98, 3)), (2, (8, 0))])
 
     def test_an_unfinished_line_on_the_same_rails_stops_the_conversion(self):
         self.g.modern = True; self.g.gone = {3, 12}; self.assertTrue(self.options("better rails")); st = strategy.load(); q = st["lines"][0]
