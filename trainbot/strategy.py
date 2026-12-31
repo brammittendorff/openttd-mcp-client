@@ -462,13 +462,30 @@ def crowded(world, lines):
     return out
 
 
+_heaps = {}  # source: what was logged last about a second line for it
+
+
+def tell_crowded(world, more, rows, say):
+    """A say() that also writes in the log what becomes of a second line for a source with a heap: a rich company says little about lines it does not build."""
+    here = world.places(); names = {here[s]['name']: world.cargos[g]['name'] for s, g in more}
+    def log(name, text):
+        if _heaps.get(name) != text: _heaps[name] = text; w.log(f'Second line for {name}: {text}')
+    for (s, g) in more:
+        n = sum(r[2]['id'] == s and r[1] == g for r, _ in rows); log(here[s]['name'], f'{n} routes to look at') if not n or here[s]['name'] not in _heaps else None
+    def both(text):
+        say(text)
+        for name, cargo in names.items():
+            if f'{cargo}: {name} (' in text or f'  {name} does not go' in text: log(name, text.strip())
+    return both
+
+
 def _survey(c, world, count, say):
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
     state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
-    rows, found, closed = one_goal(world, rows, say), [], reserved()
+    say = tell_crowded(world, more, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
     if background:  # the best few destinations of every source: planning them all would take hours. One that could not be built does not take the place of the next best
