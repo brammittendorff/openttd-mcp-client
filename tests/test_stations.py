@@ -134,6 +134,14 @@ class Shape(unittest.TestCase):
         self.assertIsNone(st.calm(1, note(60, 12, 0))); self.assertIsNone(st.calm(1, note(150, 2, 0)))  # not counted long enough
         tight, free = merge.Load(0, {1: (.22, 2)}), merge.Load(0, {1: (.08, 2)}); trip = {"round_trip": 450}; self.assertGreater(free.room(trip, 112, 3, 1), tight.room(trip, 112, 3, 1))
 
+    def test_a_young_company_keeps_the_calculated_load(self):
+        import merge
+        from unittest import mock
+        line = SimpleNamespace(id='x', a=1, b=2, ways={'out': [{'tile': (5, 5)}]}, length=100, trains=[{'engine': 1}] * 4); eng = [{'id': 1, 'speed': 112}]
+        with mock.patch.object(merge, 'platforms', lambda g, s: (2, 7)), mock.patch.object(merge, 'through', lambda: set()), mock.patch.object(st, 'calm', lambda sid: .001 if sid == 2 else None):
+            load = lambda *a: merge.load_of(eng, line, [line], None, [{'id': 1}, {'id': 2}], *a).ends
+            self.assertGreater(load()[2][0], .01); self.assertEqual(load(True)[2][0], .001); self.assertEqual(load(True)[1], load()[1])
+
     def test_every_platform_has_its_own_way_in_and_out(self):
         for exit in range(4):
             for lo, hi in ((0, 1), (-2, 1), (0, 3), (-1, 2), (-6, 1), (0, 7)):

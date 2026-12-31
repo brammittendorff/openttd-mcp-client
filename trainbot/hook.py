@@ -245,7 +245,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
         for cargo, n, _ in i['produces']:
             if i['id'] in (whole or {}) and n: made[cargo, i['id']] = n, [j for j in world.industries if j is not i and cargo in j['accepts'] and not j['platform']]
     ends = {s: serves(c, s, world.stations) for s in (M.a, M.b)}; out = []; speed = slowest(world, M)
-    busy = merge.load_of(world.engines, M, tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1], grid, world.stations)
+    busy = merge.load_of(world.engines, M, tracks.read_lines(grid, world.status['company'], world.stations, world.trains)[1], grid, world.stations, strategy.swims(world))
     span = min(20, max((b[3] for b in world.bridges), default=1))
     mid = lambda q: (q['tile'][0] + q['w'] // 2, q['tile'][1] + q['h'] // 2); xy = np.array([p['tile'] for w in M.ways.values() for p in w])
     near = lambda q: tuple(map(int, xy[np.abs(xy - mid(q)).sum(1).argmin()])); off = lambda q: int(np.abs(xy - mid(q)).sum(1).min())

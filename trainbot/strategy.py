@@ -1102,7 +1102,7 @@ def rooms(c, world, state, memory):
         if host['state'] != 'running' or host.get('hook') or not host.get('stations') or not f.exists(): continue
         guests = [q for q in state['lines'] if q.get('hook') and q['state'] == 'running' and q['stations'][-1] in host['stations']]
         if not guests: continue
-        M = hook.main_line(c, world, json.loads(f.read_text(encoding='utf-8')), grid); busy = merge.load_of(world.engines, M, known, grid, world.stations)
+        M = hook.main_line(c, world, json.loads(f.read_text(encoding='utf-8')), grid); busy = merge.load_of(world.engines, M, known, grid, world.stations, swims(world))
         for q in [host, *guests]:
             mine = trains_of(world, q)
             if not mine: continue
