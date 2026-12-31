@@ -49,6 +49,7 @@ SPARE = 1.25      # fewer trains must be able to carry this much more than there
 FEWER = .5        # smallest part of the trains of a line that longer ones may replace all of them with, at once
 DEPOT_ORDER = 1   # every line: load, pass the depot, unload
 RAIL, ELECTRIC = 0, 1
+GONE = 'moved', 'given up', 'parked'  # lines without trains: their old track simply comes along with the rails it lies on
 EDGES = {0: (0, 2), 1: (1, 3), 2: (0, 3), 3: (1, 2), 4: (2, 3), 5: (0, 1)}
 SAID = set()        # reasons that are in the log already
 
@@ -434,6 +435,7 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
         if a.q['id'] not in good or a.q['id'] in done: continue
         net = network(c, grid, a.plan['stations'][0]['tile']); mine = [b for b in lines if set(b.q['stations']) & set(net.stations)]; done |= {b.q['id'] for b in mine}
         if {b.q['id'] for b in mine} & busy or any(world.status['tick'] - refused.get(str(b.q['id']), -10 ** 9) < 2 * 365 * DAY for b in mine): continue  # called off not long ago
+        had = len(out)
         for t in {t for b in mine for t in good.get(b.q['id'], ())}:
             if why := hindrance(world, net, mine, t, state):
                 text = f"renewal: {a.q['a']} - {a.q['b']} cannot go to rail type {t}: {why}"
@@ -453,6 +455,8 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
                 if gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
                                       f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest)))
+        # Of monorail and maglev only the one that earns most in the end: all trains stand still for it, so nobody wants to do that twice.
+        if len(new := [o for o in out[had:] if o.data['railtype'] != ELECTRIC]) > 1: top = max(new, key=lambda o: o.gain - o.price / 15); out[had:] = [o for o in out[had:] if o is top or o not in new]
     return out
 
 
@@ -465,10 +469,9 @@ def hindrance(world, net, mine, target, state):
         return next((f"{q['a']} - {q['b']} is on them too and is being built" for q in state['lines'] if q['state'] == 'building' and any(tuple(p['tile']) in net.tiles for p in _tracks(q))), None)
     if any(v['stops'] not in known for v in world.trains if set(v['stops']) & set(net.stations) or tuple(v['tile']) in net.tiles): return 'other trains use them too'
     for q in state['lines']:  # one that is not finished, has trouble or has no trains yet would be left behind on the old rails
-        if q['id'] not in ids and (set(q.get('stations') or ()) & set(net.stations) or any(tuple(p['tile']) in net.tiles for p in _tracks(q))): return f"{q['a']} - {q['b']} is on them too and is not running"
+        if q['id'] not in ids and q['state'] not in GONE and (set(q.get('stations') or ()) & set(net.stations) or any(tuple(p['tile']) in net.tiles for p in _tracks(q))): return f"{q['a']} - {q['b']} is on them too and is not running"
     if any(b.q.get('trouble') for b in mine): return 'one of the lines on them has trouble'
-    if any(S['state'] not in ('planned', 'dropped', 'on_trunk') and _touches(S, net) for S in _merges()): return 'a branch on them is not finished'
-    if net.crossing: return 'there is a level crossing'
+    if any(S['state'] not in ('planned', 'dropped', 'on_trunk', 'back') and _touches(S, net) for S in _merges()): return 'a branch on them is not finished'
     if any(v.get('orders', 3) != 3 for b in mine for v in b.trains): return 'not every train passes a depot by its orders'
     parks = {b.q['id']: tuple(park(b.plan['stations'][0])) for b in mine}
     if not set(parks.values()) <= set(net.depots): return 'a depot is missing'
@@ -871,7 +874,7 @@ def _rail(c, b, job, memory, state):
     for q, depot in order:
         if len(rows()[q['id']]) and tuple(parks[q['id']]) in full():
             _convert(c, b, net, set(net.tiles) - full(), t); _successors(c, b, q, todo[str(q['id'])], parks[q['id']], list(depot), job, memory)
-    _convert(c, b, net, net.tiles, t); _relabel(qs, t, net)
+    _convert(c, b, net, net.tiles, t); _relabel([q for q in state['lines'] if q in qs or any(tuple(p['tile']) in net.tiles for p in _tracks(q))], t, net)
     for q in qs: _note(c, q, _wish(todo[str(q['id'])]), state)
     lost = {i: n - len(rows()[int(i)]) for i, n in job['count'].items() if len(rows()[int(i)]) < n}
     if lost: raise Halt('uncertain', f'there are fewer trains than before: {lost}')

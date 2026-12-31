@@ -365,6 +365,14 @@ class Renewal(unittest.TestCase):
         self.g.modern = True; self.g.gone = {3, 12}; self.assertTrue(self.options("better rails")); st = strategy.load(); q = st["lines"][0]
         st["lines"].append(q | {"id": 2, "state": "building"}); self.assertFalse([o for o in renewal.options(self.g, st) if o.kind == "better rails"])
 
+    def test_old_lines_without_trains_and_level_crossings_do_not_stop_the_conversion(self):
+        g = self.g; o = self.rails(MONO); st = strategy.load(); q = st["lines"][0]
+        for n, state in enumerate(renewal.GONE): st["lines"].append(q | {"id": 20 + n, "state": state})
+        self.assertTrue([o for o in renewal.options(g, st) if o.kind == "better rails"])
+        t, axis = next((t, int(g.row(*t)[6]) >> 1 & 1) for t, q in sorted(renewal.network(g, renewal.planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])), strategy_line()["tile"]).tiles.items()) if q[0] == "track" and int(g.row(*t)[6]) in (1, 2)); row, rail = g.row, g.rail
+        g.row = lambda x, y: [32, *row(x, y)[1:6], 64 | 1 - axis, *row(x, y)[7:]] if (x, y) == t else row(x, y); g.rail = lambda q: tuple(q) == t or rail(q)
+        self.assertTrue([o for o in renewal.options(g, strategy.load()) if o.kind == "better rails" and o.data["railtype"] == MONO]); self.play(o); self.assertEqual(g.types.get(t), MONO)
+
     def test_a_better_train_must_pay_back(self):
         self.g.modern = True; o = self.options()[0]; self.assertGreater(o.gain, o.price / 4); self.assertLess(o.payback, 5)
         for v in self.g.veh.values(): v["profit_last"] = -500  # what the trains really earn counts, not the calculation
