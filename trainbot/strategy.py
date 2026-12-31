@@ -442,12 +442,32 @@ def survey(c, world, count, say):
     finally: background = False
 
 
+HEAP, LINES = 3, 3  # months of output that lie at a station and prove that its line cannot keep up; and the most lines for one cargo of a source
+
+
+def crowded(world, lines):
+    """{(source, cargo)} that may get one more line with a station of its own: money lies idle, and for years a heap has lain at every station it has."""
+    if not swims(world): return set()
+    here, goods, today, mine = world.places(), {s['id']: s['cargo'] for s in world.stations}, day_of(world.status), collections.defaultdict(list)
+    for q in lines:
+        if q['state'] not in ('given up', 'moved', 'closing') and not isinstance(q['src'], str): mine[q['src'], q['cargo']].append(q)
+    def full(q):
+        made = next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0); g = next((g for g in goods.get((q.get('stations') or [None])[0], []) if g[0] == q['cargo']), None)
+        return (q['state'] == 'running' and not q.get('trouble') and not q.get('settle') and today - q.get('added', 0) > 2 * 365 and world.status['year'] - (q.get('started') or [0])[0] > 2
+                and bool(made and g) and g[2] < 60 and g[1] > HEAP * made)
+    out = set()
+    for k, qs in mine.items():
+        qs = [q for q in qs if q['state'] != 'running' or trains_of(world, q)]  # an old line without trains takes nothing
+        if k[0] in here and qs and len(qs) < LINES and all(map(full, qs)): out.add(k)
+    return out
+
+
 def _survey(c, world, count, say):
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
-    state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))}; tried = {(q['src'], q['dst'], q['cargo']) for q in known}
+    state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
-            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id'])) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
+            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
