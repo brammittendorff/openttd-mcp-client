@@ -347,10 +347,15 @@ def options(c, state, years=PAYBACK):
             gain, price, e, g, n, k = best
             out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {k} x {e['name']} with {n} {g['name']} instead of {len(a.trains)} x {e0['name']} with {n0}", price, gain, a.days,
                               data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n, 'trains': k}}}))
-        wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC) <= (a.railtype == RAIL) and (t != ELECTRIC or config.ELECTRIC)]
+        wanted += [(a, t, real) for t in types if t not in (a.railtype, RAIL) and (t == ELECTRIC or t == best_rail(world, types)) and (t == ELECTRIC) <= (a.railtype == RAIL) and (t != ELECTRIC or config.ELECTRIC)]
     save(memory); wired = rails(c, world, lines, wanted, busy, memory['real'], years, state, memory['refused'], {o.data['lines'][0]: o for o in out})
     under = {i for o in wired if o.data['railtype'] == ELECTRIC for i in o.data['lines']}  # these get their new trains together with the wire
     return [o for o in out if o.data['lines'][0] not in under] + wired
+
+
+def best_rail(world, types):
+    """The rails with the fastest engine on sale. All trains stand still for monorail and maglev, so a line goes there once, and never back."""
+    return max((t for t in types if world.locomotives(t)), key=lambda t: max(e['speed'] for e in world.locomotives(t)), default=RAIL)
 
 
 def heir(a, real):
@@ -435,7 +440,6 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
         if a.q['id'] not in good or a.q['id'] in done: continue
         net = network(c, grid, a.plan['stations'][0]['tile']); mine = [b for b in lines if set(b.q['stations']) & set(net.stations)]; done |= {b.q['id'] for b in mine}
         if {b.q['id'] for b in mine} & busy or any(world.status['tick'] - refused.get(str(b.q['id']), -10 ** 9) < 2 * 365 * DAY for b in mine): continue  # called off not long ago
-        had = len(out)
         for t in {t for b in mine for t in good.get(b.q['id'], ())}:
             if why := hindrance(world, net, mine, t, state):
                 text = f"renewal: {a.q['a']} - {a.q['b']} cannot go to rail type {t}: {why}"
@@ -455,8 +459,6 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
                 if gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
                                       f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest)))
-        # Of monorail and maglev only the one that earns most in the end: all trains stand still for it, so nobody wants to do that twice.
-        if len(new := [o for o in out[had:] if o.data['railtype'] != ELECTRIC]) > 1: top = max(new, key=lambda o: o.gain - o.price / 15); out[had:] = [o for o in out[had:] if o is top or o not in new]
     return out
 
 

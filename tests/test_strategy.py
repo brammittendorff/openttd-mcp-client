@@ -696,6 +696,12 @@ class FirstLine(unittest.TestCase):
         finally: strategy.train_options, options.offered = add, offered
         self.assertTrue(asked)
 
+    def test_a_mistake_that_comes_back_is_told_again(self):
+        import options; said, log = [], options.w.log; options.w.log = lambda *a: said.append(a[0]); self.addCleanup(setattr, options.w, "log", log)
+        def wrong(): raise ValueError("again")
+        for _ in range(100): options.ask(None, wrong)
+        self.assertEqual(len(said), 3); self.assertIn("100 times", said[-1])
+
     def test_monorail_and_maglev_only_with_idle_money(self):
         import options; g = self.two_mines(); O = options.Option; rail = O("better rails", "x", 9_000, 90_000, data={"kind": "rail", "railtype": 3, "lines": [1], "todo": {}}); old = options.ask, strategy.swims
         options.ask = lambda name, *a, **k: [rail] if name == "renewal" else k.get("default")

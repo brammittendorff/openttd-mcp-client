@@ -373,6 +373,11 @@ class Renewal(unittest.TestCase):
         g.row = lambda x, y: [32, *row(x, y)[1:6], 64 | 1 - axis, *row(x, y)[7:]] if (x, y) == t else row(x, y); g.rail = lambda q: tuple(q) == t or rail(q)
         self.assertTrue([o for o in renewal.options(g, strategy.load()) if o.kind == "better rails" and o.data["railtype"] == MONO]); self.play(o); self.assertEqual(g.types.get(t), MONO)
 
+    def test_only_the_fastest_rails_on_sale_count_and_a_line_never_goes_back(self):
+        w_ = lambda **fast: type("W", (), {"locomotives": lambda self, t: [{"speed": fast[f"t{t}"]}] if f"t{t}" in fast else []})()
+        self.assertEqual(renewal.best_rail(w_(t0=160, t1=176, t2=304), [0, 1, 2]), 2); self.assertEqual(renewal.best_rail(w_(t1=176, t2=336, t3=480), [0, 1, 2, 3]), 3)
+        self.assertEqual(renewal.best_rail(w_(), [0, 1]), renewal.RAIL)
+
     def test_a_better_train_must_pay_back(self):
         self.g.modern = True; o = self.options()[0]; self.assertGreater(o.gain, o.price / 4); self.assertLess(o.payback, 5)
         for v in self.g.veh.values(): v["profit_last"] = -500  # what the trains really earn counts, not the calculation

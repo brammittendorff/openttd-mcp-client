@@ -35,6 +35,7 @@ class Option:
 
 
 _told = set()
+_failed = {}  # how often the same mistake came back
 
 
 def module(name, *needs):
@@ -61,7 +62,8 @@ def ask(name, function, *args, default=None):
     except BridgeError: raise
     except Exception as e:  # a mistake in one module must not stop the company
         where = traceback.extract_tb(e.__traceback__)[-1]; text = f'{type(e).__name__}: {e} ({where.name}, line {where.lineno})'
-        if (name, text) not in _told: _told.add((name, text)); w.log(f'{name} does not work: {text}')
+        n = _failed[name, text] = _failed.get((name, text), 0) + 1
+        if str(n).strip('0') == '1': w.log(f'{name} does not work: {text}' + (f' (already {n} times)' if n > 1 else ''))  # the 1st, 10th, 100th time: what lasts must be seen
     return default
 
 
