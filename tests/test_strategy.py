@@ -684,6 +684,25 @@ class FirstLine(unittest.TestCase):
         o, = strategy.train_options(world.World(g), state); self.assertIn("has no trains left", o.text); self.assertLess(o.payback, 1.5)
         strategy.add_trains(g, o, state); self.assertGreaterEqual(len(g.veh), 1); self.assertEqual(q["double"], strategy.load()["lines"][0]["double"])
 
+    def test_a_line_without_an_engine_for_sale_does_not_stop_the_others(self):
+        g = self.two_mines(); g.money = 300_000; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; q["adds"] = []; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
+        w_ = world.World(g); self.assertTrue(strategy.train_options(w_, state)); w_.locomotives = lambda railtype: []; self.assertEqual(strategy.train_options(w_, state), [])
+
+    def test_a_mistake_in_buying_trains_does_not_stop_the_rest_of_the_look(self):
+        import options; g = self.two_mines(); g.money = 2_000_000; O = options.Option; add, offered = strategy.train_options, options.offered; asked = []
+        def broken(*a): raise ValueError("max() iterable argument is empty")
+        strategy.train_options = broken; options.offered = lambda *a: asked.append(1) or []
+        try: strategy.grow(g, strategy.load(), {})
+        finally: strategy.train_options, options.offered = add, offered
+        self.assertTrue(asked)
+
+    def test_monorail_and_maglev_only_with_idle_money(self):
+        import options; g = self.two_mines(); O = options.Option; rail = O("better rails", "x", 9_000, 90_000, data={"kind": "rail", "railtype": 3, "lines": [1], "todo": {}}); old = options.ask, strategy.swims
+        options.ask = lambda name, *a, **k: [rail] if name == "renewal" else k.get("default")
+        try:
+            for rich in (False, True): strategy.swims = lambda w: rich; self.assertEqual([o.text for o in options.offered(g, world.World(g), strategy.load(), {})], ["x"] * rich)
+        finally: options.ask, strategy.swims = old
+
     def test_a_single_line_gets_its_second_lane_when_cargo_waits(self):
         g = self.single_line(); g.money = 300_000; real = g.stations; g.stations = lambda: [s | {"cargo": [[1, 900, 50, 0]]} for s in real()]
         had = len(g.veh); strategy.grow(g, strategy.load(), {}); state = strategy.load(); q = state["lines"][0]

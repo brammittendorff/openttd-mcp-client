@@ -901,7 +901,9 @@ def train_options(world, state, closed=()):
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); far, n = plan['stats']['distance'], fits(q, plan, state)
         wish = world.wishes.get(q['id'])  # its trains are being replaced: new ones are of the new kind at once
         if not q['double'] and (wish or q['id'] in world.renewing): continue  # a train on its way to the depot would lose its way by the new one-way lanes
-        cap = wagon['capacity'] * q['train']['wagons']; quick = max(e['speed'] for e in world.locomotives(plan['railtype'])); trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
+        cap = wagon['capacity'] * q['train']['wagons']; quick = max((e['speed'] for e in world.locomotives(plan['railtype'])), default=0)
+        if not quick: continue  # nothing is sold for these rails any more: renewal.py must change the rails first
+        trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
         today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
         # A few at most in one round trip, and spread over it: trains that are added together stay together and queue at both ends.
         if today - q.get('added', 0) < trip / (len(mine) + 1) or len(q['adds']) >= max(3, len(mine) // 3): continue
@@ -1159,7 +1161,7 @@ def more_trains(c, state, memory):
     memory['trains'] = today
     if any(q.get('settle') for q in state['lines']): options.ask(None, settle, c, state)
     world = World(c); most = patience(world) if flush(world) else QUICK
-    for o in sorted(train_options(world, state, shut(c, state)), key=lambda o: o.payback):
+    for o in sorted(options.ask(None, train_options, world, state, shut(c, state), default=()), key=lambda o: o.payback):
         if o.payback > most or turned_down(world, memory, o) or o.price * 1.03 + 1_000 > World(c).spendable: continue
         if o.data['line'] in {q['id'] for q in state['lines'] if not q['double']}: continue  # its second lane comes first, and that is work for grow()
         attempt(c, o, state, memory)
@@ -1210,7 +1212,7 @@ def grow(c, state, memory):
         save(state)
     closed = shut(c, state)
     options.ask(None, rooms, c, world, state, memory)
-    rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in train_options(world, state, closed) if not turned_down(world, memory, o)]
+    rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in options.ask(None, train_options, world, state, closed, default=()) if not turned_down(world, memory, o)]
     if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
         done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]
         world = World(c)
