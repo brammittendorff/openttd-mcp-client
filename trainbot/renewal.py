@@ -71,6 +71,10 @@ def _plan(line): return json.loads((config.DATA / f"line_{line['id']}.json").rea
 
 
 # -- what a line earns --------------------------------------------------------
+def _shortest(q, plan):
+    """The platform length at the shortest end of a line."""
+    import strategy
+    return strategy.fits(q, plan, strategy.load())
 def pulls(e, railtype): return not e['wagon'] and e['power'] and e['speed'] and not e['capacity'] and usable(e, railtype)  # railcars for passengers cost extra to refit
 def life(e): return max(5, e['life'] / 365)
 def counts(k): return range(min(k, max(2, int(k * FEWER + .999))), k + 1)
@@ -142,7 +146,7 @@ class Line:
     def __init__(self, world, q, specs, railtype):
         self.q, self.world, self.specs, self.railtype, self.plan = q, world, specs, railtype, _plan(q)
         rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
-        self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = self.plan['stations'][0]['length'] * 16
+        self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = _shortest(q, self.plan) * 16
         rows = loads(q, world.stations); self.tight = tight(q, rows, self.trains, world.status); self.queued = workless.queued(q, world.trains, world.stations)
         lies, self.rating = max((g[1] for g in rows), default=0), min((g[2] or 50 for g in rows), default=50); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
         self.most = q.get('most', 99)  # ratings.py found that longer trains did harm here
@@ -231,12 +235,23 @@ class Line:
             for e in self.world.engines:
                 own = e['length'] * (2 if e['dual'] else 1)
                 if not pulls(e, railtype): continue
-                for n in range(n0, max(n0, min(self.most, int((self.room - own) // g['length']))) + 1):
+                fit = int((self.room - own) // g['length'])  # another engine may be longer: then a wagon less, for a train that sticks out loads at half the speed
+                for n in range(max(1, min(n0, fit)), max(1, fit if fit < n0 else min(self.most, fit), min(n0, fit)) + 1):
                     for k in ks:
                         if not self.grows(e, g, n, k) or not self.enough(e, g, n, k): continue
                         value = self.net(e, g, n, real, k) - k * (e['cost'] / life(e) + n * g['cost'] / 15 + CROWD * e['running'])
                         if best is None or value > best[0]: best = value, e, g, n, k
         return best
+
+    def sticks_out(self):
+        """(engine, wagon, wagons that fit) for the trains that are longer than the shortest platform, or None. Half a tile too much doubles the time at the platform, and every train behind waits for it."""
+        out = {}
+        for v in self.trains:
+            e, g, n = self.make(v)
+            if g and e['length'] * (2 if e['dual'] else 1) + n * g['length'] > self.room: out.setdefault((e['id'], g['id']), []).append(v)
+        if not out: return None
+        e, g = map(self.specs.get, max(out, key=lambda k: len(out[k]))); n = int((self.room - e['length'] * (2 if e['dual'] else 1)) // g['length'])
+        return (e, g, n, len(out[e['id'], g['id']])) if n > 0 else None
 
     def grows(self, e, g, n, k):
         """May k trains get this many wagons? See fills()."""
@@ -342,6 +357,10 @@ def options(c, state, years=PAYBACK):
     for a in lines:
         i = str(a.q['id']); real = memory['real'][i] = a.real(memory['real'].get(i))
         if a.q['id'] in busy or a.q.get('trouble'): continue
+        if long := a.sticks_out():
+            e, g, n, k = long; other = sorted({v['engine'] for v in a.trains} - {e['id']})
+            out.append(Option('better trains', f"{a.q['a']} - {a.q['b']}: {k} x {e['name']} stick out of the platform and load slowly, so they get {n} {g['name']}", 1, 1, 0,
+                              data={'kind': 'trains', 'lines': [a.q['id']], 'todo': {i: {'engine': e['id'], 'wagon': g['id'], 'wagons': n, 'keep': other, 'most': True}}}, must=True)); continue
         best, e0, n0 = a.fresh(a.railtype, real, years), a.usual[0], a.usual[2]; old = sum(map(worn, a.trains))
         if old and swims and (new := best or a.successor(a.railtype, real)) and any(worn(v) and v['engine'] != new[2]['id'] for v in a.trains):  # one that keeps its type is renewed by the game itself
             gain, price, e, g, n, k = new; keep = []

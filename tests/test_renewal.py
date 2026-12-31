@@ -508,5 +508,28 @@ class Renewal(unittest.TestCase):
             self.assertEqual(sorted(got), sorted(tiles))
 
 
+class Length(unittest.TestCase):
+    """No train may stick out of the shortest platform: it would load at half the speed."""
+    KINDS = {1: {"id": 1, "length": 8, "dual": False, "wagon": False}, 2: {"id": 2, "length": 8, "dual": True, "wagon": False}, 5: {"id": 5, "length": 8, "wagon": True}}
+    def line(self, *trains, room=64):
+        a = object.__new__(renewal.Line); a.specs, a.room = self.KINDS, room; a.trains = [{"engine": e, "units": [[e, 0, 0]] + [[5, 1, 32]] * n} for e, n in trains]; return a
+
+    def test_only_trains_that_do_not_fit_are_shortened(self):
+        self.assertIsNone(self.line((1, 7), (2, 6)).sticks_out())
+        e, g, n, k = self.line((2, 7), (2, 7), (1, 7)).sticks_out(); self.assertEqual((e["id"], g["id"], n, k), (2, 5, 6, 2))
+        self.assertIsNone(self.line((2, 3), room=16).sticks_out())  # no wagon would be left
+
+    def test_a_longer_engine_gets_a_wagon_less(self):
+        a = self.line((1, 7), (1, 7)); a.most, a.q, a.world = 99, {"cargo": 1}, None; g = self.KINDS[5] | {"cost": 1, "for_sale": True}; seen = []
+        from unittest import mock
+        import types
+        for e in (self.KINDS[1], self.KINDS[2]):
+            seen.clear(); a.world = types.SimpleNamespace(engines=[e | {"cost": 1, "running": 1}])
+            with mock.patch.object(renewal.Line, "usual", (self.KINDS[1], g, 7)), mock.patch.object(renewal.Line, "cars", lambda s, t: g), mock.patch.object(renewal, "usable", lambda *x: True), mock.patch.object(renewal, "pulls", lambda *x: True), \
+                 mock.patch.object(renewal, "life", lambda e: 15), mock.patch.object(renewal.Line, "enough", lambda *x: True), mock.patch.object(renewal.Line, "grows", lambda s, e, g, n, k: seen.append(n) or True), mock.patch.object(renewal.Line, "net", lambda s, e, g, n, *x: n):
+                best = a.top(0, 1, fewer=False)
+            self.assertEqual((best[3], max(seen)), (6, 6) if e["dual"] else (7, 7))
+
+
 if __name__ == "__main__":
     unittest.main()
