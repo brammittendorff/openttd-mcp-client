@@ -30,6 +30,13 @@ class Workless(base.Jams):
     def test_it_goes_back_when_cargo_waits(self):
         self.g.train(1, [40, 10], speed=60); self.rest(5, 20); self.goods(s1=(80, 70)); self.days(6); self.assertEqual(self.names(), ['start_stop']); self.assertEqual(jams.parked(), set())
 
+    def test_a_line_whose_station_shows_no_cargo_needs_no_train(self):
+        import jams
+        from unittest import mock
+        with mock.patch.object(workless, 'goods', lambda q, stations: []), mock.patch.object(workless, 'short', lambda *a: '9 waiting'), mock.patch.object(workless, 'mean', lambda *a: None), mock.patch.object(workless, 'low', lambda *a: False), \
+             mock.patch.object(jams, 'crew_of', lambda q, V: []), mock.patch.object(jams, 'supported', lambda *a: 0):
+            self.assertEqual(workless.wants(None, {'id': 1, 'double': True}, {'jams': [], 'parked': {}}, {}, [], 10 ** 8), '9 waiting')
+
     def test_it_goes_back_when_nobody_loads_and_the_rating_is_low(self):
         self.g.train(1, [40, 10], speed=60); self.rest(5, 20); self.goods(s1=(60, 0)); self.days(6); self.assertEqual(self.names(), ['start_stop'])
 

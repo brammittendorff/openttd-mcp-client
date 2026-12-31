@@ -203,7 +203,7 @@ def wants(c, q, m, V, stations, tick):
         # Trains enough on paper: they come in a bunch, and many more made that worse (eight instead of four: 65 instead of 70%). Unless a real
         # heap lies there, or the rating fell when the others went to rest. One more is what ratings.py would buy for a low rating.
         if len(crew) == jams.supported(c, q, V) and low(q, m) and n is not None and n < 1: return why
-        if max(n for n, _ in goods(q, stations)) < 2 * max((v['room'] for v in crew), default=0) and len(crew) >= m.get('floors', {}).get(str(q['id']), 0): return ''
+        if max((n for n, _ in goods(q, stations)), default=0) < 2 * max((v['room'] for v in crew), default=0) and len(crew) >= m.get('floors', {}).get(str(q['id']), 0): return ''
     if ago < 2 * 365 * DAY and ago < jams.trip(q, [m.get('speeds', {}).get(str(v['engine'])) or 100 for v in jams.crew_of(q, V)] or [100]) * DAY: return ''  # the last one must have made its round first
     if 'waiting' in why: return why
     # Without a heap one train more only helps when often nobody stands there to load.
