@@ -716,7 +716,7 @@ def unpaid(world, q):
     """Days since a train of this line was last paid, when that is longer than two round trips and filling a train twice; else 0. Whatever the cause: such a line gets nothing more."""
     today, mine = day_of(world.status), {str(v['id']): [v['profit'], v['profit_last']] for v in trains_of(world, q)}; old = q.get('earned') or {}
     paid = any(now > old[i][0] if last == old[i][1] else now > 0 or last > old[i][0] for i, (now, last) in mine.items() if i in old)  # on 1 January this year becomes last year
-    if paid or not mine or not set(mine) & set(old): q['paid'] = today
+    if paid or not mine or not set(mine) & set(old) or q['id'] in world.converting: q['paid'] = today
     q['earned'] = mine; f = config.DATA / f"line_{q['id']}.json"
     far = json.loads(f.read_text(encoding='utf-8'))['stats']['distance'] if f.exists() else 100
     slow = min((e['speed'] for e in world.engines if e['id'] in {v['engine'] for v in trains_of(world, q)}), default=64); days = today - q['paid']

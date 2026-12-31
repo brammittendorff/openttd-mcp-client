@@ -696,6 +696,13 @@ class FirstLine(unittest.TestCase):
         finally: strategy.train_options, options.offered = add, offered
         self.assertTrue(asked)
 
+    def test_a_line_that_waits_for_other_rails_is_not_without_income(self):
+        g = self.two_mines(); q = strategy.load()["lines"][0]; q["paid"] = strategy.day_of(g.status()) - 900; q["earned"] = {str(v["id"]): [v["profit"], v["profit_last"]] for v in strategy.trains_of(world.World(g), q)}
+        self.assertGreater(strategy.unpaid(world.World(g), dict(q)), 800); f = config.DATA / "renewal.json"
+        for stage, days in ((None, False), ("convert", False), ("engines", True)):
+            f.write_text(json.dumps({"jobs": [{"kind": "rail", "lines": [q["id"]], "price": 0, "spent": 0, "stage": stage}]})); self.assertEqual(strategy.unpaid(world.World(g), dict(q)) > 0, days)
+        f.unlink()
+
     def test_a_mistake_that_comes_back_is_told_again(self):
         import options; said, log = [], options.w.log; options.w.log = lambda *a: said.append(a[0]); self.addCleanup(setattr, options.w, "log", log)
         def wrong(): raise ValueError("again")

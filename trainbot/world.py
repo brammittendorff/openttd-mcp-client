@@ -59,6 +59,7 @@ class World:
         self.town_takes = {t['id']: {int(g) for g, n in a['accepts'].items() if n >= 8} for t, a in zip(self.towns, areas) if 'id' in t}
         f = config.DATA / 'renewal.json'; jobs = json.loads(f.read_text(encoding='utf-8')).get('jobs', []) if f.exists() else []
         self.renewing = {i for j in jobs for i in j['lines']}; self.wishes = {int(i): t for j in jobs for i, t in j.get('todo', {}).items()}  # what their trains become
+        self.converting = {i for j in jobs if j.get('kind') == 'rail' and j.get('stage') != 'engines' for i in j['lines']}  # all their trains wait in a depot for other rails
         self.midway = {i for j in jobs if s['tick'] - j.get('from', 0) < 365 * 74 for i in j['lines']}  # so new that their trains are still being changed or counted
         self.held = sum(max(0, j['price'] - j['spent']) for j in jobs)  # money that open renewals still need
         self.reserve = reserve_for(s, self.engines, sum(v['running'] for v in self.trains), len(self.trains))
