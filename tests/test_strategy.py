@@ -917,6 +917,15 @@ class Crowded(unittest.TestCase):
         try: return strategy.crowded(w, [line | {"id": n, "stations": [80 + 10 * n, 81]} for n in range(lines)])
         finally: strategy.swims, strategy.trains_of = old
 
+    def test_the_log_tells_each_reason_once(self):
+        import types
+        from unittest import mock
+        w = types.SimpleNamespace(places=lambda: {7: {"name": "Works"}}, cargos={5: {"name": "Goods"}}); told, said = [], []; strategy._heaps.clear()
+        with mock.patch.object(strategy.w, "log", lambda *a: told.append(" ".join(map(str, a)))):
+            for n in (1, 2):
+                say = strategy.tell_crowded(w, {(7, 5)}, [], said.append); say(f"  Goods: Works ({n} a month) - Town: no land"); say("  Coal: Mine (3 a month) - Plant: no land")
+        self.assertEqual(len(said), 4); self.assertEqual(told, ["Second line for Works: 0 routes to look at", "Second line for Works: Goods: Works (1 a month) - Town: no land"])
+
     def test_only_where_a_heap_stays_with_idle_money(self):
         self.assertEqual(self.ask(), {(7, 5)}); self.assertEqual(self.ask(lines=2), {(7, 5)}); self.assertEqual(self.ask(lines=3), set())
         for no in ({"waiting": 1700}, {"waiting": 1400, "made": 300}, {"rating": 75}, {"swims": False}, {"trouble": "x"}, {"state": "building"}, {"started": [2169, 1]}, {"added": strategy.day_of({"year": 2169, "month": 1, "day": 1})}):

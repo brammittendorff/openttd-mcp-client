@@ -9,7 +9,7 @@
 
 data/play.json keeps what was decided, so an interrupted build is finished instead of started again. data/STOP halts everything.
 """
-import collections, concurrent.futures, copy, dataclasses, json, math, time, traceback
+import collections, concurrent.futures, copy, dataclasses, json, math, re, time, traceback
 import numpy as np
 import accept, builder, config, economy, lines, link, options, planner, workless
 import lines_base as w
