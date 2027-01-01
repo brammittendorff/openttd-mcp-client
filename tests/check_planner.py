@@ -6,6 +6,7 @@ import json
 import sys
 import time
 from collections import Counter, deque
+import planner
 from lanes import lane_problems
 
 STEP = {0: (-1, 0), 1: (0, 1), 2: (1, 0), 3: (0, -1)}
@@ -51,7 +52,7 @@ def head_base(sl, outer):
 
 def check(grid, plan):
     """Return a list of problems; empty means the plan is sound."""
-    bad = []
+    bad, grid = [], grid | {k: grid[k].copy() for k in ("z", "slope")}
     rail, owner, station, depot, bridge, signal = {}, {}, {}, {}, {}, {}
     over = set()
     kind = lambda t: int(grid["type"][t[1], t[0]]) >> 4
@@ -140,6 +141,30 @@ def check(grid, plan):
                     bad.append(f"bridge {t}-{e} collides at {q}")
                 over.add(q)
             bridge[t], bridge[e] = (d, e), ((d + 2) % 4, t)
+        elif name == "lower":
+            (x0, y0), (x1, y1) = t, a["end"]
+            for x in range(x0 - 1, x1 + 1):
+                for y in range(y0 - 1, y1 + 1):
+                    ground((x, y), "a tunnel mouth")
+                    if (x, y) in rail or (x, y) in station or (x, y) in depot or (x, y) in bridge:
+                        bad.append(f"land sinks under what was built at {(x, y)}")
+            land = planner.sunk(grid, [{"dig": [[a["tile"], a["end"], st["to"]]]}])
+            grid["z"][:], grid["slope"][:] = land["z"], land["slope"]
+        elif name == "tunnel":
+            e = tuple(a["end"])
+            dx, dy = e[0] - t[0], e[1] - t[1]
+            d = next(k for k, v in STEP.items() if v == ((dx > 0) - (dx < 0), (dy > 0) - (dy < 0)))
+            n = abs(dx) + abs(dy) - 1
+            for q in (t, e):
+                ground(q, "tunnel mouth")
+                claim(q, line, "tunnel mouth")
+                if q in rail or q in station or q in depot or q in bridge:
+                    bad.append(f"tunnel mouth {q} overlaps")
+            if slope(t) != (12, 6, 3, 9)[d] or slope(e) != (12, 6, 3, 9)[(d + 2) % 4] or z(t) != z(e):
+                bad.append(f"tunnel {t}-{e} does not begin and end in a slope at one height")
+            if any(z((t[0] + STEP[d][0] * k, t[1] + STEP[d][1] * k)) <= z(t) for k in range(1, n + 1)):
+                bad.append(f"tunnel {t}-{e} comes out on the way")
+            bridge[t], bridge[e] = (d, e), ((d + 2) % 4, t)
         elif name == "signal":
             seen_signal = True
             if a["track"] not in rail.get(t, ()) or rail[t] not in ({a["track"]}, {2, 3}, {4, 5}):
@@ -224,7 +249,7 @@ def check(grid, plan):
     # each line as laid: every piece must hand over to the next one without a sharp turn
     for line in ("out", "back"):
         src, dst = (ends[0], ends[1]) if line == "out" else (ends[1], ends[0])
-        pieces = [s for s in plan["steps"] if s["line"] == line and s["name"] in ("track", "bridge")]
+        pieces = [s for s in plan["steps"] if s["line"] == line and s["name"] in ("track", "bridge", "tunnel")]
         t, d, h = tuple(pieces[0]["args"]["tile"]), src["exit"], STEP[src["exit"]]
         for p in pieces:
             if tuple(p["args"]["tile"]) != t:

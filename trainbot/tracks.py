@@ -13,7 +13,7 @@ from numba import njit
 
 import planner
 from builder import SIGNAL_BIT, SIGNAL_MASK
-from planner import DEEP, DUG, DX, DY, HEAD, MAX_SPAN, RUN, SIDES, SLOPE_OK, TRACK, TREES
+from planner import DEEP, DUG, DX, DY, EARLY, HEAD, MAX_SPAN, RUN, SIDES, SLOPE_OK, TRACK, TREES
 
 RAIL, ROAD, STATION, BRIDGE = 1, 2, 5, 9
 NEVER = 1e9
@@ -198,7 +198,7 @@ def _mouth(free, slope, z, x, y, d, level):
 
 
 @njit(cache=True)
-def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, starts, goal, box, limit):
+def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, starts, goal, box, limit):
     """As planner._search, but from many starts (x, y, d, rel, cost) to many goals; goal[y, x, d*3+rel] >= 0 is the cost of ending there."""
     ddx = (-1, 0, 1, 0)
     ddy = (0, 1, 0, -1)
@@ -287,17 +287,22 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, starts
                     heapq.heappush(heap, (int(g + c + est(nx, ny)), int(ns)))
                 break
         # tunnel under flat land: the land sinks one step right before something that stands in the way
-        i, j = x + 2 * ddx[d], y + 2 * ddy[d]
-        if slope[y, x] == 0 and z[y, x] >= 2 and 0 <= i < w and 0 <= j < h and not free[j, i] and _mouth(free, slope, z, x, y, d, z[y, x]):
+        shut = past = False
+        if slope[y, x] == 0 and dry[y, x]:
+            for k in range(2, EARLY + 2):
+                i, j = x + k * ddx[d], y + k * ddy[d]
+                shut |= 0 <= i < w and 0 <= j < h and not free[j, i]
+        if shut and _mouth(free, slope, z, x, y, d, z[y, x]):
             for n in range(2, DEEP + 2):
                 ex, ey = x + ddx[d] * (n + 1), y + ddy[d] * (n + 1)
                 nx, ny = ex + 2 * ddx[d], ey + 2 * ddy[d]
                 if not (0 <= nx < w and 0 <= ny < h) or z[ey - ddy[d], ex - ddx[d]] < z[y, x]:
                     break
-                if not _mouth(free, slope, z, ex, ey, d, z[y, x]):
+                past |= not free[ey - ddy[d], ex - ddx[d]]
+                if not past or not dry[ey, ex] or not _mouth(free, slope, z, ex, ey, d, z[y, x]):
                     continue
                 bend = abs(rel)
-                c = 15 + 11 * (n + 1) + 26 + 30 * max(0, n - 7)
+                c = 5 + 10 * (n + 1) + 20 + 5 * max(0, n - 7)
                 nrun = min((0 if bend else run) + n + 3, RUN - 1)
                 if bend:
                     c += 3 + 8 * (RUN - 1 - run)
@@ -352,7 +357,7 @@ class Net:
         self.kind, self.free, self.over = planner.masks(grid, blocked)
         road = (self.kind == ROAD) & (grid['m5'] >> 6 != 1); foreign = (self.kind == RAIL) & (grid['m1'] & 31 != company)
         if keep: self.free &= ~near(road | foreign | (self.kind == planner.HOUSE), keep)
-        self.trees = self.kind == TREES
+        self.trees = self.kind == TREES; self.dry = planner.dry(grid)
         self.town = near(road | (self.kind == planner.HOUSE), 2)  # a gap here could be built over by a town
         self.lines, self.busy, self.links = {}, {}, []
 
@@ -386,7 +391,7 @@ class Net:
         S = np.array([[x - x0, y - y0, d, r, c - low] for x, y, d, r, c, _ in starts], np.int64); a = np.array([g[:2] for g in goals])
         C = lambda m: np.ascontiguousarray(m[cut])
         st, parent, span = _search(C(self.free), C(self.over), C(self.grid['slope']).astype(np.int64), C(self.grid['z']).astype(np.int64), C(self.trees), TRACK, SLOPE_OK, HEAD,
-                                   self.max_span, S, G, (int(a[:, 0].min() - x0), int(a[:, 1].min() - y0), int(a[:, 0].max() - x0), int(a[:, 1].max() - y0)), limit)
+                                   self.max_span, C(self.dry), S, G, (int(a[:, 0].min() - x0), int(a[:, 1].min() - y0), int(a[:, 0].max() - x0), int(a[:, 1].max() - y0)), limit)
         if st < 0: return None
         per, cw, chain, q = 12 * RUN, x1 - x0, [], int(st)
         while q >= 0:

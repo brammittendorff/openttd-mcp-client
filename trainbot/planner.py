@@ -84,6 +84,14 @@ def ground(grid):
     return np.where(kind == TREES, 3, 0) + np.where(what == 3, 20, 0) + np.where(what == 2, 7, 0) + np.where(what == 1, 1, 0)
 
 
+def dry(grid):
+    """Land that may sink one step: no sea near enough to flood it."""
+    sea = np.pad((grid["type"] >> 4 == WATER) & (grid["z"] == 0), 3); near = np.zeros_like(sea)
+    for dy in range(-3, 4):
+        for dx in range(-3, 4): near |= np.roll(sea, (dy, dx), (0, 1))
+    return (grid["z"] >= 2) | (grid["z"] == 1) & ~near[3:-3, 3:-3]
+
+
 def masks(grid, blocked=()):
     kind = grid["type"].astype(np.int64) >> 4
     under_bridge = (grid["type"] & 0x0C) != 0
@@ -206,6 +214,7 @@ for _s in range(15):
 SIDES = np.array(_SIDE)
 DEEP = 12  # tiles under ground at most: each costs an eighth more than the one before
 DUG = 64  # added to the span of a tunnel under flat land: one tile down before it and one up behind it
+EARLY = 5  # so many tiles before an obstacle a tunnel may begin: beside a diagonal railway there is no room for its mouth
 RUN = 8  # tiles since the last curve, capped; a 7 tile train then never bends twice
 WHOLE = 64  # bit in the allowed tracks: nothing else is on the tile, so a bridge may start here
 APART = 150  # price of every tile where the two lanes would not lie next to each other: only an obstacle is worth that
@@ -230,8 +239,8 @@ DOUBLE_OK = np.array([s < 16 and SLOPE_OK[s] == 63 for s in range(256)])
 
 
 @njit(cache=True, nogil=True)  # so strategy.py can plan in the background
-def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_span, apart, sx, sy, sd, gx, gy, gd, limit):
-    """trees: added price per tile of open land. allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
+def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_span, apart, dry, sx, sy, sd, gx, gy, gd, limit):
+    """dry: land that may sink a step without the sea coming in. trees: added price per tile of open land. allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
     ddx = (-1, 0, 1, 0)
     ddy = (0, 1, 0, -1)
     h, w = allow.shape
@@ -323,22 +332,25 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                     heapq.heappush(heap, (g + c + est(nx, ny), ns))
                 break
         # tunnel under flat land: the land sinks one step right before something that stands in the way, for both lanes at once
-        if apart and slope[y, x] == 0 and z[y, x] >= 2:
+        if apart and slope[y, x] == 0 and dry[y, x]:
             lx, ly = ddx[(d + 3) % 4], ddy[(d + 3) % 4]
             shut = False
-            for v in (-1, 0, 1, 2):
-                i, j = x + 2 * ddx[d] + lx * v, y + 2 * ddy[d] + ly * v
+            for k in range(2, EARLY + 2):
+                i, j = x + k * ddx[d], y + k * ddy[d]
                 shut |= 0 <= i < w and 0 <= j < h and not allow[j, i]
+                shut |= 0 <= i + lx < w and 0 <= j + ly < h and not allow[j + ly, i + lx]
+            past = False
             if shut and _mouth(allow, slope, z, x, y, d, z[y, x]):
                 for n in range(2, DEEP + 2):
                     ex, ey = x + ddx[d] * (n + 1), y + ddy[d] * (n + 1)
                     nx, ny = ex + 2 * ddx[d], ey + 2 * ddy[d]
                     if not (0 <= nx < w and 0 <= ny < h) or z[ey - ddy[d], ex - ddx[d]] < z[y, x] or z[ey - ddy[d] + ly, ex - ddx[d] + lx] < z[y, x]:
                         break
-                    if not _mouth(allow, slope, z, ex, ey, d, z[y, x]):
+                    past |= not allow[ey - ddy[d], ex - ddx[d]] or not allow[ey - ddy[d] + ly, ex - ddx[d] + lx]
+                    if not past or not dry[ey, ex] or not _mouth(allow, slope, z, ex, ey, d, z[y, x]):
                         continue
                     bend = abs(rel)
-                    c = 40 + 14 * (n + 1) + 36 + 40 * max(0, n - 7) + extra[ey, ex]
+                    c = 20 + 12 * (n + 1) + 30 + 6 * max(0, n - 7) + extra[ey, ex]
                     nrun = min((0 if bend else run) + n + 3, RUN - 1)
                     if bend:
                         c += 5 + 12 * (RUN - 1 - run)
@@ -442,7 +454,7 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None
             np.ascontiguousarray(allow[cut].astype(np.int64)), np.ascontiguousarray(over[cut]), np.ascontiguousarray(grid["slope"][cut].astype(np.int64)),
             np.ascontiguousarray(grid["z"][cut].astype(np.int64)), np.ascontiguousarray(ground(grid)[cut].astype(np.int64)),
             np.ascontiguousarray(extra[cut].astype(np.int64)), np.ascontiguousarray(pair[cut].astype(np.int64)),
-            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, grid.get("max_span", MAX_SPAN), apart,
+            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, grid.get("max_span", MAX_SPAN), apart, np.ascontiguousarray(dry(grid)[cut]),
             start[0] - x0, start[1] - y0, sd, goal[0] - x0, goal[1] - y0, gd, 40_000_000)
         if cost >= 0:
             break

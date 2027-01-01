@@ -38,8 +38,20 @@ class Tunnels(unittest.TestCase):
             self.assertEqual({(int(g["z"][y, x]), int(g["slope"][y, x])) for x, y in mouths}, {(2, s) for s in ((12, 3) if d % 2 == 0 else (6, 9))})
             names = [s["name"] for s in p["steps"]]; self.assertLess(max(i for i, n in enumerate(names) if n == "lower"), names.index("tunnel"))
 
+    def test_a_diagonal_railway_is_passed_below_too(self):
+        for d in range(4):
+            g = land(what=0)
+            for k in range(W):
+                for o in (0, 1, 2):
+                    if 0 <= k + o < W: g["type"][k, k + o] = 0x10
+            self.assertEqual([s["name"] for s in route(g, d)["steps"] if s["name"] in ("lower", "tunnel", "bridge")], ["lower", "lower", "tunnel", "tunnel"], d)
+
+    def test_a_lake_just_above_the_sea_is_passed_below_unless_the_sea_is_near(self):
+        g = land(level=1, what=0x60); self.assertIn("lower", {s["name"] for s in route(g, 2)["steps"]})
+        g["type"][:, 40], g["z"][:, 40] = 0x60, 0; self.assertNotIn("lower", {s["name"] for s in route(g, 2)["steps"]})
+
     def test_no_tunnel_where_the_land_is_too_low_or_without_an_obstacle(self):
-        names = {s["name"] for s in route(land(level=1, what=0x10), 2)["steps"]}; self.assertNotIn("lower", names); self.assertIn("bridge", names)  # the sea is at 0
+        names = {s["name"] for s in route(land(level=0, what=0x10), 2)["steps"]}; self.assertNotIn("lower", names); self.assertIn("bridge", names)  # the sea is at 0
         self.assertFalse({"lower", "tunnel", "bridge"} & {s["name"] for s in route(land(what=0), 2)["steps"]})
 
     def test_a_lake_lower_than_the_tunnel_is_not_crossed_below(self):

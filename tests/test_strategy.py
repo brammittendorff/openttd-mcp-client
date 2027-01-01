@@ -930,12 +930,16 @@ class Lanes(unittest.TestCase):
         p = self.route(self.grid()); self.assertEqual(p["stats"]["not_adjacent"], 0); self.assertTrue(p["mainline"]["slots"])
 
     def test_bridges_lie_side_by_side(self):
-        g = self.grid(); g["type"][:, 90:93] = 0x20  # a road right across the map
+        g = self.grid(); g["type"][:, 90:93] = 0x20; g["z"][:] = 0  # a road right across the map, at the height of the sea: no tunnel can go below it
         p = self.route(g); self.assertEqual((p["stats"]["not_adjacent"], check_planner.check(g, p)), (0, []))
         self.assertEqual((p["stats"]["out"]["bridges"], p["stats"]["back"]["bridges"]), (1, 1))
 
+    def test_tunnels_lie_side_by_side(self):
+        g = self.grid(); g["type"][:, 90:93] = 0x20; g["z"][:] = 3
+        p = self.route(g); self.assertEqual((p["stats"]["not_adjacent"], check_planner.check(g, p)), (0, [])); self.assertEqual(sum(s["name"] == "tunnel" for s in p["steps"]), 2)
+
     def test_split_round_an_obstacle_is_reported(self):
-        g = self.grid(); g["type"][:, 90] = 0x50; g["type"][60, 90] = g["type"][75, 90] = 0  # a wall with two holes of one tile
+        g = self.grid(); g["z"][:] = 0; g["type"][:, 90] = 0x50; g["type"][60, 90] = g["type"][75, 90] = 0  # a wall with two holes of one tile
         p = self.route(g); self.assertGreater(p["stats"]["not_adjacent"], 0); self.assertEqual(check_planner.check(g, p), [])
 
     def test_the_checker_sees_a_lane_on_the_wrong_side(self):

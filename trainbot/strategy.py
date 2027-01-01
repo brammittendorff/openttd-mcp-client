@@ -804,7 +804,7 @@ def build(c, line, state):
     f = config.DATA / f"mainline_{line['id']}.json"; main = json.loads(f.read_text(encoding='utf-8'))
     main['built'] = ['out', 'back'] if line['double'] else ['out']; f.write_text(json.dumps(main), encoding='utf-8')
     named(); stands(World(c), plan, line); save(state)
-    if (sid := plan['stations'][1].get('part')) is not None: options.ask('stations', 'give', sid, footprint(plan)); w.log(f"{line['a']} has platforms and tracks of its own at the station of {line['b']}, which is larger now.")
+    if (sid := plan['stations'][1].get('part')) is not None and not line.get('doubling'): options.ask('stations', 'give', sid, footprint(plan)); w.log(f"{line['a']} has platforms and tracks of its own at the station of {line['b']}, which is larger now.")
     now, stops = World(c), orders(line, plan); ours = trains_of(now, line)
     cap = line['train']['wagons'] * next((e['capacity'] for e in now.engines if e['id'] == line['train']['wagon']), 0)
     for v in ours: b._start(v['id'])

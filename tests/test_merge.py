@@ -96,13 +96,23 @@ class Game:
         elif name == 'signal':
             mask = SIGNAL_MASK[a['track']]; bits, low = r[4] >> 4 & mask, mask & -mask; high = mask & ~low
             bits = (low if bits == high else high) if bits else (low if a.get('cycles') else high); r[4], r[6] = ((r[4] >> 4 & ~mask) | bits) << 4, r[6] | 0x40
+        elif name == 'lower':
+            (u, v) = a['end']; self.m[y:v + 1, x:u + 1, 1] -= 1
+            for j in range(y - 1, v + 1):
+                for i in range(x - 1, u + 1):
+                    q = [self.m[j, i + 1, 1], self.m[j + 1, i + 1, 1], self.m[j + 1, i, 1], self.m[j, i, 1]]; self.m[j, i, 8] = min(q); self.m[j, i, 7] = sum(1 << n for n, z in enumerate(q) if z > min(q))
+        elif name == 'tunnel':
+            (u, v) = a['end']; d = next(i for i in range(4) if DX[i] == np.sign(u - x) and DY[i] == np.sign(v - y)); assert r[7] == (12, 6, 3, 9)[d]
+            for (i, j), e in (((x, y), d), ((u, v), (d + 2) % 4)): self.m[j, i][[0, 3, 6]] = [0x90, ME, e]
         elif name == 'bridge':
             (u, v) = a['end']; d = next(i for i in range(4) if DX[i] == np.sign(u - x) and DY[i] == np.sign(v - y))
             for (i, j), e in (((x, y), d), ((u, v), (d + 2) % 4)): self.m[j, i][[0, 3, 6]] = [0x90, ME, 0x80 | e]
         elif name == 'depot': r[[0, 3, 6]] = [0x10, ME, 0xC0 | a['dir']]
         elif name == 'station': self.station(50 + len(self.st), x, y, *((a['length'], a['platforms']) if a['axis'] == 0 else (a['platforms'], a['length'])))
         elif name == 'clear':
-            self.m[y, x] = [0, 1, 0, 16, 0, 0, 0, 0, 1]
+            tunnel = r[0] == 0x90 and not r[6] & 0x80; lie = lambda q: [0, q[1], 0, 16, 0, 0, 0, q[7], q[8]]; d = r[6] & 3; self.m[y, x] = lie(r)
+            for n in range(1, 32) if tunnel else ():
+                if self.m[y + DY[d] * n, x + DX[d] * n][0] == 0x90: q = self.m[y + DY[d] * n, x + DX[d] * n]; q[:] = lie(q); break
             for i in range(4):
                 for n in range(2, 32):
                     u, v = x + DX[i] * n, y + DY[i] * n
