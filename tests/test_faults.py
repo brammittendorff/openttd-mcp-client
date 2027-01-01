@@ -142,9 +142,20 @@ class Month(unittest.TestCase):
     def test_once_a_month_and_each_fault_is_told_once(self):
         faults.STATE.unlink(missing_ok=True); s = {'year': 2100, 'month': 1, 'map': [60, 60]}; told = []; now = {'a': 'one', 'b': 'two'}
         with mock.patch.object(faults, 'World', lambda c: None), mock.patch.object(strategy, 'renews', lambda s: False), mock.patch.object(faults, 'room', lambda *a: []), mock.patch.object(faults, 'find', lambda *a: dict(now)), mock.patch.object(faults.w, 'log', lambda *a: told.append(' '.join(map(str, a)))):
-            c = NS(status=lambda: s); self.assertTrue(faults.step(c, {})); self.assertFalse(faults.step(c, {})); self.assertEqual(sorted(told), ['fault: one', 'fault: two'])
-            s['month'] = 2; now.pop('a'); faults.step(c, {}); self.assertEqual(told[2:], ['fault solved: one']); self.assertEqual(faults.load()['list']['b']['since'], [2100, 1])
+            c = NS(status=lambda: s); self.assertTrue(faults.step(c, {'lines': []})); self.assertFalse(faults.step(c, {'lines': []})); self.assertEqual(sorted(told), ['fault: one', 'fault: two'])
+            s['month'] = 2; now.pop('a'); faults.step(c, {'lines': []}); self.assertEqual(told[2:], ['fault solved: one']); self.assertEqual(faults.load()['list']['b']['since'], [2100, 1])
         faults.STATE.unlink()
+
+
+class Queues(unittest.TestCase):
+    def test_a_long_queue_is_a_fault_with_its_reason(self):
+        from unittest import mock
+        import options
+        D = faults.stations.DAY; meter = lambda waited, days=120: {'meter': {'since': 0, 'seen': days * D, 'arrived': 10, 'waited': waited * D}}
+        notes = {'5': meter(170), '6': meter(20), '7': meter(170, 30)}; rows = [{'station': k, 'name': 'Bay', 'advice': 'fine', 'reason': 'Bay uses 60% of what it can handle'} for k in (5, 6, 7)]
+        with mock.patch.object(faults.stations, 'notes', lambda: notes), mock.patch.object(faults.stations, 'places', lambda s: {5: 0, 6: 0, 7: 0}), mock.patch.object(options, 'ask', lambda *a, **k: rows) as _:
+            out = faults.queues(None, {}, None); self.assertEqual(list(out), ['queue 5']); self.assertIn('17 days', out['queue 5']); self.assertIn('60%', out['queue 5'])
+            notes.pop('5'); self.assertEqual(faults.queues(None, {}, None), {})
 
 
 if __name__ == '__main__': unittest.main()

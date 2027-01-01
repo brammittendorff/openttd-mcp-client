@@ -29,6 +29,7 @@ STATE = config.DATA / 'faults.json'
 NEAR = 12        # tiles from the destination, as renewal.turns() asks
 AGAIN = 720      # days before something that failed is tried again
 LOW = 70         # per cent: a station below it is a fault
+QUEUE = 5        # days a train waits on average before the entry of a station: from there on it is a fault
 SLOW = 10        # seconds the server gets to carry out one command
 
 
@@ -245,6 +246,20 @@ def end(c, state, memory, world=None):
     return did
 
 
+def queues(c, state, world):
+    """{key: text} of the stations where trains queue for long, with the reason why no more platforms follow."""
+    out, notes = {}, stations.notes(); long = {}
+    for sid in stations.places(state):
+        m = notes.get(str(sid), {}).get('meter')
+        if m and m['seen'] - m['since'] >= 60 * stations.DAY and m['arrived'] >= 3 and (days := m['waited'] / stations.DAY / m['arrived']) >= QUEUE: long[sid] = days
+    if not long: return out
+    import options
+    rows = {r['station']: r for r in options.ask('stations', 'status', c, state, 0, world, default=())}
+    for sid, days in long.items():
+        if r := rows.get(sid): out[f'queue {sid}'] = f"{r['name']}: trains wait {days:.0f} days before the entry of station {sid}. Advice: {r['advice']}. {r['reason']}"
+    return out
+
+
 def find(world, state, rails):
     """{key: text} of everything that is wrong now."""
     out, lines = {}, {q['id']: q for q in state['lines']}; real = {i: len(strategy.trains_of(world, q)) for i, q in lines.items() if q['state'] == 'running' and q.get('stations')}
@@ -272,7 +287,7 @@ def step(c, state):
     if memory['looked'] == now: return False
     world = World(c); rails = None
     if strategy.renews(state) and (strategy.swims(world) or strategy.flush(world)): rails = old_rails(c, world, state, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])))
-    found, before = find(world, state, rails or {}), memory['list']
+    found, before = find(world, state, rails or {}) | queues(c, state, world), memory['list']
     for k in found.keys() - before.keys(): w.log('fault:', found[k])
     for k in before.keys() - found.keys(): w.log('fault solved:', before[k]['text'])
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
