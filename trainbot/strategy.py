@@ -1135,6 +1135,11 @@ def no_service(c, ids):
     return did
 
 
+def allowed(calculated, planned, q):
+    """The most trains of a line: as calculated, but never below what faults.room() gave it after counting that its trains hardly wait."""
+    return max(1, min(calculated, planned), q.get('grown', 0))
+
+
 def rooms(c, world, state, memory):
     """The most trains for every line that shares a main line, worked out again when trains were added or a station has grown."""
     now = len(world.trains), sorted((s['id'], s.get('w'), s.get('h')) for s in world.stations)
@@ -1153,8 +1158,8 @@ def rooms(c, world, state, memory):
             if not mine: continue
             S = hook.State.load(q['hook'])['summary'] if q.get('hook') else {'round_trip': 2 * json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8'))['stats']['distance']}
             more = busy.room(S, min(speed.get(v['engine']) or 100 for v in mine), merge.train_length(tracks.Line(0, 0, ('', ''), [], [], mine)), q['stations'][-1])
-            q['room'] = max(1, min(len(mine) + more, S.get('room', 99)))
-            if more: q.pop('limit', None)
+            q['room'] = allowed(len(mine) + more, S.get('room', 99), q)
+            if more or q['room'] > len(mine): q.pop('limit', None)
             else: q['limit'] = busy.full
     memory['sizes'] = now; save(state)
 

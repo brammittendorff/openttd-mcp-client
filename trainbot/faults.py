@@ -220,7 +220,7 @@ def room(state, world, memory):
         if q['state'] != 'running' or not q.get('room') or n < q['room'] or q.get('adding') or q.get('settle') or q.get('trouble') or today - memory['tried'].get(key, -10 ** 9) < ROOM: continue
         most = QUEUE if heaped(q) else stations.PATIENT / 2
         if not all(flows(sid, most) for sid in q['stations']) or not jams.advice(q['id'], jammed, q)['add_trains']: continue
-        memory['tried'][key] = today; q['room'] = n + max(1, n // 4); out.append(q); w.log(f"fault: {q['a']} - {q['b']} had room for {n} trains only, but they wait less than {most:g} days there: now {q['room']}")
+        memory['tried'][key] = today; q['room'] = q['grown'] = n + (max(2, n // 3) if heaped(q) else max(1, n // 4)); out.append(q); w.log(f"fault: {q['a']} - {q['b']} had room for {n} trains only, but they wait less than {most:g} days there: now {q['room']}")
     if out: strategy.save(state); save(memory)
     return out
 

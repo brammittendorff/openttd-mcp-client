@@ -115,7 +115,8 @@ class Room(unittest.TestCase):
             notes['2'] = meter(1); free[0] = False; self.assertEqual(go(), 8); free[0] = True; self.assertEqual(go(), 10); self.assertEqual(go(), 10)
             fleet += [{'id': 8}, {'id': 9}]; self.assertEqual(go(), 10); day[0] += faults.ROOM; self.assertEqual(go(), 12)
             day[0] += faults.ROOM; fleet += [{'id': 10}, {'id': 11}]; notes['2'] = meter(4); self.assertEqual(go(), 12)  # a queue and no heap
-            cargo[0] = (1, 9000, 80); self.assertEqual(go(), 12); cargo[0] = (1, 9000, 43); self.assertEqual(go(), 15)
+            cargo[0] = (1, 9000, 80); self.assertEqual(go(), 12); cargo[0] = (1, 9000, 43); self.assertEqual(go(), 16)
+            self.assertEqual([strategy.allowed(9, 7, q), strategy.allowed(9, 7, {}), strategy.allowed(0, 7, {}), strategy.allowed(30, 20, q)], [16, 7, 1, 20])  # a new calculation does not take it away
 
 
 class End(unittest.TestCase):
