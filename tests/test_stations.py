@@ -4,6 +4,8 @@ import os
 import sys
 import tempfile
 import unittest
+
+import numpy as np
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -252,6 +254,31 @@ class Rebuild(unittest.TestCase):
                         for v in rows_reached(game, place, rows): seen.append(v); self.assertTrue(can_leave(game, place, v), (exit, lo, hi, v))
                     game.apply = lambda *a: (real(*a), look()); st.build_stage(crew(game), plan, job); game.apply = real
                     self.assertGreater(len(seen), 20); self.assertEqual(rows_reached(game, place, rows), set(rows)); self.assertEqual(st.cut_off(game, job["after"]), [])
+                    for v in rows: self.assertNotIn((place.at(6, 1), exit, exit), follow(game, place.at(-1, v), exit), "no train may leave over the way in")
+
+    def test_the_way_back_goes_around_what_stands_beside_the_station(self):
+        from unittest import mock
+        for exit in range(4):
+            for lo, hi in ((0, 1), (0, 3), (-1, 1)):
+                with self.subTest(exit=exit, rows=(lo, hi)):
+                    game = Yard(exit); rows = list(range(lo, hi + 1)); plan = game.plan
+                    if hi - lo > 1:
+                        job = st.plan_stage(game, plan, 1, shape(lo, hi, 3, kind="ends"), 0); st.build_stage(crew(game), plan, job); plan = plan | {"stations": [plan["stations"][0], job["after"]]}
+                    for t in (game.place.at(-2, hi + 1), game.place.at(-2, hi + 2)): game.row(*t)[0] = 0x30  # houses where the usual way back would lie
+                    def ground(c):
+                        size = 160; g = {k: np.zeros((size, size), np.int64) for k in planner.NAMES}
+                        for x in range(size):
+                            for y in range(size):
+                                r = game.row(x, y)
+                                for i, k in enumerate(planner.NAMES): g[k][y, x] = r[i] if i < len(r) else 0
+                        return g
+                    with mock.patch.object(st, "ground", ground): new = st.design(game, plan, 1, 7)
+                    self.assertIn("loop", new); self.assertEqual(new["stages"], [rows]); houses = {game.place.at(-2, hi + 1), game.place.at(-2, hi + 2)}
+                    job = st.plan_stage(game, plan, 1, new, 0); place = st.Place(job["after"]); real, seen = game.apply, []
+                    def look():
+                        for v in rows_reached(game, place, rows): seen.append(v); self.assertTrue(can_leave(game, place, v), (exit, lo, hi, v))
+                    game.apply = lambda *a: (real(*a), look()); st.build_stage(crew(game), plan, job); game.apply = real
+                    self.assertGreater(len(seen), 10); self.assertEqual(rows_reached(game, place, rows), set(rows)); self.assertEqual(st.cut_off(game, job["after"]), []); self.assertFalse(houses & st.reserved(job["after"]))
                     for v in rows: self.assertNotIn((place.at(6, 1), exit, exit), follow(game, place.at(-1, v), exit), "no train may leave over the way in")
 
     def lines(self, game):

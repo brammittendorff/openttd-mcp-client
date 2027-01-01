@@ -51,6 +51,15 @@ def pieces_through(length, rows, end):
     return {'way out': ring + out, 'platform ends': ends, 'links': links, 'way in': into}
 
 
+def pieces_loop(length, rows, side, straight=True):
+    """A through station whose way back to the line is laid by the planner around what stands there: only the tiles behind the platforms are fixed.
+    side: where the track behind the platforms leads, R or M. straight: a tile before the departing lane, for a way that comes from ahead of it: no train turns 90 degrees."""
+    L = length; run = [*rows, rows[-1] + 1] if side == R else [*rows[::-1], rows[0] - 1]
+    fixed = pieces_through(L, rows, max(rows))
+    return {'way out': [((2, 1), M, F, 0), ((3, 1), F, F, 0)] + [((2, 2), M, M, 0)] * straight + [((-L - 2, v), side, side, 0) for v in run[1:]], 'platform ends': fixed['platform ends'],
+            'links': [((-L - 2, v), B, side, 0) for v in rows], 'way in': fixed['way in']}
+
+
 def pieces_ends(rows):
     """Extra dead-end platforms, at most two on each side: every row joins the throat in its first columns."""
     lo, hi, out = min(rows), max(rows), []
@@ -114,9 +123,9 @@ class Land:
         r = self[t]; return r[0] >> 4 in FREE and not r[0] & 0x0C and not (r[0] >> 4 == planner.TREES and r[2] >> 6 & 7 == 3)
 
 
-def levelling(land, tiles, h):
-    """Commands that make these tiles flat at height h, and how many corners they move. Only free land beside them may change, by one step."""
-    want = {(x + i, y + j) for x, y in tiles for i in (0, 1) for j in (0, 1)}
+def levelling(land, tiles, h, leave=()):
+    """Commands that make these tiles flat at height h, and how many corners they move. Only free land beside them may change, by one step. leave: corners that stay, see grade()."""
+    want = {(x + i, y + j) for x, y in tiles for i in (0, 1) for j in (0, 1)} - set(leave)
     move = {q for q in want if land[q][1] != h}; now = lambda q: h if q in want else land[q][1]
     for x, y in move:
         if abs(land[x, y][1] - h) > 1: raise NoRoom(f'the land at {(x, y)} is too high or too low')
@@ -139,11 +148,21 @@ def levelling(land, tiles, h):
     return steps, len(move)
 
 
-def footprint(kind, place, length, rows, end):
+def layout(kind, length, rows, end, loop=None):
+    if loop: return pieces_loop(length, rows, loop['side'], loop['straight'])
+    return pieces_through(length, rows, end) if kind == 'through' else pieces_ends(rows)
+
+
+def loop_tiles(loop):
+    """Tiles on the ground of a way back that the planner laid."""
+    return {tuple(t) for p in loop['way'] for t in ([p['tile'], p['end']] if p['kind'] == 'bridge' else [p['tile']])} if loop else set()
+
+
+def footprint(kind, place, length, rows, end, loop=None):
     """Every tile the station uses besides the throat that is there already."""
-    p = pieces_through(length, rows, end) if kind == 'through' else pieces_ends(rows)
+    p = layout(kind, length, rows, end, loop)
     track = {place.at(*q[0]) for part in p.values() for q in part}
-    return track | {place.at(u, v) for u in range(-length, 0) for v in rows}
+    return track | {place.at(u, v) for u in range(-length, 0) for v in rows} | loop_tiles(loop)
 
 
 # -- planning -----------------------------------------------------------------
@@ -157,7 +176,7 @@ def unit_prices(c, land, rt):
     spot = [(land.x0 + i % land.w, land.y0 + i // land.w) for i, r in enumerate(land.rows) if r[0] >> 4 == planner.CLEAR and not r[7] and not r[0] & 0x0C]
     ask = lambda name, args: next((r['cost'] for t in spot[:: max(1, len(spot) // 12)][:12] if (r := c.cmd(name, {'tile': list(t), 'railtype': rt, **args}, test=True)).get('ok')), None)
     track = ask('track', {'track': 0}) or 700
-    return {'track': track, 'station': ask('station', {'axis': 0, 'platforms': 1, 'length': 1}) or 2 * track, 'signal': track, 'level': track, 'remove_track': 300}
+    return {'track': track, 'station': ask('station', {'axis': 0, 'platforms': 1, 'length': 1}) or 2 * track, 'signal': track, 'level': track, 'remove_track': 300, 'bridge': 40 * track, 'depot': 4 * track}
 
 
 def price(c, steps, unit):
@@ -196,6 +215,57 @@ def candidates(c, info, land, sid, spread, longest):
     raise why or NoRoom('no shape fits')
 
 
+def grade(land, place, pieces, h, mine):
+    """Corners that stay as they are although track comes there, because something stands on the other side: the game puts a foundation below the track.
+    Raises NoRoom when a piece would not lie level at height h then. mine: tiles the station has already."""
+    need = {}
+    for t, a, b, _ in pieces:
+        if (at := place.at(*t)) not in mine: need.setdefault(at, set()).add(place.track(a, b))
+    fixed = lambda q: any(not land.free((q[0] + i, q[1] + j)) for i in (0, -1) for j in (0, -1)); around = lambda t: [(t[0] + i, t[1] + j) for i, j in ((1, 0), (1, 1), (0, 1), (0, 0))]  # west, south, east, north, as the bits of a slope
+    leave = {q for t in need for q in around(t) if land[q][1] != h and fixed(q)}
+    for t, tracks in need.items():
+        low = [q in leave and land[q][1] for q in around(t)]
+        if any(z is not False and z != h - 1 for z in low): raise NoRoom(f'the land at {t} is too high or too low')
+        slope = sum(1 << k for k, z in enumerate(low) if z is False)
+        if slope != 15 and (not slope or not all(planner._LEVEL[slope] >> k & 1 for k in tracks)): raise NoRoom(f'the track at {t} would not lie level')
+    return leave
+
+
+LOOP = 60          # pieces of the longest way back around what stands beside a station
+_ground = {}
+
+
+def ground(c):
+    """The map for the planner. One picture serves all stations that are looked at in the same days."""
+    s = c.status(); key = (config.SERVER, config.COMPANY, config.PORT)
+    if _ground.get('key') != key or not 0 <= s['tick'] - _ground['tick'] < 3 * DAY: _ground.update(key=key, tick=s['tick'], grid=planner.grid_from_bridge(c._exchange, tuple(s['map'])) | {'max_span': min(20, max((b[3] for b in c.call('bridges')['bridges']), default=1))})
+    return _ground['grid']
+
+
+def loop(c, info, land):
+    """A separate way in and out where the usual shape does not fit: the platforms stay as they are and the way back goes around or over what is there."""
+    place = Place(info); rows, L, h = sorted(place.rows), info['length'], land[tuple(info['tile'])][8]; best, why = None, None; kept = kept_land(land[tuple(info['tile'])][2])
+    mine = {place.at(u, v) for u in range(7) for v in (0, 1)} | {place.at(4, 2)} | set(place.platform_tiles()) | dead_ends(info, place)
+    for side in (R, M):
+        for straight in (False, True):
+            pieces = [q for part in pieces_loop(L, rows, side, straight).values() for q in part]; tiles = {place.at(*q[0]) for q in pieces} - mine
+            try:
+                if bad := next((t for t in tiles if not land.free(t) or t in kept), None): raise NoRoom(f'{bad} behind the platforms is not free')
+                levelling(land, tiles, h, leave := grade(land, place, pieces, h, mine))
+            except NoRoom as e: why = why or e; continue
+            grid = dict(ground(c)); grid['height'] = grid['height'].copy()
+            for x, y in {(x + i, y + j) for x, y in tiles for i in (0, 1) for j in (0, 1)} - leave: grid['height'][y, x] = h
+            kind, free, over = planner.masks(grid := planner._derive(grid), kept)
+            for x, y in tiles | mine: free[y, x] = over[y, x] = False
+            v = rows[-1] + 2 if side == R else rows[0] - 2; start, goal = place.at(-L - 2, v), place.at(2, 2 if straight else 1)
+            if not free[start[1], start[0]]: why = why or NoRoom(f'{start} behind the platforms is not free'); continue
+            way = planner.find_line(grid, kind, free, over, start, (place.d + side) % 4, goal, (place.d + M) % 4, margin=15)
+            if not way or len(way) > LOOP or not straight and way[-1]['d'] == (place.d + B) % 4: continue
+            if best is None or len(way) < len(best[2]): best = side, straight, way
+    if not best: raise why or NoRoom('no way around what stands beside it')
+    return {'kind': 'through', 'full_length': L, 'low': rows[0], 'high': rows[-1], 'stages': [rows], 'loop': json.loads(json.dumps({'side': best[0], 'straight': best[1], 'way': best[2]}, default=w.plain))}
+
+
 def dead_ends(info, place):
     """Tiles of the points before dead-end platforms that stand already."""
     return {place.at(*q[0]) for q in pieces_ends(place.rows)['way in']} if info.get('kind') == 'ends' else set()
@@ -222,8 +292,13 @@ def design(c, plan, which, longest=None, land=None):
     if t[0] >> 4 != planner.STATION or t[2] not in {q['id'] for q in c.stations()}: raise NoRoom('our station is not there')
     if info.get('front'): raise NoRoom('its points were moved, see front.py')
     if info.get('kind') and (info['kind'] == 'through' or info['stage'] + 1 < len(info['stages'])):  # built earlier: the shape is fixed
-        return {k: info[k] for k in ('kind', 'full_length', 'low', 'high', 'stages')}
-    best = candidates(c, info, land, t[2], limits['station_spread'], longest)
+        return {k: info[k] for k in ('kind', 'full_length', 'low', 'high', 'stages', 'loop') if k in info}
+    try: best = candidates(c, info, land, t[2], limits['station_spread'], longest)
+    except NoRoom as e: best, why = [], e
+    if not any(q[0] == 'through' for q in best):
+        try: return loop(c, info, land)
+        except NoRoom as e:
+            if not best: raise NoRoom(f'{why}, and {e}')
     # Every platform less is worth it only when it saves a lot of levelling.
     kind, L, lo, hi, _ = min(best, key=lambda q: q[4] - 25 * (q[3] - q[2]))
     order = place.rows + [v for v in order_of_rows(lo, hi) if v not in place.rows]; first = max(len(place.rows), 2 if kind == 'through' else 3)
@@ -236,14 +311,14 @@ def plan_stage(c, plan, which, shape, stage, land=None):
     info, rt = plan['stations'][which], plan['railtype']; place = Place(info); land = land or Land(c, place)
     L, rows, end = shape['full_length'], shape['stages'][stage], shape['high']; here = land[tuple(info['tile'])]; h, sid = here[8], here[2]
     line = f"station_{'ab'[which]}"; have = {place.at(u, v) for u in range(-place.length, 0) for v in place.rows}; phases = []
-    parts = pieces_through(L, rows, end) if shape['kind'] == 'through' else pieces_ends(rows)
+    way = shape.get('loop'); parts = layout(shape['kind'], L, rows, end, way)
     old = {t for t in (place.at(u, v) for u in range(0, 7) for v in (0, 1))} | {place.at(4, 2)} | have
     if info.get('kind') not in (None, shape['kind']): old |= dead_ends(info, place)
     elif place.rows != [0, 1] or info.get('kind'): old |= footprint(shape['kind'], place, L, place.rows, end)
-    new = footprint(shape['kind'], place, L, rows, end) - old
+    new = footprint(shape['kind'], place, L, rows, end, way) - old
     for t in new:
         if not land.free(t): raise NoRoom(f'{t} is not free')
-    phases.append(('land', levelling(land, new, h)[0]))
+    phases.append(('land', levelling(land, new - loop_tiles(way), h, grade(land, place, [q for p in parts.values() for q in p], h, old) if way else ())[0]))
     blocks = []
     def block(us, vs): blocks.append({'name': 'station', 'line': line, 'args': {'tile': place.corner(us, vs), 'railtype': rt, 'axis': info['axis'], 'platforms': len(vs), 'length': len(us), 'join': sid}})
     if L > place.length: block(range(-L, -place.length), range(min(place.rows), max(place.rows) + 1))
@@ -251,6 +326,7 @@ def plan_stage(c, plan, which, shape, stage, land=None):
         if side: block(range(-L, 0), side)
     phases.append(('platforms', blocks))
     phases += [(k, place.steps(v, rt, line)) for k, v in parts.items()]
+    if way: phases.insert(2, ('way back', planner._line_steps(way['way'], rt, line, c.call('bridges')['bridges'] if any(p['kind'] == 'bridge' for p in way['way']) else None, 999)))
     if shape['kind'] == 'through':
         away, cut = old_way(place, info, parts)
         phases.append(('old way out', [{'name': 'remove_track', 'args': {'tile': list(place.at(*t)), 'track': place.track(a, b)}, 'line': line, 'cut': n < cut} for n, (t, a, b) in enumerate(away)]))
@@ -258,7 +334,7 @@ def plan_stage(c, plan, which, shape, stage, land=None):
     phases.insert(-1, ('entry depot', gate))
     phases.append(('close signals', close_signals(c, plan, which, {tuple(q['args']['tile']) for q in gate})))
     phases = json.loads(json.dumps(phases, default=w.plain)); unit = unit_prices(c, land, rt); cost = sum(price(c, s, unit) for _, s in phases)
-    after = after | {'tile': place.corner(range(-L, 0), rows), 'platforms': len(rows), 'length': L, 'rows': rows, 'kind': shape['kind'], 'full_length': L, 'low': shape['low'], 'high': end, 'stages': shape['stages'], 'stage': stage} | ({'ring': 2} if shape['kind'] == 'through' else {})
+    after = after | {'tile': place.corner(range(-L, 0), rows), 'platforms': len(rows), 'length': L, 'rows': rows, 'kind': shape['kind'], 'full_length': L, 'low': shape['low'], 'high': end, 'stages': shape['stages'], 'stage': stage} | ({'ring': 2} if shape['kind'] == 'through' else {}) | ({'loop': way} if way else {})
     return {'which': which, 'stage': stage, 'station': sid, 'price': round(cost), 'phases': phases, 'known': known, 'before': info, 'after': json.loads(json.dumps(after, default=w.plain))}
 
 
@@ -306,7 +382,7 @@ def reserved(info):
     """Tiles that later stages of a station still need: no line may be built there."""
     if not info.get('kind'): return set()
     place = Place(info); L, end = info['full_length'], info['high']
-    return footprint(info['kind'], place, L, info['stages'][-1], end)
+    return footprint(info['kind'], place, L, info['stages'][-1], end, info.get('loop'))
 
 
 def reached(land, tile, d):
@@ -590,7 +666,7 @@ def status(c, state, more=0, world=None):
                 job = plan_stage(c, plan, which, shape, i); room = max(0, int((can * WARN - use['month']) * trip / 30.4))
                 # Trains no longer wait, and there is room for trains the present station cannot take: at most a quarter more. But every trip gets longer.
                 now = max(0, int((use['can'] * WARN - use['month']) * trip / 30.4)); a = job['after']
-                detour = 0 if a['kind'] != 'through' or info.get('kind') == 'through' else (2 * a['length'] + 2 * a['high'] + 10) / (2.4 * plan['stats']['distance'])
+                detour = 0 if a['kind'] != 'through' or info.get('kind') == 'through' else (len(a['loop']['way']) + 2 * a['length'] if a.get('loop') else 2 * a['length'] + 2 * a['high'] + 10) / (2.4 * plan['stats']['distance'])
                 gain = each * (trains * (wait - detour) + max(0, min(room, max(more, math.ceil(trains / 4))) - now)) - job['price'] * world.limits['interest'] / 100
                 best = {'price': job['price'], 'trains': room, 'gain': round(gain), 'job': job, 'will': round(can, 1)}
                 if can >= need: break
@@ -700,6 +776,6 @@ def reserve(c, state):
     keep(n)
 
 
-def kept_land():
-    """Tiles to keep free for later stages of all stations."""
-    return {tuple(t) for q in notes().values() for t in q.get('land', [])}
+def kept_land(but=None):
+    """Tiles to keep free for later stages of all stations. but: the station that asks, which may use its own."""
+    return {tuple(t) for sid, q in notes().items() if sid != str(but) for t in q.get('land', [])}
