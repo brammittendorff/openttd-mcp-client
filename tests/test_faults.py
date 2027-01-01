@@ -66,6 +66,35 @@ class Lay(unittest.TestCase):
         self.assertIsNone(faults._lay(c, b, 'depot', {'tile': [1, 1]})); self.assertEqual(len(built), 1)
 
 
+class Land(unittest.TestCase):
+    """A little map with real corner heights. Levelling sets corners, as the game does."""
+    def setUp(self):
+        self.h = np.full((70, 70), 5); self.h[:, 34:] = 6; self.kind = np.zeros((70, 70), np.int64); self.kind[30:33, 30:33] = 8
+    def grid(self): g = {'type': self.kind << 4, 'height': self.h.copy(), 'm2': np.zeros((70, 70), np.int64), 'm5': np.zeros((70, 70), np.int64)}; return planner._derive(g)
+    PLACE = {'id': 4, 'name': 'Mine', 'tile': [30, 30], 'w': 3, 'h': 3}
+
+    def game(self):
+        def tiles(x, y, w, h): g = self.grid(); return [[int(g['type'][j, i]), int(self.h[j, i]), 0, 0, 0, 0, 0, int(g['slope'][j, i]), int(g['z'][j, i])] for j in range(y, y + h) for i in range(x, x + w)]
+        def post(cmd):
+            (a, b), (i, j) = cmd['args']['tile'], cmd['args']['end']; self.h[min(b, j):max(b, j) + 1, min(a, i):max(a, i) + 1] = self.h[b, a]; return {'ok': True}
+        return NS(tiles=tiles, test_many=lambda cmds: [{'ok': True, 'cost': 10} for _ in cmds]), NS(_post=post, _wait=lambda f: f(), spent=10)
+
+    def test_uneven_land_becomes_a_site(self):
+        c, b = self.game(); found = faults.uneven(self.grid(), self.PLACE, (60, 30), 7); self.assertTrue(found)
+        s = found[0]; self.assertFalse(faults._flat(c, s.footprint())); self.assertTrue(faults.level(c, b, s)); self.assertTrue(faults._flat(c, s.footprint()))
+
+    def test_not_where_it_is_steep_or_taken(self):
+        self.kind[:] = np.where(self.kind == 8, 8, planner.HOUSE); self.assertEqual(faults.uneven(self.grid(), self.PLACE, (60, 30), 7), [])
+        self.kind[:] = np.where(self.kind == 8, 8, 0); self.h = np.add.outer(np.arange(70), np.arange(70)); self.assertEqual(faults.uneven(self.grid(), self.PLACE, (60, 30), 7), [])
+
+    def test_the_largest_place_first_and_once(self):
+        places = {4: self.PLACE, 5: self.PLACE | {'id': 5, 'name': 'Big Mine'}, 9: self.PLACE | {'id': 9, 'name': 'Plant'}}; plans = {(3, 1, 4, 9): (0, 'no flat free land for a 7-tile station at Mine'), (3, 1, 5, 9): (0, 'no flat free land for a 7-tile station at Big Mine'), (3, 1, 5, 4): (0, 'no route')}
+        w = NS(status={'year': 2100, 'month': 1, 'day': 1}, places=lambda: places, routes=lambda: [(1, places[4], places[9], 300), (1, places[5], places[9], 900)], spendable=10 ** 9, reserve=0); m = {'tried': {}}; told = []
+        with mock.patch.object(strategy, 'PLANS', plans), mock.patch.object(strategy, 'day_of', lambda s: 100), mock.patch.object(strategy, 'full_length', lambda w: 7), mock.patch.object(faults, 'save', lambda m: None), mock.patch.object(renewal, '_crew', lambda *a: NS(spent=10)), \
+             mock.patch.object(faults, 'level', lambda *a: True), mock.patch.object(faults.w, 'log', told.append):
+            self.assertTrue(faults.flatten(None, w, m, self.grid())); self.assertIn('Big Mine', told[0]); self.assertEqual(list(plans), [(3, 1, 4, 9)]); self.assertTrue(faults.flatten(None, w, m, self.grid())); self.assertFalse(faults.flatten(None, w, m, self.grid()))
+
+
 class End(unittest.TestCase):
     Q = {'id': 1, 'a': 'Farm', 'b': 'Factory', 'state': 'running', 'stations': [1, 2], 'per_train': [[2098, 5, -2000], [2099, 5, -2071]]}
     def test_only_what_earns_nothing_or_has_closed(self):

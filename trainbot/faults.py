@@ -4,11 +4,15 @@ step(c, state)  makes the list (data/faults.json, also shown on the live map), a
   - a line that cannot get the best rails because there is no depot near its destination gets one. Single-track lines never had it;
   - a single track on which trains wait for each other gets its second track, one line a month;
   - a line that earned nothing for two whole years, or whose source has closed, is ended: its trains are sold and its source is free for a new line;
+  - where a product gets no line because no land is flat, land beside the industry is levelled, one place a month;
   - trains that lost the depot visit in their orders get it back, because new rails need it.
 Every new fault and every one that is over is logged once.
 """
 import json
+import re
 import time
+
+import numpy as np
 
 import config
 import lines_base as w
@@ -124,6 +128,68 @@ def lane(c, world, state, memory):
         q.pop('no_double', None); q.update(state='building', doubling=True, lane_worth=0, double=True, trains=len(strategy.trains_of(world, q)), added=today); strategy.save(state); strategy.build(c, q, state); return
 
 
+RELIEF = 2       # steps between the lowest and the highest corner of land that is levelled
+NO_LAND = re.compile(r'no flat free land for a \d+-tile station at (.+)')
+
+
+def uneven(grid, place, toward, length):
+    """Sites for a station beside an industry that are free and would be flat enough after some levelling: the least work first."""
+    kind, m2, h = grid['type'].astype(np.int64) >> 4, grid['m2'], grid['height'].astype(np.int64)
+    free = ((kind == planner.CLEAR) | (kind == planner.TREES)) & ~((kind == planner.TREES) & (m2 >> 6 & 7 == 3)) & (grid['type'] & 0x0C == 0); free[:2], free[-3:], free[:, :2], free[:, -3:] = False, False, False, False
+    (x, y), w_, h_ = place['tile'], place['w'], place['h']; W = np.zeros(kind.shape, np.int64); W[y:y + h_, x:x + w_] = kind[y:y + h_, x:x + w_] == 8
+    beside = set(map(tuple, strategy.stations_ring(kind).tolist())); flat = {**grid, 'slope': np.zeros_like(grid['slope']), 'z': np.zeros_like(grid['z'])}; old = planner.WEIGHT, planner.CATCHMENT
+    planner.WEIGHT, planner.CATCHMENT = W, 4
+    try: found = planner.find_sites(flat, free, kind, (x + w_ // 2, y + h_ // 2), length, toward, max(w_, h_) + length + 10, 40, slopes=True, fit=lambda s: not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1)))
+    finally: planner.WEIGHT, planner.CATCHMENT = old
+    out = []
+    for s in found:
+        high = [int(h[b + j, a + i]) for a, b in s.footprint() for i in (0, 1) for j in (0, 1)]
+        if 0 < max(high) - min(high) <= RELIEF: mid = sorted(high)[len(high) // 2]; out.append((sum(abs(q - mid) for q in high), s.x, s.y, s))
+    return [q[-1] for q in sorted(out, key=lambda q: q[:3])]
+
+
+def _flat(c, tiles):
+    xs, ys = zip(*tiles); x0, y0 = min(xs), min(ys); w_ = max(xs) - x0 + 1; rows = c.tiles(x0, y0, w_, max(ys) - y0 + 1)
+    at = [rows[(y - y0) * w_ + x - x0] for x, y in tiles]; return all(r[7] == 0 for r in at) and len({r[8] for r in at}) == 1
+
+
+def level(c, b, site):
+    """Make the ground of this site flat. True when it is."""
+    tiles = site.footprint(); main, depot = tiles[:-1], tiles[-1]; xs, ys = zip(*main); x0, x1, y0, y1 = min(xs), max(xs) + 1, min(ys), max(ys) + 1
+    ends = [((x, y), (x0 + x1 - x, y0 + y1 - y)) for x in (x0, x1) for y in (y0, y1)]  # the height of the first corner is the height of all
+    tests = c.test_many([{'name': 'level', 'args': {'tile': list(a), 'end': list(z)}} for a, z in ends])
+    for cost, a, z in sorted((r['cost'], a, z) for r, (a, z) in zip(tests, ends) if r.get('ok')):
+        if not b._post({'name': 'level', 'args': {'tile': list(a), 'end': list(z)}}).get('ok'): continue
+        if not b._wait(lambda: _flat(c, main)): continue
+        if not _flat(c, tiles):
+            x, y = depot; corners = [(x + i, y + j) for i in (0, 1) for j in (0, 1)]; near = next(((p, (2 * x + 1 - p[0], 2 * y + 1 - p[1])) for p in corners if x0 <= p[0] <= x1 and y0 <= p[1] <= y1), None)
+            if near: b._post({'name': 'level', 'args': {'tile': list(near[0]), 'end': list(near[1])}}); b._wait(lambda: _flat(c, tiles))
+        return _flat(c, tiles)
+    return False
+
+
+def flatten(c, world, memory, grid):
+    """Level land for one station whose industry got no line for want of flat land: the largest production first."""
+    today, here, wish = strategy.day_of(world.status), world.places(), {}; made = {(i['id'], g): n for g, i, _, n in world.routes()}
+    for (rail, cargo, src, dst, *_), (_, row) in list(strategy.PLANS.items()):
+        m = NO_LAND.match(row) if isinstance(row, str) else None; i, j = here.get(src), here.get(dst)
+        if not m or not i or not j: continue
+        at, other = (i, j) if i['name'] == m[1] else (j, i)
+        if at['name'] != m[1] or is_town(at): continue
+        key = f"land {at['id']}"; worth = made.get((src, cargo), 0)
+        if worth >= strategy.LEFT and today - memory['tried'].get(key, -10 ** 9) >= 5 * AGAIN and worth > wish.get(key, (0,))[0]: wish[key] = worth, at, other
+    for key, (_, at, other) in sorted(wish.items(), key=lambda q: -q[1][0]):
+        memory['tried'][key] = today; save(memory); toward = tuple(other['tile'][k] + other[s] // 2 for k, s in enumerate('wh')); b = renewal._crew(c, max(0, world.spendable), world.reserve)
+        full = strategy.full_length(world)
+        for n in [k for k in dict.fromkeys((full, 5)) if k <= full]:
+            for s in uneven(grid, at, toward, n)[:4]:
+                if not level(c, b, s): continue
+                for k in [k for k in strategy.PLANS if at['id'] in k[2:4]]: strategy.PLANS.pop(k, None)
+                w.log(f"fault: no flat land at {at['name']}, so {n + 7} x 2 tiles at {s.at(0, 0)} are levelled for {b.spent:,}. Its lines are planned again"); return True
+        w.log(f"fault: no land near {at['name']} can be levelled for a station: it is taken or too steep")
+    return False
+
+
 def hopeless(q, world):
     """Why a line with trains has to end, or None. A branch of a main line is ended by gather.py."""
     if q['state'] != 'running' or q.get('hook') or not q.get('stations') or q.get('settle') or q.get('adding'): return None
@@ -183,5 +249,5 @@ def step(c, state):
     for k in before.keys() - found.keys(): w.log('fault solved:', before[k]['text'])
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
     if strategy.renews(state): end(c, state, memory, world)
-    if rails is not None: lane(c, world, state, memory)
+    if rails is not None: flatten(c, world, memory, planner.grid_from_bridge(c._exchange, tuple(s['map']))); lane(c, world, state, memory)
     return True
