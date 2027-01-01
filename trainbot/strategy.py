@@ -43,17 +43,38 @@ def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, trie
         good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
         if town and not load: good = [s for s, a in zip(found, areas) if a['accepts'].get(str(cargo), 0) >= SURE] or good
         if good: break
-    if far and not good and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
+    grows = {} if load or town else {id(s): room_for(grid, free, s, length) for s in good}; beside_ = good
+    if far and (not good or grows and max(grows.values()) < WIDE) and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
         W[:] = 0
         for a, b in at: W[b, a] = 1
         wide = spread(c)
         for steep in (False, True) if slopes else (False,):
             good = look(W, wide - 2, max(iw, ih) + wide + length, steep, lambda s: any(within(rect(s), t, wide) for t in at))  # sideways it may be farther away than lengthways
             if good: break
+        if beside_: good = beside_ + [s for s in good if all((s.x, s.y, s.d) != (q.x, q.y, q.d) for q in beside_)]
+        if not load and not town: grows |= {id(s): room_for(grid, free, s, length) for s in good if id(s) not in grows}
     price = planner.ground(grid)
     for s in good:  # planner tries the highest first: short way out, in the right direction, and not on dear farm land
-        px, py = s.at(length + 7, 0); s.houses = 10_000 - abs(px - toward[0]) - abs(py - toward[1]) - sum(int(price[y, x]) for x, y in s.footprint()) // 20
+        px, py = s.at(length + 7, 0); s.houses = 10_000 - abs(px - toward[0]) - abs(py - toward[1]) - sum(int(price[y, x]) for x, y in s.footprint()) // 20 + ROOMY * min(WIDE, grows.get(id(s), 0))
     return sorted(good, key=lambda s: -s.houses)[:keep]
+
+
+WIDE, ROOMY = 6, 15  # platforms that a shared end station should be able to get, and the detour in tiles that room for one more of them is worth
+
+
+def room_for(grid, free, site, length):
+    """How many platforms with a separate way in and out fit around this site later, 0 when not even two. A person leaves room to grow as well."""
+    import stations
+    z = int(grid['z'][site.y, site.x]); h, w_ = free.shape
+    class At:  # the same place in the tiles of stations.py
+        @staticmethod
+        def at(u, v): return site.at(u + length, v)
+    own = {site.at(u, v) for u in range(length + 7) for v in (0, 1)} | {site.at(length + 4, 2)}
+    def fits(lo, hi):
+        for x, y in stations.footprint('through', At, length, range(lo, hi + 1), hi) - own:
+            if not (1 < x < w_ - 3 and 1 < y < h - 3) or not free[y, x] or abs(int(grid['z'][y, x]) - z) > 1: return False
+        return True
+    return next((n for n in range(WIDE, 1, -1) if any(fits(hi + 1 - n, hi) for hi in range(1, n))), 0)
 
 
 SURE = 12     # eighths of acceptance in a town: 8 is enough today, but one house that goes would end it
@@ -415,7 +436,8 @@ HUB = .85         # a first destination must be worth this much of the best one,
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     import gather
-    state = load(); full = set(map(str, state.get('full', {}))); out = []; together = gather.SHARE and gather.EARLY
+    state = load(); out = []; together = gather.SHARE and gather.EARLY
+    full = {k for k in map(str, state.get('full', {})) if not any(str(r[0][3]['id']) == k and 0 < gather.pairs(state, r[0][1], r[0][3]['id']) < gather.PAIRS for r in rows)}  # room for a second main line beside the first
     goals = {g: [i for i in ids if str(i) not in full] for g, ids in state.get('goals', {}).items()}
     rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]; hub, seen = {}, {}
     for r in rows:

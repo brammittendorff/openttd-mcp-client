@@ -223,7 +223,7 @@ class FirstLine(unittest.TestCase):
 
     def test_a_second_mine_joins_the_first_line_instead_of_getting_its_own(self):
         import gather, hook
-        gather.EARLY = True; self.addCleanup(setattr, gather, 'EARLY', False)
+        self.addCleanup(setattr, gather, 'EARLY', gather.EARLY); gather.EARLY = True
         g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (45, 45), [(1, 160, 0)]), industry(2, "Plant", (125, 78), takes=[1])]); joined = []
         def options_(c, w_, main, ids, say, most, whole=None, goal=None):
             at = next(i for i in g.works if i["id"] == ids[0]); return [type("O", (), {"cargo": 1, "src": at, "profit": 80_000, "capital": 40_000, "reason": "near", "offer": type("F", (), {"need": 40_000, "worth": 60_000, "net": 80_000, "capital": 40_000, "payback": .5})})] if not joined else []
@@ -245,7 +245,7 @@ class FirstLine(unittest.TestCase):
 
     def test_a_single_line_gets_its_second_lane_when_another_source_can_join(self):
         import gather, hook
-        gather.EARLY = True; self.addCleanup(setattr, gather, 'EARLY', False)
+        self.addCleanup(setattr, gather, 'EARLY', gather.EARLY); gather.EARLY = True
         g = self.single_line(); q = strategy.load()["lines"][0]; self.assertFalse(q["double"]); g.works.append(industry(7, "Mine C", (45, 45), [(1, 200, 0)])); g.money = 9_000
         old = hook.hook_options; hook.hook_options = lambda *a, **k: []; self.addCleanup(setattr, hook, "hook_options", old); self.assertFalse(gather.join(g, strategy.load())); self.assertFalse(strategy.load()["lines"][0]["double"])
         self.assertEqual(gather.load()["refused"][f"7,1,{q['id']}"]["how"], "money"); self.assertTrue(gather.held(strategy.load(), 7, 1, q["dst"])); gather.save({"groups": [], "asked": {}})
@@ -814,6 +814,7 @@ class FirstLine(unittest.TestCase):
         strategy.PLANS[0, 0, 1, 3] = (0, 'no flat free land'); self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3, 2])
 
     def test_a_rich_company_goes_on_to_the_next_destination_when_the_best_ones_are_impossible(self):
+        import gather; self.addCleanup(setattr, gather, 'EARLY', gather.EARLY); gather.EARLY = False  # with it, sources look at the shared place first, one at a time
         g = Island(); g.money = 5_000_000; w_ = world.World(g); mine = {'id': 1, 'name': 'Mine'}; ends = [{'id': n, 'name': f'Place {n}'} for n in range(2, 7)]; offer = lambda net: argparse.Namespace(net=net)
         rows = [(1000 - 200 * n, 0, mine, j, 100, offer(1000 - 200 * n)) for n, j in enumerate(ends)]; asked = []; old = strategy.rough, strategy.priced, strategy.PLACES; self.addCleanup(strategy.PLANS.clear); strategy.PLANS.clear()
         def priced(c, world, grid, t, cargo, i, j, *_): asked.append(j['id']); strategy.PLANS[t, cargo, i['id'], j['id']] = 0, 'no flat free land'; return 'no flat free land'
@@ -826,6 +827,7 @@ class FirstLine(unittest.TestCase):
         finally: strategy.rough, strategy.priced, strategy.PLACES = old
 
     def test_a_full_destination_gets_a_second_one(self):
+        import gather
         g = self.two_mines(); state = strategy.load(); w_ = world.World(g); memory = {}
         line = state["lines"][0]; at_ = {q["id"]: q["tile"] for q in w_.stations}; mine, plant = (at_[i] for i in line["stations"]); start = w_.status
         def queue(tile):
@@ -837,7 +839,9 @@ class FirstLine(unittest.TestCase):
         queue(plant); later(11, 1951); later(12, 1951); self.assertTrue(later(3, 1952))
         o = lambda net: type("O", (), {"net": net}); at = lambda i, n: {"id": i, "name": n}
         rows = [((0, 1, at(5, "Mine"), at(2, "Plant"), 9, o(100)), 0), ((0, 1, at(5, "Mine"), at(3, "Other"), 9, o(60)), 0)]
-        self.assertEqual([r[0][3]["name"] for r in strategy.one_goal(None, rows, self.said.append)], ["Other"])
+        ends = lambda: [r[0][3]["name"] for r in strategy.one_goal(None, rows, self.said.append)]; real = gather.pairs; self.addCleanup(setattr, gather, "pairs", real)
+        gather.pairs = lambda s, cargo, dst: int(dst == 2); self.assertEqual(ends(), ["Plant"])  # first a second pair of tracks to the same place
+        gather.pairs = lambda s, cargo, dst: 2 * (dst == 2); self.assertEqual(ends(), ["Other"])
 
     def test_an_unfinished_line_does_not_block_the_others(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; g.works[0]["produces"] = [[1, 160, 100]]; g.money = 400_000; state = strategy.load()
@@ -956,6 +960,16 @@ class Refused(unittest.TestCase):
     def test_the_first_refusal_is_the_reason(self):
         self.assertEqual(self.reason([None, 'no flat free land for a 3-tile station at Mine']), 'the game refuses track at (5, 6): owned by a town')
         self.assertEqual(self.reason(['no flat free land for a 3-tile station at Mine']), 'no flat free land for a 3-tile station at Mine')
+
+
+class Room(unittest.TestCase):
+    """A shared end station is put where it can grow."""
+    def test_open_land_has_room_and_a_wall_takes_it(self):
+        import numpy as np
+        free = np.ones((80, 80), bool); grid = {"z": np.zeros((80, 80), np.int64)}; site = strategy.planner.Site(40, 40, 2, 7, 0, None)
+        self.assertEqual(strategy.room_for(grid, free, site, 7), strategy.WIDE)
+        for v in (-1, 2): x, y = site.at(3, v); free[y, x] = False  # something stands on both sides of the platforms
+        self.assertEqual(strategy.room_for(grid, free, site, 7), 0)
 
 
 if __name__ == "__main__":

@@ -302,7 +302,7 @@ def design(c, plan, which, longest=None, land=None):
     # Every platform less is worth it only when it saves a lot of levelling.
     kind, L, lo, hi, _ = min(best, key=lambda q: q[4] - 25 * (q[3] - q[2]))
     order = place.rows + [v for v in order_of_rows(lo, hi) if v not in place.rows]; first = max(len(place.rows), 2 if kind == 'through' else 3)
-    stages = [order[:n] for n in range(first, len(order) + 1) if n % 2 == 0 or n in (first, len(order))]
+    stages = [order[:n] for n in range(first, len(order) + 1)]
     return {'kind': kind, 'full_length': L, 'low': lo, 'high': hi, 'stages': [sorted(q) for q in stages]}
 
 

@@ -147,6 +147,7 @@ def strategy_line(): return json.loads((config.DATA / "line_1.json").read_text()
 
 class Renewal(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(setattr, strategy, 'ROOMY', strategy.ROOMY); strategy.ROOMY = 0  # these tests count wagons on one certain line, wherever a station could grow best
         base.FirstLine.setUp(self); self.land = Land(); self.addCleanup(setattr, routes, 'look', routes.look); routes.look = lambda c: self.land
         self.g = g = Yard(industries=[industry(0, "Mine", (20, 20), [(1, 400, 0)]), industry(1, "Plant", (120, 100), takes=[1])])
         base.FirstLine.start(self, g); g.money = 3_000_000; g.posts.clear()
