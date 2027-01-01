@@ -21,6 +21,7 @@ Platforms are not offered here: every station has two, and stations.py enlarges 
 """
 import dataclasses, json
 from dataclasses import dataclass, field
+from world import runs
 
 import config, economy, workless
 import lines_base as w
@@ -152,9 +153,9 @@ def look(c, state, trains=None, stations=None):
     here = {s['id']: s for s in (stations if stations is not None else c.stations())}; seen = n.setdefault('seen', {})
     for q in state['lines']:
         if q['state'] != 'running' or not q.get('stations'): continue
-        mine = [v for v in trains if v['stops'] == q['stations'] and not v['stopped']]
+        mine = [v for v in trains if runs(v, q) and not v['stopped']]
         for i in ends(q):
-            sid = q['stations'][i]; goods = next((g for g in here.get(sid, {}).get('cargo', []) if g[0] == q['cargo'] and g[2]), None); m = seen.get(str(sid))
+            sid = q['stations'][i]; goods = next((g for g in here.get(sid, {}).get('cargo', []) if g[0] == q['cargo'] and g[2]), None); k = spot(q, sid); m = seen.get(k)
             if goods is None: continue
             if m and m['cargo'] == q['cargo'] and alarm(q, m, today, goods, mine, sid, renewing): called.append(q['id'])
             if m and today < m.get('from', 0): continue
@@ -164,10 +165,15 @@ def look(c, state, trains=None, stations=None):
                 if days == 0: continue
                 if m['trains'] != len(mine): m['days'] = min(m['days'], 30)
                 part = days / (min(m['days'], KEEP) + days); m.update({k: m[k] + part * (v - m[k]) for k, v in now.items()}, day=today, days=min(m['days'] + days, KEEP), trains=len(mine))
-            else: seen[str(sid)] = {k: m[k] for k in ('past', 'alarm') if m and k in m and m['cargo'] == q['cargo']} | now | {'day': today, 'days': 0, 'trains': len(mine), 'cargo': q['cargo'], 'loading': float(now['loading'])}
+            else: seen[k] = {a: m[a] for a in ('past', 'alarm') if m and a in m and m['cargo'] == q['cargo']} | now | {'day': today, 'days': 0, 'trains': len(mine), 'cargo': q['cargo'], 'loading': float(now['loading'])}
     keep(n)
     for i in called: jams.hurry(i)
     return bool(called)
+
+
+def spot(q, sid):
+    """The key of a station in our notes. A second cargo from the same place has its own rating."""
+    return f"{sid}/{q['cargo']}" if q.get('mate') else str(sid)
 
 
 def town_of(world, name, tile):
@@ -190,7 +196,7 @@ def sources(c, world, state, seen=None):
         if not mine: continue
         far = plan['stats']['distance']; pace = min(speeds.get(v['engine']) or 64 for v in mine); best = max((e['speed'] for e in world.locomotives(plan['railtype'])), default=0)
         for i in ends(q):
-            sid = q['stations'][i]; at = places.get(q['src'] if i == 0 else q['dst']); m = seen.get(str(sid))
+            sid = q['stations'][i]; at = places.get(q['src'] if i == 0 else q['dst']); m = seen.get(spot(q, sid))
             if not m or not at or sid not in here or m['cargo'] != q['cargo']: continue
             town = town_of(world, here[sid]['name'], here[sid]['tile'])
             if not town: continue
@@ -478,7 +484,7 @@ def waiting(c, world, state, found, why):
                 gain += pay(was + SURE * max(0, u1 - u0) - max(0, u0 - u1), wish) - pay(was, now); rows.append([s.station, s.rating, max(0, min(100, s.rating + p1 - p0))])
             if gain > max(1_000, best[0] if best else 0): best = gain, wish, rows
         if not best: why.setdefault(min(both, key=lambda s: s.rating).station, []).append('to let its trains wait for a full load would cost the other end more') if not now else None; continue
-        gain, wish, rows = best; one = next((v for v in world.trains if v['stops'] == q['stations']), None); new = next(iter(sorted(wish ^ now)))
+        gain, wish, rows = best; one = next((v for v in world.trains if runs(v, q)), None); new = next(iter(sorted(wish ^ now)))
         if not one or not c.cmd('order_load', {'vehicle': one['id'], 'station': new, 'full': new in wish}, test=True).get('ok'): continue  # an older client does not know this
         names = ' and '.join(s.name for s in both if s.station in wish)
         out.append(Option('waiting', f"{q['a']} - {q['b']}: its trains " + (f'wait for a full load at {names}' if names else 'no longer wait for a full load') + ', for about ' + ' and '.join(f'{p:.0f}% instead of {r:.0f}%' for _, r, p in rows), 0, gain, 30, 'ratings', {'line': q['id'], 'waits': sorted(wish), 'expect': rows}))
@@ -511,7 +517,7 @@ def do(c, option, state):
     """Carry it out, and write down what is expected of it."""
     import renewal, strategy
     from world import World
-    world = World(c); today, found = day_of(world.status), {s.station: s for s in sources(c, world, state)}
+    world = World(c); today, found = day_of(world.status), {s.station: s for s in reversed(sources(c, world, state))}
     if option.kind == 'shorter trains':  # and it stays at that
         q = next(q for q in state['lines'] if q['id'] == option.data['lines'][0]); q['most'] = option.data['todo'][str(q['id'])]['wagons']; strategy.save(state)
     spent = passes(c, option, state) if option.data.get('places') else strategy.add_trains(c, option, state) if option.kind == 'trains' else renewal.do(c, option, state) if option.kind in ('better trains', 'shorter trains') else wait(c, option, state, world) if option.kind == 'waiting' else statue(c, option, world)
@@ -542,7 +548,7 @@ def wait(c, option, state, world):
     q = next(q for q in state['lines'] if q['id'] == option.data['line']); b = strategy.crew(c, 1_000, world.reserve)
     q['waits'] = option.data['waits']; strategy.save(state)  # first, so that a new train gets the same orders
     for v in world.trains:
-        for i in q['stations'] if v['stops'] == q['stations'] else ():
+        for i in q['stations'] if runs(v, q) else ():
             a = {'vehicle': v['id'], 'station': i, 'full': i in q['waits']}
             if not c.cmd('order_load', a, test=True).get('ok'): continue  # it has this order, or shares it with one that was told already
             r = b._post({'name': 'order_load', 'args': a})

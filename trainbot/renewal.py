@@ -31,7 +31,7 @@ import lines_base as w
 from bridge_client import Slow, seen
 from builder import DIRS, Halt, off
 from options import Option
-from world import World, usual
+from world import World, runs, usual
 
 STATE = config.DATA / 'renewal.json'
 PAYBACK = 4       # years
@@ -145,7 +145,7 @@ class Line:
     """A running line with its trains and what it takes to judge them."""
     def __init__(self, world, q, specs, railtype):
         self.q, self.world, self.specs, self.railtype, self.plan = q, world, specs, railtype, _plan(q)
-        rest = jams.parked(); self.trains = [v for v in world.trains if v['stops'] == q['stations'] and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
+        rest = jams.parked(); self.trains = [v for v in world.trains if runs(v, q) and not v['crashed'] and v['id'] not in rest]  # one without work needs no better engine
         self.cargo = world.cargos[q['cargo']]; self.distance = self.plan['stats']['distance']; self.room = _shortest(q, self.plan) * 16
         rows = loads(q, world.stations); self.tight = tight(q, rows, self.trains, world.status); self.queued = workless.queued(q, world.trains, world.stations)
         lies, self.rating = max((g[1] for g in rows), default=0), min((g[2] or 50 for g in rows), default=50); self.heap = lies; full = max((v['room'] for v in self.trains), default=0)
@@ -309,7 +309,7 @@ def _wire(c, world, state, memory):
     needs = lambda e: e and e['railtypes'] & 1 << ELECTRIC and not e['railtypes'] & 1 << RAIL
     for q in state['lines']:
         if q['state'] != 'running' or not q.get('stations') or q['id'] in busy or not (config.DATA / f"line_{q['id']}.json").exists(): continue
-        if not any(v['stops'] == q['stations'] and needs(specs.get(v['engine'])) for v in world.trains): continue
+        if not any(runs(v, q) and needs(specs.get(v['engine'])) for v in world.trains): continue
         start = tuple(_plan(q)['stations'][0]['tile'])
         if start in seen_: continue
         if grid is None: grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
@@ -606,7 +606,7 @@ def _rules(c, b, q, rules, memory):
     memory['rules'][i] = rules; save(memory)
 
 
-def _fleet(c, q): return [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']]
+def _fleet(c, q): return [v for v in c.vehicles() if v['primary'] and runs(v, q) and not v['crashed']]
 
 
 def _forgotten(c, memory):
@@ -871,7 +871,7 @@ def _rail(c, b, job, memory, state):
         net = network(c, grid, plans[qs[0]['id']]['stations'][0]['tile']); _convert(c, b, net, net.tiles, t); _relabel([q for q in state['lines'] if q in qs or any(tuple(p['tile']) in net.tiles for p in _tracks(q))], t, net)
         job.update(stage='engines', **{'from': c.status()['tick']}); save(memory); return _trains(c, b, job, memory, state)
     parks = {q['id']: list(park(plans[q['id']]['stations'][0])) for q in qs}
-    rows = lambda: {q['id']: [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']] for q in qs}
+    rows = lambda: {q['id']: [v for v in c.vehicles() if v['primary'] and runs(v, q) and not v['crashed']] for q in qs}
     if not job.get('stage'):  # gathering: nothing is paid yet, and everything can still be called off
         trains = rows(); tick = c.status()['tick']; job['count'] = {str(i): len(v) for i, v in trains.items()}
         for q in qs:  # the depot visit in their orders becomes a stop: so every train comes to the right depot by itself, also when nobody looks
@@ -925,13 +925,13 @@ def _pass_by(b, qs, trains):
 
 def _all_in(c, qs, plans):
     vs = c.vehicles(); return all(v['stopped'] and v['in_depot'] and v['tile'] == list(park(plans[q['id']]['stations'][0]))
-                                  for q in qs for v in vs if v['primary'] and v['stops'] == q['stations'] and not v['crashed'])
+                                  for q in qs for v in vs if v['primary'] and runs(v, q) and not v['crashed'])
 
 
 def _successors(c, b, q, m, park, depot, job, memory):
     """For every old train a new one with the same orders; only then is the old one sold."""
     goal = job['count'][str(q['id'])]
-    def fleet(): return [v for v in c.vehicles() if v['primary'] and v['stops'] == q['stations'] and not v['crashed']]
+    def fleet(): return [v for v in c.vehicles() if v['primary'] and runs(v, q) and not v['crashed']]
     kinds = _kinds(c); new = lambda: [v for v in fleet() if _is(v, _wish(m), kinds)]
     while True:
         old = [v for v in fleet() if v['tile'] == park and v['stopped'] and not _is(v, _wish(m), kinds)]; done = new()

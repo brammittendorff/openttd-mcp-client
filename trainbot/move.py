@@ -28,7 +28,7 @@ import planner
 import tracks
 import lines_base as w
 from builder import Halt, off
-from world import World
+from world import World, runs
 
 MORE = .5          # a move must earn at least this much more than the old line earns now. And it needs more trains than before: in the tests a longer
                    # ride with nearly the same trains earned nothing extra (6 instead of 5 trains, 37% longer: 5% less income)
@@ -67,7 +67,7 @@ def open_move(m, whole=False):
     """The move that must go on before another one may start. Several may be on trial at the same time when gather.py asked for them."""
     return next((q for q in m['moves'] if q['phase'] not in OVER and not ((whole or q.get('whole')) and q['phase'] == 'trial')), None)
 def line(state, n): return next((q for q in state['lines'] if q['id'] == n), None)
-def trains(world, q): return [v for v in world.trains if q.get('stations') and v['stops'] == q['stations']]
+def trains(world, q): return [v for v in world.trains if q.get('stations') and runs(v, q)]
 
 
 def earns(world, q):
@@ -89,7 +89,7 @@ def movable(world, state, m):
     gone = {q['old'] for q in m['moves']}
     for q in state['lines']:
         if q['state'] != 'running' or q.get('trouble') or q.get('settle') or q['id'] in getattr(world, 'renewing', ()): continue
-        if q.get('hook') or q['id'] in main | gone or q['src'] not in here or not trains(world, q) or young(world, q): continue
+        if q.get('hook') or q.get('mates') or q['id'] in main | gone or q['src'] not in here or not trains(world, q) or young(world, q): continue
         if day - m['asked'].get(str(q['id']), -AGAIN) < AGAIN: continue
         made, carried = next(((n, k) for g, n, k in here[q['src']]['produces'] if g == q['cargo']), (0, 0))
         if made: out.append((made - carried, q, earns(world, q)))

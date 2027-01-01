@@ -28,7 +28,7 @@ import stations
 import strategy
 from builder import Halt
 from planner import DX, DY, TRACK
-from world import World, is_town, stranded
+from world import World, is_town, runs, stranded
 
 STATE = config.DATA / 'faults.json'
 NEAR = 12        # tiles from the destination, as renewal.turns() asks
@@ -263,7 +263,7 @@ def end(c, state, memory, world=None):
             if q['id'] in busy or not (why := hopeless(q, world)) or sharing(q) or not strategy.trains_of(world, q): continue
             memory['ending'][str(q['id'])] = why; q['state'] = 'ending'; strategy.save(state); save(memory); did = True; w.log(f"fault: {q['a']} - {q['b']} ends: {why}. Its trains are sold, and {q['a']} is free for a new line")
     for i, why in list(memory['ending'].items()):
-        q = next((q for q in state['lines'] if str(q['id']) == i), None); mine = [v for v in c.vehicles() if q and v['primary'] and v['stops'] == q['stations'] and not v['crashed']]; b = renewal._crew(c, 0, 0)
+        q = next((q for q in state['lines'] if str(q['id']) == i), None); mine = [v for v in c.vehicles() if q and v['primary'] and runs(v, q) and not v['crashed']]; b = renewal._crew(c, 0, 0)
         for v in mine:
             if v['stopped'] and v['in_depot']: did |= bool(b._post({'name': 'sell', 'args': {'vehicle': v['id']}}).get('ok'))
             elif not v['to_depot'] and not v['stopped']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})

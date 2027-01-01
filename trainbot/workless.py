@@ -10,6 +10,7 @@ A train that somebody else stopped is never touched. Where it is not certain who
 """
 import json
 import types
+from world import runs
 
 import config, routes
 import lines_base as w
@@ -41,7 +42,7 @@ def waiting(sid, cargo_lines, trains, heap):
     """Trains that stand at this station, or on their way in, and only wait for cargo. cargo_lines: the station lists of all lines that load it here."""
     out = []
     for v in trains:
-        if v['stops'] not in cargo_lines or v['stopped'] or v['crashed'] or v.get('load', 0) >= v.get('room', 0): continue
+        if not any(runs(v, q) if isinstance(q, dict) else v['stops'] == q for q in cargo_lines) or v['stopped'] or v['crashed'] or v.get('load', 0) >= v.get('room', 0): continue
         if v['loading']: here = v['last_station'] == sid
         else: here = v['speed'] == 0 and not v.get('load') and v.get('order') == 0 and v['stops'][0] == sid
         if here and heap < 2 * v['room']: out.append(v['id'])
@@ -56,7 +57,7 @@ def watch(m, state, trains, stations, tick):
         for sid in ends(q):
             if str(sid) in now: continue
             rows = goods(q, [s for s in stations if s['id'] == sid]); heap = max((n for n, _ in rows), default=0); rate = min((r for _, r in rows), default=None)
-            n = len(waiting(sid, [o['stations'] for o in state['lines'] if o.get('stations') and o['stations'][0] == sid and o['cargo'] == q['cargo'] or o is q], trains, heap))
+            n = len(waiting(sid, [o for o in state['lines'] if o.get('stations') and o['stations'][0] == sid and o['cargo'] == q['cargo'] or o is q], trains, heap))
             p = old.get(str(sid)); days = (tick - p['tick']) / DAY if p else 0
             if p and 0 <= days < KEEP: part = min(1, days / min(KEEP, max(days, (tick - p['since']) / DAY + 1))); now[str(sid)] = {'mean': p['mean'] + part * (n - p['mean']), 'since': p['since'], 'tick': tick}
             else: part, now[str(sid)] = 1, {'mean': n, 'since': tick, 'tick': tick}
@@ -79,7 +80,7 @@ def queued(q, trains, stations, m=None):
     import jams
     m = jams.load() if m is None else m
     if n := sum(p['line'] == q['id'] and p.get('why') not in ('slow', 'astray', 'moved') for p in m.get('parked', {}).values()): return f'{n} of its trains rest in a depot'
-    heap = max((n for n, _ in goods(q, stations)), default=0); mine = [v for v in trains if v['stops'] == q.get('stations') and not v['stopped']]
+    heap = max((n for n, _ in goods(q, stations)), default=0); mine = [v for v in trains if runs(v, q) and not v['stopped']]
     if not mine or not q.get('stations') or heap >= 2 * max(v.get('room', 0) for v in mine): return ''
     if (n := mean(q, m)) is not None and n >= MANY: return f'{n:.1f} trains wait there for a load on average'
     first = lambda v: v.get('loading', False) and v['last_station'] == q['stations'][0]
@@ -88,7 +89,7 @@ def queued(q, trains, stations, m=None):
 
 
 def short(q, trains, stations):
-    rows = goods(q, stations); mine = [v for v in trains if v['stops'] == q['stations'] and not v['stopped'] and not v['crashed']]
+    rows = goods(q, stations); mine = [v for v in trains if runs(v, q) and not v['stopped'] and not v['crashed']]
     if not rows: return 'nothing known about its cargo'
     if (heap := max(n for n, _ in rows)) >= max((v.get('room', 0) for v in mine), default=1): return f'{heap:,} waiting'
     if (low := min(r for _, r in rows)) < GOOD: return f'a rating of {low}%'
@@ -136,7 +137,7 @@ def find(m, V, state, tick):
     for i in [i for i in seen if int(i) not in V or not V[int(i)]['stopped']]: del seen[i]
     ask = []
     for i, v in V.items():
-        q = lines.get(tuple(v['stops']))
+        q = lines.get(tuple(v['stops'])); q = next((o for o in state['lines'] if runs(v, o)), q) if q and q.get('mates') else q
         if not v['stopped'] or not v['in_depot'] or i in known or q is None or str(i) in seen or v['orders'] < 2: continue
         if q['id'] in busy or q.get('adding') or q.get('settle') or q['state'] in ('building', 'waiting', 'moving', 'closing', 'ending'): continue
         if q['state'] in ('moved', 'parked') and q['id'] in done: m['parked'][str(i)] = {'line': q['id'], 'since': tick, 'order': None, 'stops': v['stops'], 'ids': sorted(V), 'why': 'moved'}; continue
@@ -154,7 +155,7 @@ def find(m, V, state, tick):
 def suits(c, v, o, plan, state, V):
     """The train on line o that lends its orders to v, or None when v cannot work there: cargo, rails, length, speed, and the way from its depot."""
     import strategy
-    mates = [u for u in V.values() if u['stops'] == o['stations'] and not u['stopped'] and not u['crashed'] and u['orders'] == 3]
+    mates = [u for u in V.values() if runs(u, o) and not u['stopped'] and not u['crashed'] and u['orders'] == 3]
     cars = [u for u in v.get('units', ()) if u[2]]; mine = config.DATA / f"line_{o['id']}.json"
     if not mates or not cars or any(u[1] != o['cargo'] for u in cars) or not mine.exists(): return None
     to = json.loads(mine.read_text(encoding='utf-8'))
@@ -180,7 +181,7 @@ def place(c, m, i, v, V, state, stations, tick, busy, say):
         if mate := suits(c, v, o, plan, state, V): rows.append((max((n for n, _ in goods(o, stations)), default=0) / max(1, v['room']) - min((r for _, r in goods(o, stations)), default=100) / 25, o['id'], o, mate, why))
     for _, _, o, mate, why in sorted(rows, key=lambda r: -r[0]):
         b = jams.crew(c)
-        if not b._post({'name': 'share_orders', 'args': {'vehicle': v['id'], 'from': mate['id']}}).get('ok') or not b._wait(lambda: (u := b._vehicle(v['id'])) and u['stops'] == o['stations']): continue
+        if not b._post({'name': 'share_orders', 'args': {'vehicle': v['id'], 'from': mate['id']}}).get('ok') or not b._wait(lambda: (u := b._vehicle(v['id'])) and runs(u, o)): continue
         m['parked'][i].update(line=o['id'], stops=o['stations'], since=tick, why='found'); jams.save(m); m.setdefault('released', {})[str(o['id'])] = tick
         if jams.wake(c, m, i, b._vehicle(v['id']), tick, 0 if not v['load'] else v['orders'] - 1):
             o['trains'] = len(crew := jams.crew_of(o, V)) + 1; strategy.save(state)
@@ -256,7 +257,7 @@ def step(c, m, V, state, stations, tick):
         if not gone and not lost and not dead and ends(q) and mean(q, m) is None: continue  # one look says little: a month first
         if not gone and not lost and not dead and (short(q, V.values(), stations) or low(q, m) or len(jams.crew_of(q, V)) < 1): continue
         b = b or jams.crew(c); worth = v.get('value', 0)
-        if dead and ((u := b._vehicle(v['id'])) is None or u['load'] or u['stops'] != q['stations']): continue  # it got other orders meanwhile
+        if dead and ((u := b._vehicle(v['id'])) is None or u['load'] or not runs(u, q)): continue  # it got other orders meanwhile
         if not b._post({'name': 'sell', 'args': {'vehicle': v['id']}}).get('ok'): p['since'] = tick; continue
         if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'a train was sold but is still there')
         del m['parked'][i]; jams.save(m); sold.setdefault(q['id'], []).append(i); room[q['id']] = room.get(q['id'], 0) + worth

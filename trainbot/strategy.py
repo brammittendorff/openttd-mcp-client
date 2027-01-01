@@ -16,7 +16,7 @@ import lines_base as w
 import bridge_client
 from bridge_client import BridgeError, Slow
 from builder import Halt, off
-from world import GONE, World, is_town, remember, stranded
+from world import GONE, World, is_town, remember, runs, stranded
 
 GOOD = .15        # a main line should earn at least this part of its price every year by itself
 STATE = config.DATA / 'play.json'
@@ -929,7 +929,7 @@ def limit_for(world, o):
 def day_of(s): return s['year'] * 365 + s['month'] * 30 + s['day']
 def trains_of(world, line):
     if any('stops' not in v for v in world.trains): raise Halt('refused', 'the bot client is too old to tell which train runs where: build it again')
-    return [v for v in world.trains if v['stops'] == line.get('stations')]
+    return [v for v in world.trains if runs(v, line)]
 
 
 def track_cost(q): return q.setdefault('track_cost', max(5_000, q['capital'] - q['trains'] * q['train_cost']))
@@ -995,6 +995,7 @@ def same_pace(c, world, state):
 def fits(q, plan, state):
     """The platform length for the trains of a line: its shortest end, for one station may have been enlarged. A train that sticks out
     over the points cannot leave again. A hook-up ends at the station of another line, so that line knows its length."""
+    q = next((o for o in state['lines'] if o['id'] == q.get('mate')), q)  # the track is that of the first line
     out = [p['length'] for p in plan['stations'][:1 if q.get('hook') else 2]]
     for o in state['lines'] if q.get('hook') and q.get('stations') else ():
         f = config.DATA / f"line_{o['id']}.json"
@@ -1006,6 +1007,7 @@ def fits(q, plan, state):
 
 def train_options(world, state, closed=()):
     """More trains where cargo piles up or is lost although trains run. The price of a single line includes the second lane, which it needs first."""
+    if any(q.get('mate') for q in state['lines']): options.ask('mates', 'sync', world, state)
     out, goods, here = [], {q['id']: q['cargo'] for q in world.stations}, world.places(); closed = {*closed, *options.ask('move', 'busy', default=())}  # a line that moves gets its trains from there
     for q in state['lines']:
         if q['state'] != 'running' or q.get('trouble') or q['src'] not in here or q['id'] in closed or q.get('settle'): continue
@@ -1379,7 +1381,7 @@ def grow(c, state, memory):
     if rich:  # one look takes a month of the game: all good trains at once, then one piece of building on the lines there are, then new lines
         found = [o for o in found if o not in more]; busy = {o.data['line'] for o in done}; one = 0
         for o in sorted(found, key=lambda o: o.payback):
-            lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.maker == 'ratings' or o.kind in ('better trains', 'better rails', 'longer platforms')  # neither keeps anything else waiting
+            lines = {*o.data.get('lines', ()), *(o.data[k] for k in ('line', 'old') if k in o.data)}; trains = o.maker == 'ratings' or o.kind in ('better trains', 'better rails', 'longer platforms', 'mates')  # neither keeps anything else waiting
             if o.payback >= limit_for(world, o) or o.price * 1.03 + 1_000 > World(c).spendable or lines & busy or not trains and one: continue
             if attempt(c, o, state, memory): done.append(o); busy |= lines; one += not trains
         quiet = []; world = World(c)

@@ -39,6 +39,24 @@ def is_town(place): return isinstance(place['id'], str)
 GONE = 'given up', 'moved'  # states of a line that serves nothing any more. A moved line has a successor, and only that one counts: when it ends, the source is free again
 
 
+def runs(v, q):
+    """Is this a train of that line? By its stations, and where two cargoes of one source share them by what it carries."""
+    if v['stops'] != q.get('stations'): return False
+    carry = max((u for u in v.get('units') or () if u[2]), key=lambda u: u[2], default=None)
+    return not q.get('mates') or carry is None or carry[1] == q['cargo']
+
+
+def both_goods(lines, industries):
+    """(line, cargo): what a source makes besides and its destination takes too, as grain and livestock, while nobody has it yet."""
+    here = {i['id']: i for i in industries}; taken = {(q['src'], q['cargo']) for q in lines if q['state'] not in GONE}; out = []
+    for q in lines:
+        i, j = here.get(q['src']), here.get(q['dst'])
+        if not i or not j or q['state'] not in ('running', 'building') or q.get('mate') or q.get('trouble') or q.get('loops') or q.get('no_double') or i.get('turns') or i['platform']: continue
+        for g, made, _ in i['produces']:
+            if made and g in j['accepts'] and (q['src'], g) not in taken: taken.add((q['src'], g)); out.append((q, g))
+    return out
+
+
 def stranded(lines):
     """(source, cargo) of lines whose destination takes nothing any more and that no other line of ours serves: those need a new one.
     empty: a line that has had no trains for a year. It carries nothing, so it must not keep another one away."""
@@ -133,13 +151,15 @@ class World:
     def routes(self):
         """(cargo, producing industry, accepting industry or town, amount a month that nobody carries yet)."""
         towns = [p for p in self.places().values() if is_town(p)]
-        f = config.DATA / 'play.json'; lost = stranded(json.loads(f.read_text(encoding='utf-8'))['lines']) if f.exists() else ()
+        f = config.DATA / 'play.json'; lines = json.loads(f.read_text(encoding='utf-8'))['lines'] if f.exists() else []; lost = stranded(lines)
+        kept = {(q['src'], g) for q, g in both_goods(lines, self.industries)}  # these go along on the track that is there, see mates.py
         f = config.DATA / 'made.json'; known = json.loads(f.read_text(encoding='utf-8')) if f.exists() else {}
         for i in self.industries:
             if i['platform']: continue
             for cargo, made, carried in i['produces']:
                 if i.get('turns'): made = min(made, sum(known.get(f"{i['id']} {cargo}", [])) / 12)  # months before the first delivery count as nothing
                 if (i['id'], cargo) in lost: carried = 0  # its trains only move it to and fro
+                if (i['id'], cargo) in kept: continue
                 if made <= carried or self.cargos[cargo]['town']: continue
                 for j in self.industries:
                     if j is not i and cargo in j['accepts'] and not j['platform']: yield cargo, i, j, made - carried

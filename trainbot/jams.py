@@ -18,6 +18,7 @@ import builder, config, routes, workless
 import lines_base as w
 from bridge_client import BridgeError
 from builder import Halt
+from world import runs
 
 DAY = 74                     # ticks
 LOOK, STUCK = 2, 8           # days between looks; days of standing before a train counts as waiting
@@ -100,7 +101,7 @@ def idle(m, V, state):
     return out
 
 
-def line_of(state, v): return next((q for q in state['lines'] if q.get('stations') and q['stations'] == v['stops']), None)
+def line_of(state, v): return next((q for q in state['lines'] if q.get('stations') and runs(v, q)), None)
 
 
 def diagnose(m, tick, V, rows, stations, state):
@@ -381,7 +382,7 @@ def renewing():
     """Lines whose trains renewal.py or move.py is working on: they stop some in a depot themselves, so nobody else puts trains aside there."""
     import move, renewal
     return {i for j in renewal.load()['jobs'] for i in j['lines']} | {i for q in move.load()['moves'] if q['phase'] in ('parking', 'changing', 'undoing') for i in (q['old'], q['new'])}
-def crew_of(line, V): return [v for v in V.values() if v['stops'] == line['stations'] and not v['stopped'] and not (v['to_depot'] and str(v['id']) in load().get('parked', {}))]
+def crew_of(line, V): return [v for v in V.values() if runs(v, line) and not v['stopped'] and not (v['to_depot'] and str(v['id']) in load().get('parked', {}))]
 
 
 def way(plan):
@@ -401,7 +402,7 @@ def supported(c, line, V):
         import world
         made = max(made, world.usual(at, line['cargo']))
     plan = json.loads((config.DATA / f"line_{line['id']}.json").read_text(encoding='utf-8')); tiles = way(plan)
-    speed = {e['id']: e['speed'] for e in c.engines()}; mine = [v for v in V.values() if v['stops'] == line['stations']]
+    speed = {e['id']: e['speed'] for e in c.engines()}; mine = [v for v in V.values() if runs(v, line)]
     if not mine: return 1
     # Engines that are no longer for sale are not in the list; they were slower than what is.
     made = plan.get('supply') or made
@@ -504,7 +505,7 @@ def spacing(c, m, V, state, tick):
     """Notice bunches and slow engines, a few looks long."""
     lines = [q for q in state['lines'] if q['state'] == 'running' and q['double'] and q.get('stations')]; top = speeds(c, m, V); stations = None
     for q in lines:
-        mine = [v for v in V.values() if v['stops'] == q['stations'] and (not v['stopped'] or str(v['id']) in m.get('held', {}))]; b = m.setdefault('spacing', {}).setdefault(str(q['id']), {'seen': [], 'on': 0, 'last': 0, 'slow': {}})
+        mine = [v for v in V.values() if runs(v, q) and (not v['stopped'] or str(v['id']) in m.get('held', {}))]; b = m.setdefault('spacing', {}).setdefault(str(q['id']), {'seen': [], 'on': 0, 'last': 0, 'slow': {}})
         if len(mine) < 4 or any(str(v['engine']) not in top for v in mine): b.update(seen=[], on=0, slow={}); continue
         stations = stations or {s['id']: s for s in c.stations()}
         if any(n not in stations for n in q['stations']): continue
@@ -535,7 +536,7 @@ def slow_ones(c, m, V, state, tick):
         if int(n) in busy: continue
         for i, seen in list(b['slow'].items()):
             v = V.get(int(i))
-            if q is None or v is None or v['stops'] != q['stations']: del b['slow'][i]; continue
+            if q is None or v is None or not runs(v, q): del b['slow'][i]; continue
             if sum(seen) < HELD_UP or v['load'] or v['order'] or v['to_depot'] or v['stopped'] or len(crew_of(q, V)) < 3: continue
             if not c.cmd('to_depot', {'vehicle': v['id']}, test=True).get('ok') or not routes.fit(c, v): continue  # not into the depot of another line
             m['parked'][i] = resting(state, v, tick, V) | {'why': 'slow'}; save(m)
@@ -552,7 +553,7 @@ def gaps(c, m, V, state, tick):
     for q in state['lines']:
         b = m.get('spacing', {}).get(str(q['id'])); own = [i for i, h in held.items() if h['line'] == q['id']]
         if not b or not (b['on'] or own): continue
-        mine = [v for v in V.values() if v['stops'] == q['stations'] and (not v['stopped'] or str(v['id']) in held)]
+        mine = [v for v in V.values() if runs(v, q) and (not v['stopped'] or str(v['id']) in held)]
         gap = .8 * trip(q, [m['speeds'].get(str(v['engine']), 60) for v in mine]) * DAY / max(1, len(mine)); far = tick - b['last']; crw = crew(c)
         ready = sorted((i for i in own if V[int(i)]['stopped'] and V[int(i)]['in_depot']), key=lambda i: held[i]['since'])
         if ready and far >= gap:
