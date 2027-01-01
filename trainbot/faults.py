@@ -132,14 +132,18 @@ RELIEF = 2       # steps between the lowest and the highest corner of land that 
 NO_LAND = re.compile(r'no flat free land for a \d+-tile station at (.+)')
 
 
-def uneven(grid, place, toward, length):
-    """Sites for a station beside an industry that are free and would be flat enough after some levelling: the least work first."""
+def uneven(grid, place, toward, length, at=(), wide=0):
+    """Sites for a station beside an industry that are free and would be flat enough after some levelling: the least work first.
+    at, wide: for a town, the tiles for a stop in it, and how far from there the platforms may be."""
     kind, m2, h = grid['type'].astype(np.int64) >> 4, grid['m2'], grid['height'].astype(np.int64)
     free = ((kind == planner.CLEAR) | (kind == planner.TREES)) & ~((kind == planner.TREES) & (m2 >> 6 & 7 == 3)) & (grid['type'] & 0x0C == 0); free[:2], free[-3:], free[:, :2], free[:, -3:] = False, False, False, False
     (x, y), w_, h_ = place['tile'], place['w'], place['h']; W = np.zeros(kind.shape, np.int64); W[y:y + h_, x:x + w_] = kind[y:y + h_, x:x + w_] == 8
+    for a, b in at: W[b, a] = 1
     beside = set(map(tuple, strategy.stations_ring(kind).tolist())); flat = {**grid, 'slope': np.zeros_like(grid['slope']), 'z': np.zeros_like(grid['z'])}; old = planner.WEIGHT, planner.CATCHMENT
-    planner.WEIGHT, planner.CATCHMENT = W, 4
-    try: found = planner.find_sites(flat, free, kind, (x + w_ // 2, y + h_ // 2), length, toward, max(w_, h_) + length + 10, 40, slopes=True, fit=lambda s: not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1)))
+    planner.WEIGHT, planner.CATCHMENT = W, wide - 2 if at else 4
+    rect = lambda s: [*np.min([s.at(u, v) for u in range(length) for v in (0, 1)], axis=0).tolist(), *((length, 2) if s.d % 2 == 0 else (2, length))]
+    fits = lambda s: not any(s.at(u, v)[::-1] in beside for u in range(length) for v in (0, 1)) and (not at or any(strategy.within(rect(s), t, wide) for t in at))
+    try: found = planner.find_sites(flat, free, kind, (x + w_ // 2, y + h_ // 2), length, toward, max(w_, h_) + length + 10 + wide, 40, slopes=True, fit=fits)
     finally: planner.WEIGHT, planner.CATCHMENT = old
     out = []
     for s in found:
@@ -169,20 +173,24 @@ def level(c, b, site):
 
 
 def flatten(c, world, memory, grid):
-    """Level land for one station whose industry got no line for want of flat land: the largest production first."""
+    """Level land for one station whose industry or town got no line for want of flat land: the largest production first."""
     today, here, wish = strategy.day_of(world.status), world.places(), {}; made = {(i['id'], g): n for g, i, _, n in world.routes()}
     for (rail, cargo, src, dst, *_), (_, row) in list(strategy.PLANS.items()):
         m = NO_LAND.match(row) if isinstance(row, str) else None; i, j = here.get(src), here.get(dst)
         if not m or not i or not j: continue
         at, other = (i, j) if i['name'] == m[1] else (j, i)
-        if at['name'] != m[1] or is_town(at): continue
-        key = f"land {at['id']}"; worth = made.get((src, cargo), 0)
-        if worth >= strategy.LEFT and today - memory['tried'].get(key, -10 ** 9) >= 5 * AGAIN and worth > wish.get(key, (0,))[0]: wish[key] = worth, at, other
-    for key, (_, at, other) in sorted(wish.items(), key=lambda q: -q[1][0]):
+        if at['name'] != m[1] or is_town(at) and is_town(other): continue
+        key = f"land {at['id']}"; worth = made.get((src, cargo), 0), sum(abs(i['tile'][k] - j['tile'][k]) for k in (0, 1))  # much cargo, then a long way: that pays most
+        if worth[0] >= strategy.LEFT and today - memory['tried'].get(key, -10 ** 9) >= 5 * AGAIN and worth > wish.get(key, ((0, 0),))[0]: wish[key] = worth, at, other, cargo
+    kind, free, _ = planner.masks(grid)
+    for key, (_, at, other, cargo) in sorted(wish.items(), key=lambda q: q[1][0], reverse=True):
         memory['tried'][key] = today; save(memory); toward = tuple(other['tile'][k] + other[s] // 2 for k, s in enumerate('wh')); b = renewal._crew(c, max(0, world.spendable), world.reserve)
-        full = strategy.full_length(world)
+        full, stops, wide = strategy.full_length(world), (), 0
+        if is_town(at):
+            stops, wide = strategy.feet(c, kind, free, at, cargo, False, 13), strategy.spread(c)
+            if not stops: w.log(f"fault: no free tile for a stop in {at['name']}"); continue
         for n in [k for k in dict.fromkeys((full, 5)) if k <= full]:
-            for s in uneven(grid, at, toward, n)[:4]:
+            for s in uneven(grid, at, toward, n, stops, wide)[:4]:
                 if not level(c, b, s): continue
                 for k in [k for k in strategy.PLANS if at['id'] in k[2:4]]: strategy.PLANS.pop(k, None)
                 w.log(f"fault: no flat land at {at['name']}, so {n + 7} x 2 tiles at {s.at(0, 0)} are levelled for {b.spent:,}. Its lines are planned again"); return True

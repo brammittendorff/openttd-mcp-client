@@ -87,6 +87,13 @@ class Land(unittest.TestCase):
         self.kind[:] = np.where(self.kind == 8, 8, planner.HOUSE); self.assertEqual(faults.uneven(self.grid(), self.PLACE, (60, 30), 7), [])
         self.kind[:] = np.where(self.kind == 8, 8, 0); self.h = np.add.outer(np.arange(70), np.arange(70)); self.assertEqual(faults.uneven(self.grid(), self.PLACE, (60, 30), 7), [])
 
+    def test_a_town_gets_its_platforms_outside_with_a_stop_inside(self):
+        self.kind[24:39, 24:39] = np.where(self.kind[24:39, 24:39] == 8, 3, 3); self.kind[30, 31] = 0; town = {'id': 't4', 'name': 'Town', 'tile': [31, 31], 'w': 1, 'h': 1}
+        self.assertEqual(faults.uneven(self.grid(), town, (60, 30), 7), []); found = faults.uneven(self.grid(), town, (60, 30), 7, [(31, 30)], 12); self.assertTrue(found)
+        for s in found:
+            at = [s.at(u, v) for u in range(7) for v in (0, 1)] + [(31, 30)]; xs, ys = zip(*at)
+            self.assertLessEqual(max(max(xs) - min(xs), max(ys) - min(ys)) + 1, 12); self.assertFalse(any(self.kind[y, x] for x, y in s.footprint()))
+
     def test_the_largest_place_first_and_once(self):
         places = {4: self.PLACE, 5: self.PLACE | {'id': 5, 'name': 'Big Mine'}, 9: self.PLACE | {'id': 9, 'name': 'Plant'}}; plans = {(3, 1, 4, 9): (0, 'no flat free land for a 7-tile station at Mine'), (3, 1, 5, 9): (0, 'no flat free land for a 7-tile station at Big Mine'), (3, 1, 5, 4): (0, 'no route')}
         w = NS(status={'year': 2100, 'month': 1, 'day': 1}, places=lambda: places, routes=lambda: [(1, places[4], places[9], 300), (1, places[5], places[9], 900)], spendable=10 ** 9, reserve=0); m = {'tried': {}}; told = []

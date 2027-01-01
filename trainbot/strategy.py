@@ -72,7 +72,7 @@ def within(r, t, most):
 
 def feet(c, kind, free, there, cargo, load, size):
     """Free single tiles from which a station reaches an industry or the middle of a town, away from other stations, and with no track at its open ends: trains would call there."""
-    x, y = there['tile']; h, w_ = kind.shape; rail, others = np.isin(kind, (1, 9)), kind == 5
+    x, y = (q - 6 * is_town(there) for q in there['tile']); h, w_ = kind.shape; rail, others = np.isin(kind, (1, 9)), kind == 5
     near = [(a, b) for b in range(max(1, y - 6), min(h - 1, y + size + 6)) for a in range(max(1, x - 6), min(w_ - 1, x + size + 6)) if free[b, a] and not others[b - 1:b + 2, a - 1:a + 2].any() and not rail[b, a - 1:a + 2].any()]; out = []
     for k in range(0, len(near), 256):
         areas = c.call('catchment', list=[[a, b, 1, 1] for a, b in near[k:k + 256]])['areas']
