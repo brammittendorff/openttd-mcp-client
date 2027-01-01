@@ -951,5 +951,15 @@ class Refused(unittest.TestCase):
         self.assertEqual(self.reason(['no flat free land for a 3-tile station at Mine']), 'no flat free land for a 3-tile station at Mine')
 
 
+class Room(unittest.TestCase):
+    """A shared end station is put where it can grow."""
+    def test_open_land_has_room_and_a_wall_takes_it(self):
+        import numpy as np
+        free = np.ones((80, 80), bool); grid = {"z": np.zeros((80, 80), np.int64)}; site = strategy.planner.Site(40, 40, 2, 7, 0, None)
+        self.assertEqual(strategy.room_for(grid, free, site, 7), strategy.WIDE)
+        for v in (-1, 2): x, y = site.at(3, v); free[y, x] = False  # something stands on both sides of the platforms
+        self.assertEqual(strategy.room_for(grid, free, site, 7), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
