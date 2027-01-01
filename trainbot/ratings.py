@@ -29,12 +29,14 @@ from builder import Halt
 
 STATUE_YEARS = 6           # a statue must earn its price back in this time
 GOAL, AIM = 75, 80         # percent: below GOAL something must happen; between the two, where production grows most, only what pays in half the time
+ALWAYS = .8                # part of the time that a train loads at a source: from here on one is always there
 SHORT = .6                 # part of the cargo that the trains must be able to take; below it there are clearly too few
 FALL, WITHIN, POOR = 8, 45, 50   # percent down in so many days: a rating can lose 9.4 a month at most; below POOR with a train load waiting and none loading
 QUIET, CHECK, REST = 180, 180, 730   # days: between two alarms of one source; until a remedy is judged; before one that failed is tried again
 STATUE, STEP = 26, 2.5     # points; days between two ratings
 KEEP = 180                 # days that count in the averages
 KNOWN = 60                 # days of looking before trains are bought on what was seen
+AHEAD = 3                  # years of growth that count for a mine, farm or forest: a better rating now gives more cargo for as long as the line lasts
 SURE = .8                  # part of the extra cargo that is counted
 NOTES = config.DATA / 'ratings.json'
 
@@ -102,9 +104,9 @@ class Source:
 
     def money(self, percent, more=0, load=None, trip=None):
         """Units and pounds a year that a rating of `percent` brings above now, valued with care: SURE of the cargo, and of the change in
-        production half of what the game does on average over the next four years."""
+        production what the game does on average in AHEAD years."""
         was = self.carried(self.rating); extra = max(0, self.carried(percent, more, load, trip) - was)
-        if self.grows and extra: extra += (growth(percent) - growth(self.rating)) * 2 * .5 * was
+        if self.grows and extra: extra += (growth(percent) - growth(self.rating)) * AHEAD * was
         return extra, economy.income(self.cargo_row, SURE * extra, self.distance, self.trip / 2)
 
 
@@ -440,7 +442,7 @@ def better(all_, trains, load, trip):
     for s in all_:
         percent, room = model(s, trains, load, trip); percent = min(most(s), s.rating + max(0, percent - model(s, s.trains, s.load, s.trip)[0])); was = s.carried(s.rating)
         extra = max(0, min(room, s.made * 12 * percent / 100) - was)
-        if s.grows and extra: extra += (growth(percent) - growth(s.rating)) * was
+        if s.grows and extra: extra += (growth(percent) - growth(s.rating)) * AHEAD * was
         # What is loaded first waits in the train until it is full, and is paid less for that.
         aboard = lambda load, trip: trip / 2 + (0 if isinstance(s.line['src'], str) else max(0, load - s.heap) / max(.1, s.made * s.rating / 100 / 30.4) / 2); pay = lambda units, days: economy.income(s.cargo_row, units, s.distance, days)
         now, then = aboard(s.load, s.trip), aboard(load, trip); money += pay(SURE * extra, then) + pay(was, then) - pay(was, now); rows.append([s.station, s.rating, percent])
@@ -498,7 +500,9 @@ def by_line(found, kind):
     return {i: v for i, v in out.items() if v[0].rating < AIM and min(s.seen for s in v) >= KNOWN and all(open_to(n, s, kind) for s in v)}
 
 
-def content(s): return s.bunched or s.parts['pickup'] > 100 and s.parts['waiting'] > 25  # more or longer trains bring this source nothing
+def content(s):
+    """More or longer trains bring this source nothing. Where the production can grow one train should always stand there and load."""
+    return s.bunched or s.parts['pickup'] > 100 and s.parts['waiting'] > 25 and (not s.grows or s.loading >= ALWAYS or s.parts['pickup'] > 120)
 
 
 def options(c, state, years=4):

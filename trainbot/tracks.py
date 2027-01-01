@@ -17,6 +17,9 @@ from planner import DEEP, DUG, DX, DY, EARLY, HEAD, MAX_SPAN, RUN, SIDES, SLOPE_
 
 RAIL, ROAD, STATION, BRIDGE = 1, 2, 5, 9
 NEVER = 1e9
+CROSS = 90  # price of any bridge or tunnel, in tenths of a tile, besides its length: around a small town there is a better way than over or under it
+BEND = 16   # price in tenths for every tile that a bend comes too early after the last one, see RUN
+APART = 5   # added price per tile, in tenths, for a track that does not run beside the other one of its branch
 
 
 def heading(d, e):
@@ -199,7 +202,7 @@ def _mouth(free, slope, z, x, y, d, level):
 
 @njit(cache=True)
 def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, under, starts, goal, box, limit):
-    """As planner._search, but from many starts (x, y, d, rel, cost) to many goals; goal[y, x, d*3+rel] >= 0 is the cost of ending there."""
+    """As planner._search, but from many starts (x, y, d, rel, cost, tiles since the last bend) to many goals; trees: added price per tile; goal[y, x, d*3+rel] >= 0 is the cost of ending there."""
     ddx = (-1, 0, 1, 0)
     ddy = (0, 1, 0, -1)
     h, w = free.shape
@@ -216,8 +219,8 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, u
     heap = [(0, 0)]
     heap.pop()
     for k in range(len(starts)):
-        x, y, d, rel, c = starts[k]
-        s = (y * w + x) * per + (d * 3 + rel) * RUN + RUN - 1
+        x, y, d, rel, c, run = starts[k]
+        s = (y * w + x) * per + (d * 3 + rel) * RUN + run
         if c < best[s]:
             best[s] = c
             heapq.heappush(heap, (int(c + est(x, y)), int(s)))
@@ -240,7 +243,7 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, u
         g = best[s]
         q = goal[y, x, d * 3 + rel + 1]
         if q >= 0:
-            c = g + q + 8 * (RUN - 1 - run)
+            c = g + q + BEND * (RUN - 1 - run)
             if c < bc:
                 bc, bs = c, s
             continue
@@ -253,10 +256,10 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, u
             e = (d + turn) % 4
             if not slope_ok[slope[y, x]] >> track[d, e] & 1:
                 continue
-            c = (10 if turn == 0 else 7) + (3 if slope[y, x] else 0) + (1 if trees[y, x] else 0)
+            c = (10 if turn == 0 else 7) + (3 if slope[y, x] else 0) + trees[y, x]
             nrun = min(run + 1, RUN - 1)
             if bend:
-                c += 3 + 8 * (RUN - 1 - run)
+                c += 3 + BEND * (RUN - 1 - run)
                 nrun = 0
             nx, ny = x + ddx[e], y + ddy[e]
             if not (0 <= nx < w and 0 <= ny < h):
@@ -279,10 +282,10 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, u
                 if n == 1 or slope[ey, ex] != SIDES[(d + 2) % 4] or not free[ey, ex]:
                     break
                 bend = abs(rel)
-                c = 25 + 11 * (n + 1) + 30 * max(0, n - 7)
+                c = CROSS + 12 * (n + 1) + 30 * max(0, n - 7)
                 nrun = min((0 if bend else run) + n + 1, RUN - 1)
                 if bend:
-                    c += 3 + 8 * (RUN - 1 - run)
+                    c += 3 + BEND * (RUN - 1 - run)
                 ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
                 if g + c < best[ns]:
                     best[ns], parent[ns], span[ns] = g + c, s, 1 - n
@@ -304,10 +307,10 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, u
                 if not past or not dry[ey, ex] or not _mouth(free, slope, z, ex, ey, d, z[y, x]):
                     continue
                 bend = abs(rel)
-                c = 5 + 10 * (n + 1) + 20 + 5 * max(0, n - 7)
+                c = CROSS + 12 * (n + 1) + 5 * max(0, n - 7)
                 nrun = min((0 if bend else run) + n + 3, RUN - 1)
                 if bend:
-                    c += 3 + 8 * (RUN - 1 - run)
+                    c += 3 + BEND * (RUN - 1 - run)
                 ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
                 if g + c < best[ns]:
                     best[ns], parent[ns], span[ns] = g + c, s, 1 - n - DUG
@@ -330,15 +333,21 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, u
                 break
             if not free[ey, ex] or head[slope[ey, ex], d] < 0 or z[ey, ex] + head[slope[ey, ex], d] != base:
                 continue
-            c = 30 + 11 * (n + 2)
+            c = CROSS + 30 + 14 * (n + 2)
             nrun = min((0 if bend else run) + n + 2, RUN - 1)
             if bend:
-                c += 3 + 8 * (RUN - 1 - run)
+                c += 3 + BEND * (RUN - 1 - run)
             ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
             if g + c < best[ns]:
                 best[ns], parent[ns], span[ns] = g + c, s, n
                 heapq.heappush(heap, (int(g + c + est(nx, ny)), int(ns)))
     return bs, parent, span
+
+
+def crooked(H):
+    """Price of a switch, by the headings of the track through it one after another: its first two bends are too close together when a train is in both at once."""
+    at = [k for k in range(1, min(len(H), 2 * RUN)) if H[k] != H[k - 1]][:2]
+    return BEND * max(0, RUN - at[1] + at[0]) if len(at) == 2 else 0
 
 
 def near(mask, n):
@@ -359,7 +368,7 @@ class Net:
         self.kind, self.free, self.over = planner.masks(grid, blocked)
         road = (self.kind == ROAD) & (grid['m5'] >> 6 != 1); foreign = (self.kind == RAIL) & (grid['m1'] & 31 != company)
         if keep: self.free &= ~near(road | foreign | (self.kind == planner.HOUSE), keep)
-        self.trees = self.kind == TREES; self.dry = planner.dry(grid); self.under = planner.below(grid)
+        self.trees = (self.kind == TREES).astype(np.int64); self.dry = planner.dry(grid); self.under = planner.below(grid)
         self.town = near(road | (self.kind == planner.HOUSE), 2)  # a gap here could be built over by a town
         self.lines, self.busy, self.links = {}, {}, []
 
@@ -390,7 +399,7 @@ class Net:
         x0, x1, y0, y1 = max(0, min(xs) - margin), min(w, max(xs) + margin + 1), max(0, min(ys) - margin), min(h, max(ys) + margin + 1)
         cut = np.s_[y0:y1, x0:x1]; G = np.full((y1 - y0, x1 - x0, 12), -1, np.int32)
         for (x, y, d, r), (c, _) in goals.items(): G[y - y0, x - x0, d * 3 + r] = c
-        S = np.array([[x - x0, y - y0, d, r, c - low] for x, y, d, r, c, _ in starts], np.int64); a = np.array([g[:2] for g in goals])
+        S = np.array([[x - x0, y - y0, d, r, c - low, RUN - 1 if tag is None else 0] for x, y, d, r, c, tag in starts], np.int64); a = np.array([g[:2] for g in goals])
         C = lambda m: np.ascontiguousarray(m[cut])
         st, parent, span = _search(C(self.free), C(self.over), C(self.grid['slope']).astype(np.int64), C(self.grid['z']).astype(np.int64), C(self.trees), TRACK, SLOPE_OK, HEAD,
                                    self.max_span, C(self.dry), C(self.under), S, G, (int(a[:, 0].min() - x0), int(a[:, 1].min() - y0), int(a[:, 0].max() - x0), int(a[:, 1].max() - y0)), limit)
@@ -423,12 +432,13 @@ class Net:
                 room += units(q) / 16
                 if self.busy.get(q['tile']) == 'signal' or room > self.L: break
             c = (10 * cost[i] if cost is not None else 0) + 40 * max(0, self.L + 1 - room)
+            past = [heading(q['d'], q['e']) for q in P[i - 1:max(0, i - 2 * RUN):-1]]
             for t in (-1, 0, 1):
                 e = (p['d'] + t) % 4; hd = (2 * p['d'] + t) % 8
                 if e == p['e'] or turn8(heading(P[i - 1]['d'], P[i - 1]['e']), hd) > 1: continue
                 x, y = int(p['tile'][0] + DX[e]), int(p['tile'][1] + DY[e])
                 if self.free[y, x]:
-                    out.append((x, y, int(e), 1 - t, int(c), (line, i, {'kind': 'track', 'tile': p['tile'], 'track': int(TRACK[p['d'], e]), 'd': p['d'], 'e': int(e)})))
+                    out.append((x, y, int(e), 1 - t, int(c) + crooked([hd, *past]), (line, i, {'kind': 'track', 'tile': p['tile'], 'track': int(TRACK[p['d'], e]), 'd': p['d'], 'e': int(e)})))
         return out
 
     def join(self, line, lo=None, hi=None, cost=None):
@@ -437,16 +447,32 @@ class Net:
         for i in range(max(lo or 0, T['lo'], 1), min(hi or len(P), T['hi'])):
             p, n = P[i], P[i + 1]
             if not self._ok(p) or n['kind'] != 'track' or n['tile'] in self.busy: continue
+            ahead = [heading(q['d'], q['e']) for q in P[i + 1:i + 2 * RUN]]
             for t in (-1, 0, 1):
                 d = (p['e'] - t) % 4; hd = (2 * d + t) % 8
                 if d == p['d'] or (d + 2) % 4 == p['e'] or turn8(heading(n['d'], n['e']), hd) > 1: continue
                 q = {'kind': 'track', 'tile': p['tile'], 'track': int(TRACK[d, p['e']]), 'd': int(d), 'e': p['e']}
                 for rel in (0, 1, 2):
-                    if abs(rel - 1 - t) <= 1: out[(*p['tile'], int(d), rel)] = (int(10 * cost[i]) if cost is not None else 0, (line, i, q))
+                    if abs(rel - 1 - t) <= 1: out[(*p['tile'], int(d), rel)] = ((int(10 * cost[i]) if cost is not None else 0) + crooked([(2 * d + rel - 1) % 8, hd, *ahead]), (line, i, q))
         return out
 
-    def link(self, name, starts, goals, margins=(60,)):
-        """Find and lay a link. Returns it or None. A start or goal tag is (line, piece index, switch piece) or None for a station."""
+    def beside(self, link):
+        """Price per tile that keeps the other track next to this one, as people build: together around a town instead of one on each side."""
+        m = np.zeros(self.free.shape, bool); h, w = m.shape
+        for p in self.lines[link]['pieces']:
+            for k in range(p.get('span', -2) + 2 or 1):
+                for e in {int(p['d']), int(p['e'])}:
+                    for off in range(1, 3):  # only on its left, where the other track lies at the station too: on the right it would have to cross this one
+                        x, y = int(p['tile'][0] + DX[p['d']] * k + DX[(e + 3) % 4] * off), int(p['tile'][1] + DY[p['d']] * k + DY[(e + 3) % 4] * off)
+                        if 0 <= x < w and 0 <= y < h: m[y, x] = True
+        return self.trees + np.where(m, 0, APART)
+
+    def link(self, name, starts, goals, margins=(60,), beside=None):
+        """Find and lay a link. Returns it or None. A start or goal tag is (line, piece index, switch piece) or None for a station. beside: the link that it should follow."""
+        if beside:
+            old, self.trees = self.trees, self.beside(beside)
+            try: return self.link(name, starts, goals, margins)
+            finally: self.trees = old
         for m in margins:
             f, o = self.free, self.over; self.free, self.over = f.copy(), o.copy(); got = None
             for _ in range(12):  # a link must not cross itself

@@ -214,8 +214,8 @@ class Merge(unittest.TestCase):
                 self.assertEqual(self.g.m[t[1], t[0]][0], 0, 'a signal belongs on new track only')
         for v in self.S['facts']:
             for k in ('on', 'off'):
-                T = [q for q in self.S['steps'] if q['line'] == f'3-4 {v} {k}']; sig = [tuple(q['args']['tile']) for q in T if q['name'] == 'signal']; rail = [tuple(q['args']['tile']) for q in T if q['name'] == 'track']
-                self.assertTrue(sig); self.assertGreater(min(rail.index(s) for s in sig), 4)
+                T = [q for q in self.S['steps'] if q['line'] == f'3-4 {v} {k}']; sig = [tuple(q['args']['tile']) for q in T if q['name'] == 'signal']
+                first = next(q['args']['tile'] for q in T if q['name'] in ('track', 'bridge', 'tunnel')); self.assertTrue(sig); self.assertGreater(min(abs(s[0] - first[0]) + abs(s[1] - first[1]) for s in sig), 4)  # in tiles, for the way may begin with a bridge
         new = [tuple(q['args']['tile']) for q in self.S['steps'] if q['name'] != 'signal']; joins = [t for t in new if self.g.m[t[1], t[0]][0] == 0x10]
         self.assertEqual(len(joins), 2 * len(self.S['facts']))
 
@@ -404,6 +404,21 @@ class Watching(unittest.TestCase):
             self.assertEqual(not W.wrong, fine)
 
     def test_income_over_new_year(self): self.assertEqual(self.run_days(366, lambda d, v: v.update(profit=d * 100 if d < 200 else (d - 200) * 100)).money['guest'], 19900 + 16500)
+
+
+class Ways(unittest.TestCase):
+    """How two new tracks look: bends far enough apart, and both on one side of a town."""
+
+    def test_a_right_angle_at_a_switch_has_its_price(self):
+        self.assertEqual(tracks.crooked([4, 4, 4]), 0); self.assertEqual(tracks.crooked([4, 5, 5, 5]), 0)
+        self.assertGreater(tracks.crooked([4, 5, 6, 6]), tracks.crooked([4, 5, 5, 5, 6])); self.assertEqual(tracks.crooked([4, *[5] * 9, 6]), 0)
+
+    def test_both_tracks_pass_a_town_on_the_same_side(self):
+        g = {k: np.zeros((90, 90), np.int64) for k in ('type', 'm1', 'm2', 'm3', 'm5', 'z', 'slope')}; g['z'][:] = 3; g['type'][36:44, 40:46] = 0x30  # houses right between both ends
+        net = tracks.Net(g, 0, keep=0, max_span=3); one = net.link('a out', [(15, 41, 2, 1, 0, None)], {(75, 41, 2, 1): (0, None)})
+        two = net.link('a in', [(75, 42, 0, 1, 0, None)], {(15, 42, 0, 1): (0, None)}, beside='a out'); self.assertTrue(one and two)
+        side = [{bool(y > 40) for x, y in w['xy'].tolist() if 40 <= x < 46} for w in (one, two)]; self.assertEqual(side[0], side[1])
+        self.assertTrue(all(p['kind'] == 'track' for w in (one, two) for p in w['pieces'])); self.assertTrue((net.trees == 0).all())
 
 
 if __name__ == '__main__':

@@ -58,10 +58,13 @@ def branch(net, site, M, to_b, over=.8, join_before=None, leave_after=None):
     ok, no = close(x), close(y)
     join = {k: v for k, v in net.join(X, None, join_before, cost=over * (x['pos'][-1] - x['pos'])).items() if ok[v[1][1]]}
     low = min((v[0] for v in join.values()), default=0); join = {k: (v[0] - low, v[1]) for k, v in join.items()}
+    front = [(u, v) for u, v in (site.at(n + 7, 0), site.at(n + 8, 0)) if net.free[v, u]]  # the way out must not shut the way in, right in front of it
+    for u, v in front: net.free[v, u] = False
     one = net.link(f'{site.town} out', [(*site.at(n + 7, 1), d, 1, 0, None)], join)
+    for u, v in front: net.free[v, u] = True
     if not one: return None
     leave = [w for w in net.leave(Y, leave_after, cost=over * y['pos']) if no[w[5][1]]]
-    two = net.link(f'{site.town} in', leave, {(*site.at(n + 6, 0), (d + 2) % 4, r): (0, None) for r in (0, 1, 2)})
+    two = net.link(f'{site.town} in', leave, {(*site.at(n + 6, 0), (d + 2) % 4, r): (0, None) for r in (0, 1, 2)}, beside=f'{site.town} out')
     if not two or two['pos'][-1] < net.L + 2: return None
     return one, two
 
@@ -80,7 +83,7 @@ class Own:
         one = off and net.link(f'{self.town} out', off, net.join(X, None, join_before, cost=.8 * (x['pos'][-1] - x['pos'])))
         if not one: return None
         left = home['pos'][-1] - home['pos']; on = {k: v for k, v in net.join(f'{O.id} {ways[1]}', cost=1.5 * left).items() if left[v[1][1]] <= self.far}
-        two = on and net.link(f'{self.town} in', net.leave(Y, leave_after, cost=.8 * y['pos']), on)
+        two = on and net.link(f'{self.town} in', net.leave(Y, leave_after, cost=.8 * y['pos']), on, beside=f'{self.town} out')
         return (one, two) if two and two['pos'][-1] >= net.L + 2 else None
 
 
@@ -125,7 +128,7 @@ def plan_line(c, grid, status, M, rt, find, to_b, find_end=None, span=None, shor
     for _ in range(6):
         got = end = None; seen = [0, 0, 0]  # sites for the new station, those with a branch, sites at the other end
         for keep, n in dict.fromkeys(((1, size), (0, size), (1, short), (0, short))):
-            net = tracks.Net(grid, status['company'], blocked, keep, size, span); net.limit = 1_000_000; merge.add(net, M); own and merge.add(net, own.line); at = [own] if own else find(blocked, n); got = best_branch(net, at, M, to_b); seen[0] = max(seen[0], len(at)); seen[1] += bool(got)
+            net = tracks.Net(grid, status['company'], blocked, keep, size, span); net.limit = 2_000_000; merge.add(net, M); own and merge.add(net, own.line); at = [own] if own else find(blocked, n); got = best_branch(net, at, M, to_b); seen[0] = max(seen[0], len(at)); seen[1] += bool(got)
             if got and find_end:
                 out, back = got[1]; far = find_end(blocked, n); seen[2] = max(seen[2], len(far)); end = best_branch(net, far, M, not to_b, join_before=back['start'][1] - 20, leave_after=out['end'][1] + 20)
                 if not end: got = None

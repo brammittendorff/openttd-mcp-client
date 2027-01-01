@@ -99,6 +99,12 @@ class Explain(unittest.TestCase):
         self.assertGreater(full.money(80, more=3)[1], 0); self.assertGreater(self.source(rating=55).money(65)[0], .1 * 200 * 12)  # crossing 60% makes the mine grow as well
         self.assertAlmostEqual(self.source(rating=55, grows=False).money(65)[0], .1 * 200 * 12)
 
+    def test_where_the_production_can_grow_one_train_always_waits(self):
+        s = self.source(rating=70, loading=.3, speed=0, age=33); self.assertGreater(s.parts["pickup"], 100); self.assertFalse(r.content(s))
+        self.assertTrue(r.content(self.source(rating=70, loading=.9, speed=0, age=33))); self.assertTrue(r.content(self.source(rating=70, loading=.3, speed=0, age=33, grows=False)))
+        grows, still = (self.source(rating=58, loading=.3, trains=3, grows=g) for g in (True, False))  # the same train is worth more where the mine grows by it
+        self.assertGreater(r.better([grows], 4, 120, 90)[0], 1.1 * r.better([still], 4, 120, 90)[0])
+
     def test_a_bunch_is_not_a_lack_of_trains(self):
         self.assertEqual(r.explain(self.source(rating=30, trains=12, loading=.2))["lack"], "its trains run in a bunch"); self.assertEqual(r.explain(self.source(rating=30, trains=2, loading=.2))["lack"], "a train seldom loads")
 
