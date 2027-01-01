@@ -492,7 +492,7 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
                 rest = [plain[b.q['id']] for b in mine if b.q['id'] in plain] if t == ELECTRIC else []
                 if (gain > (track + idle) / 15 or price + idle < world.spendable * CHEAP) if rich and t != ELECTRIC else gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
-                                      f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / max(gain, 1) * 365 if gain > 0 else 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest)))
+                                      f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / max(gain, 1) * 365 if gain > 0 else 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest) or rich and t != ELECTRIC and gain <= 0))
     return out
 
 

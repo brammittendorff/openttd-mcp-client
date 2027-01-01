@@ -386,6 +386,7 @@ class Renewal(unittest.TestCase):
         strategy.swims = lambda w: False; self.assertFalse(rails())
         strategy.swims = lambda w: True; o, = rails(); self.assertEqual(o.data["railtype"], MONO); self.assertGreater(o.gain, 0); o.maker = "renewal"; self.assertEqual(strategy.limit_for(world.World(g), o), float("inf"))
         net = renewal.Line.net; self.addCleanup(setattr, renewal.Line, "net", net); renewal.Line.net = lambda self, *a: 0; self.assertFalse(rails())  # nothing gained: the old rails stay
+        g.money = 30_000_000_000; o, = rails(); self.assertLessEqual(o.gain, 0); self.assertTrue(o.must); self.assertEqual(o.payback, 0)  # unless it costs next to nothing: no line stays behind on old rails
 
     def test_a_better_train_must_pay_back(self):
         self.g.modern = True; o = self.options()[0]; self.assertGreater(o.gain, o.price / 4); self.assertLess(o.payback, 5)
