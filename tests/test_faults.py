@@ -110,10 +110,12 @@ class Room(unittest.TestCase):
         meter = lambda waited, days=200: {'meter': {'since': 0, 'seen': days * stations.DAY, 'arrived': 10, 'waited': waited * 10 * stations.DAY}}; notes = {'1': meter(0), '2': meter(5)}
         with mock.patch.object(stations, 'notes', lambda: notes), mock.patch.object(jams, 'load', lambda: {}), mock.patch.object(jams, 'advice', lambda *a: {'add_trains': free[0]}), mock.patch.object(strategy, 'trains_of', lambda w, q: fleet), \
              mock.patch.object(strategy, 'day_of', lambda s: day[0]), mock.patch.object(strategy, 'save', lambda s: None), mock.patch.object(faults, 'save', lambda m: None):
-            go = lambda: (faults.room({'lines': [q]}, NS(status={}), m), q['room'])[1]
+            cargo = [(1, 100, 50)]; q['cargo'] = 1; w_ = NS(status={}, stations=[{'id': 1, 'cargo': cargo}]); go = lambda: (faults.room({'lines': [q]}, w_, m), q['room'])[1]
             self.assertEqual(go(), 8); notes['2'] = meter(1, 90); self.assertEqual(go(), 8)  # a queue, then too short a count
             notes['2'] = meter(1); free[0] = False; self.assertEqual(go(), 8); free[0] = True; self.assertEqual(go(), 10); self.assertEqual(go(), 10)
             fleet += [{'id': 8}, {'id': 9}]; self.assertEqual(go(), 10); day[0] += faults.ROOM; self.assertEqual(go(), 12)
+            day[0] += faults.ROOM; fleet += [{'id': 10}, {'id': 11}]; notes['2'] = meter(4); self.assertEqual(go(), 12)  # a queue and no heap
+            cargo[0] = (1, 9000, 80); self.assertEqual(go(), 12); cargo[0] = (1, 9000, 43); self.assertEqual(go(), 15)
 
 
 class End(unittest.TestCase):
@@ -152,8 +154,8 @@ class Queues(unittest.TestCase):
         from unittest import mock
         import options
         D = faults.stations.DAY; meter = lambda waited, days=120: {'meter': {'since': 0, 'seen': days * D, 'arrived': 10, 'waited': waited * D}}
-        notes = {'5': meter(170), '6': meter(20), '7': meter(170, 30)}; rows = [{'station': k, 'name': 'Bay', 'advice': 'fine', 'reason': 'Bay uses 60% of what it can handle'} for k in (5, 6, 7)]
-        with mock.patch.object(faults.stations, 'notes', lambda: notes), mock.patch.object(faults.stations, 'places', lambda s: {5: 0, 6: 0, 7: 0}), mock.patch.object(options, 'ask', lambda *a, **k: rows) as _:
+        notes = {'5': meter(170), '6': meter(20), '7': meter(170, 30), '8': meter(170)}; rows = [{'station': k, 'name': 'Bay', 'advice': 'fine', 'reason': 'Bay uses 60% of what it can handle'} for k in (5, 6, 7)]
+        with mock.patch.object(faults.stations, 'notes', lambda: notes), mock.patch.object(faults.stations, 'places', lambda s: {5: (0, 1, 0), 6: (0, 1, 0), 7: (0, 1, 0), 8: (0, 0, 0)}), mock.patch.object(options, 'ask', lambda *a, **k: rows) as _:
             out = faults.queues(None, {}, None); self.assertEqual(list(out), ['queue 5']); self.assertIn('17 days', out['queue 5']); self.assertIn('60%', out['queue 5'])
             notes.pop('5'); self.assertEqual(faults.queues(None, {}, None), {})
 
