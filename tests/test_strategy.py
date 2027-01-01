@@ -480,6 +480,19 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(strategy.load()["lines"][0]["trains"], now); self.assertFalse(any(v["stopped"] for v in g.veh.values()))
         strategy.grow(g, strategy.load(), {}); self.assertEqual(len(g.veh), now)  # the new ones make their first round first
 
+    def test_a_weak_station_comes_before_a_new_line(self):
+        """Mine B could have a line for the money there is, but the trains on the line of Mine A come first, also when the bot must save for them."""
+        g = self.single_line(); self.owned(g); g.works[1]["produces"] = [[1, 160, 0]]; state = strategy.load(); q = state["lines"][0]; q["added"] = -9999; strategy.save(state); real = g.stations; self.away(g, 1)
+        g.stations = lambda: [s | {"cargo": [[1, 900, 40, 0]]} for s in real()]; g.money = 400_000; w_ = world.World(g); o, = strategy.train_options(w_, strategy.load()); self.assertEqual(o.data["weak"], 40)
+        memory = {}; old = strategy.daily; strategy.daily = lambda w: 1_000; self.addCleanup(setattr, strategy, "daily", old)
+        g.money -= int(w_.spendable - o.price * .9); w_ = world.World(g)
+        self.assertLess(w_.spendable, o.price)
+        more = strategy.train_options(w_, strategy.load()); self.assertEqual([x.data.get("weak") for x in more], [40])
+        done, keep = strategy.weak_first(g, w_, strategy.load(), memory, more); self.assertEqual((done, keep), ([], True)); self.assertIn("saving", memory)
+        memory["weak"][1] = strategy.day_of(w_.status) - strategy.WEAK_WAIT - 1; self.assertFalse(strategy.weak_first(g, w_, strategy.load(), memory, more)[1])  # not for ever
+        g.stations = lambda: [s | {"cargo": [[1, 900, 75, 0]]} for s in real()]; self.assertFalse([x for x in strategy.train_options(world.World(g), strategy.load()) if "weak" in x.data])
+        g.stations = lambda: [s | {"cargo": [[1, 900, 40, 0]]} for s in real()]; g.money = 400_000; strategy.grow(g, strategy.load(), {}); self.assertEqual(len(strategy.load()["lines"]), 1); self.assertTrue(strategy.load()["lines"][0]["double"])
+
     def test_trains_fit_the_shorter_end_of_the_line(self):
         plan = {"stations": [{"length": 7}, {"length": 3}]}; own = {"id": 60, "stations": [1, 2]}; hook = {"id": 61, "hook": "h", "stations": [3, 2]}; state = {"lines": [own, hook]}
         for q in (own, hook): (config.DATA / f"line_{q['id']}.json").write_text(json.dumps(plan))

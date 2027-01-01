@@ -1001,15 +1001,36 @@ def train_options(world, state, closed=()):
         least, slow = pace(world, state, q)
         if slow and q.get('slow') != len(slow): q['slow'] = len(slow); save(state); w.log(f"{q['a']} - {q['b']}: {len(slow)} slow trains hold up the others on this track. Replacing them would help" + ('.' if renews(state) else '; nothing is sold without asking you.'))
         good = [o for o in economy.offers(fast_only(world, least), plan['railtype'], q['cargo'], spare / 12 / .75, far, far * 1.15, lambda double: track, n, 1 if q['double'] else room, both=both, rated=None if both else .75)
-                if o.double and o.net * patience(world) > o.capital and o.need <= world.spendable
+                if o.double and o.net * patience(world) > o.capital
                 and 2 * o.wagons * o.wagon['capacity'] >= max(v.get('room') or cap for v in mine)]  # a tiny train takes as much of the track as a full one
         if wish: good = [o for o in good if (o.engine['id'], o.wagon['id']) == (wish['engine'], wish['wagon']) and o.wagons >= wish['wagons']]
         elif q['id'] in world.renewing: continue  # other rails: every train more would have to be replaced
-        if not good: continue
-        o = max(good, key=lambda o: o.worth)
+        weak = rated is not None and not both and rated < WEAK and waiting >= cap; near = [o for o in good if o.need <= world.spendable]
+        if not near and not weak: continue
+        o = max(near, key=lambda o: o.worth) if near else min(good, key=lambda o: o.need, default=None)  # a weak station is worth saving for; leaving it out would give the money to something else
+        if not o: continue
         out.append(options.Option('trains', f"{waiting} waiting at {q['a']}" + (f', {lost:,.0f} a year lost' if lost else '') + f": {o.trains} more {o.engine['name']} with {o.wagons} {o.wagon['name']}" + ('' if q['double'] else ' and the second lane'),
-                                  o.capital, o.net, o.first, data={'line': q['id'], 'offer': o}))
+                                  o.capital, o.net, o.first, data={'line': q['id'], 'offer': o} | ({'weak': rated} if weak else {})))
     return out
+
+
+WEAK = 70         # percent: a station under this with a full load waiting comes before anything new, in every year of the game
+WEAK_WAIT = 120   # days: how long the money is kept for one weak line at most
+
+
+def weak_first(c, world, state, memory, more):
+    """Repair what is weak before building anything new. (what was bought, True when the money is kept for a repair that costs more than there is)."""
+    done, day = [], day_of(world.status); known = memory.setdefault('weak', {}); weak = sorted((o for o in more if 'weak' in o.data), key=lambda o: o.data['weak'])
+    for k in [k for k in known if k not in {o.data['line'] for o in weak}]: del known[k]
+    memory.pop('saving', None)
+    for o in weak:
+        if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory): done.append(o); known.pop(o.data['line'], None)
+    if done: return done, False
+    for o in weak:
+        short = o.price * 1.03 + 1_000 - world.spendable; earns = daily(world); days = short / earns if earns > 0 else math.inf
+        if short <= 0 or o.payback >= patience(world) or days > WEAK_WAIT or day - known.setdefault(o.data['line'], day) > WEAK_WAIT: continue
+        memory['saving'] = day; memory['short'] = max(1_000, short); w.log(f"Saving about {days:.0f} days, nothing new before that: {o.text} (rating {o.data['weak']}%), about {o.price:,.0f}."); return done, True
+    return done, False
 
 
 def daily(world):
@@ -1235,6 +1256,7 @@ def more_trains(c, state, memory):
     if any(q.get('settle') for q in state['lines']): options.ask(None, settle, c, state)
     world = World(c); most = patience(world) if flush(world) else QUICK
     for o in sorted(options.ask(None, train_options, world, state, shut(c, state), default=()), key=lambda o: o.payback):
+        if 'weak' not in o.data and 0 <= today - memory.get('saving', -999) <= WEAK_WAIT: continue  # the money is for a station that does badly
         if o.payback > most or turned_down(world, memory, o) or o.price * 1.03 + 1_000 > World(c).spendable: continue
         if o.data['line'] in {q['id'] for q in state['lines'] if not q['double']}: continue  # its second lane comes first, and that is work for grow()
         attempt(c, o, state, memory)
@@ -1295,6 +1317,9 @@ def grow(c, state, memory):
     closed = shut(c, state)
     options.ask(None, rooms, c, world, state, memory)
     rich, most = in_hand(world), 3 if in_hand(world) else 1; more = [o for o in options.ask(None, train_options, world, state, closed, default=()) if not turned_down(world, memory, o)]
+    fixed, keep = weak_first(c, world, state, memory, more)
+    if fixed: looked_after(memory); return
+    if keep: rest_until(c, memory); return
     if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
         done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]
         world = World(c)
