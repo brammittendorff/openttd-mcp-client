@@ -453,6 +453,9 @@ def piece_price(c, net, target, busy=()):
     return max(cost.values(), default=0)
 
 
+CHEAP = .01  # of the idle money: for so little a line gets the best rails also when it hardly earns more by it, for old types disappear from the shop one by one
+
+
 def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=()):
     """Whole networks that would earn more on other rails. plain: {line: what better trains on the old rails would do}. The wire must beat that,
     with every price spread over fifteen years, else a network would be converted for what the next diesel does as well.
@@ -462,6 +465,7 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
     good = {}; rich = strategy.swims(world); long = lambda t: 10 ** 9 if rich and t != ELECTRIC else years
     for a, t, real in wanted:  # cheap test first: would better trains alone pay, without the track?
         best = a.fresh(t, real, long(t), rebuild=t != ELECTRIC)
+        if not best and rich and t != ELECTRIC: best = a.along(t, real)  # nobody keeps old rails when the new ones cost next to nothing
         if best: good.setdefault(a.q['id'], {})[t] = a, best, real
     if not good: return []
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); out, done = [], set()
@@ -486,9 +490,9 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
                 if t != ELECTRIC: idle += max(0, b.net(*b.usual, real)) * (3 * b.days + 30) / 365  # measured: until the last train is in
             else:
                 rest = [plain[b.q['id']] for b in mine if b.q['id'] in plain] if t == ELECTRIC else []
-                if gain > (track + idle) / 15 if rich and t != ELECTRIC else gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
+                if (gain > (track + idle) / 15 or price + idle < world.spendable * CHEAP) if rich and t != ELECTRIC else gain > (price + idle) / years and gain - price / 15 > sum(o.gain - o.price / 15 for o in rest):
                     out.append(Option('better rails', f"{a.q['a']} - {a.q['b']}: rail type {t} instead of {a.railtype} for {len(mine)} lines with {', '.join(sorted(set(names)))}; track {track:,.0f}, "
-                                      f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / gain * 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest)))
+                                      f"about {idle:,.0f} missed while the trains stand still", price, gain, idle / max(gain, 1) * 365 if gain > 0 else 365, data={'kind': 'rail', 'railtype': t, 'lines': [b.q['id'] for b in mine], 'todo': todo}, must=any(o.must for o in rest)))
     return out
 
 

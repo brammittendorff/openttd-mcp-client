@@ -37,8 +37,9 @@ def is_town(place): return isinstance(place['id'], str)
 
 
 def stranded(lines):
-    """(source, cargo) of lines whose destination takes nothing any more and that no other line of ours serves: those need a new one."""
-    dead = lambda q: bool(q.get('trouble') and q.get('refused')); live = {(q['src'], q['cargo']) for q in lines if q['state'] != 'given up' and not dead(q)}
+    """(source, cargo) of lines whose destination takes nothing any more and that no other line of ours serves: those need a new one.
+    empty: a line that has had no trains for a year. It carries nothing, so it must not keep another one away."""
+    dead = lambda q: bool(q.get('empty') or q.get('trouble') and q.get('refused')); live = {(q['src'], q['cargo']) for q in lines if q['state'] != 'given up' and not dead(q)}
     return {(q['src'], q['cargo']) for q in lines if q['state'] == 'running' and dead(q)} - live
 
 

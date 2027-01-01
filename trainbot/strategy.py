@@ -482,7 +482,7 @@ def tell_crowded(world, more, rows, say):
 
 def _survey(c, world, count, say):
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
-    state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
+    state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not q.get('empty') and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
@@ -667,12 +667,13 @@ def around(c, world, b, line, failures):
     if 'mainline' not in plan: return None
     sites = [w.site_of(s) for s in plan['stations']]; grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); blocked = set()
     speed = max((e['speed'] for e in world.engines if e['id'] == line['train']['engine']), default=0); old = sum(p[4] + 1 for p in plan['mainline']['lanes']['out'])
-    for attempt in range(8):
+    rich = swims(world)  # what the line once cost says nothing when money lies idle: then only the length of the way round counts
+    for attempt in range(25 if rich else 8):
         blocked |= {tuple(f['tile']) for f in failures}; new = planner.second_lane(grid, plan, sites, blocked, world.bridges, speed)
         long = sum(p[4] + 1 for p in new['mainline']['lanes']['back']) if new else 0
         if not new or long > 1.7 * old + 20: return None
         stands(world, new, line); e = b.estimate([q for q in new['steps'] if q['name'] != 'station'])
-        if not e['failures']: return (new, e) if long <= 1.4 * old + 20 and e['cost'] <= 2 * track_cost(line) + 30_000 or e['cost'] <= line.get('lane_worth', 0) * 2 * old / (old + long) else None  # a longer way back makes a longer round
+        if not e['failures']: return (new, e) if rich and e['cost'] <= world.spendable / 100 or long <= 1.4 * old + 20 and e['cost'] <= 2 * track_cost(line) + 30_000 or e['cost'] <= line.get('lane_worth', 0) * 2 * old / (old + long) else None  # a longer way back makes a longer round
         if {tuple(f['tile']) for f in e['failures']} <= blocked: return None
         failures = e['failures']
 
@@ -778,6 +779,8 @@ def watch(c, state, last):
         trouble = f"{q['a']} has closed" if not i or i['name'] != q['a'] else f"{q['b']} has closed" if q['dst'] is not None and (not j or j['name'] != q['b']) else f"{q['a']} makes nothing any more" if not made and not world.usual(i, q['cargo']) else ''
         if not trouble and accept.missing(world, q): trouble = f"{q['b']} does not accept {world.cargos[q['cargo']]['name']} any more"
         idle = unpaid(world, q)
+        if trains_of(world, q) or not q.get('stations'): q.pop('bare', None); q.pop('empty', None)
+        else: q['empty'] = day_of(s) - q.setdefault('bare', day_of(s)) > 365
         if not trouble and idle: trouble = q['trouble'] if 'no income' in q.get('trouble', '') else f"no income for {idle} days"
         if not accept.missing(world, q): q.pop('shut', None)
         elif 'shut' not in q: q['shut'] = s['tick'] - ((day_of(s) - q.get('paid', day_of(s))) * accept.DAY if 'does not accept' in q.get('trouble', '') else 0)  # an older version did not write it down
@@ -951,9 +954,10 @@ def train_options(world, state, closed=()):
         made = plan.get('supply') or next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
         if here[q['src']].get('turns'): made = world.usual(here[q['src']], q['cargo'])  # a factory works in batches: only its year counts
         pairs = min(p.get('platforms', 2) for p in plan['stations'][:2]) / 2  # a larger station handles more trains
-        room = min(int(min(12 * pairs, trip / 5 * pairs, q.get('room', 99))) - len(mine), world.slots, 3)
         # A mine that seldom sees a train gives little of its output, and then little waits too: what counts is how much is lost.
-        rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
+        rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None)
+        apart = 2 if swims(world) and q['double'] and rated is not None and rated < 70 and waiting >= HEAP else 5  # days between two trains. Where a heap stays they may follow closer: stuck() sees it when that is too close
+        room = min(int(min(12 * pairs, trip / apart * pairs, q.get('room', 99))) - len(mine), world.slots, 3); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
         if room < 1 or waiting < cap and lost < 2 * cap: continue
         if waiting < cap and q['adds']: continue  # the rating follows slowly: without cargo in sight the last train must have made its round first
         if workless.queued(q, world.trains, world.stations): continue  # the last one brought nothing more
@@ -1214,7 +1218,7 @@ def grow(c, state, memory):
     if options.ask('ratings', 'look', c, state): memory.pop('looked', None)  # a rating falls fast: do not wait for the next look
     if renews(state): options.ask('renewal', 'step', c, state)
     elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
-    options.ask('bridges', 'step', c, state)
+    options.ask('bridges', 'step', c, state); options.ask('faults', 'step', c, state)
     options.ask('gather', 'closures', c, state); options.ask('move', 'step', c, state); options.ask('gather', 'step', c, state); moved = options.ask('move', 'busy', default=set())
     for sid in options.ask('stations', 'unfinished', default=()):  # a stage that was interrupted, or a way out of the first kind, which cuts off the depot
         if day_of(s) - memory.setdefault('mended', {}).get(sid, -99) >= 30: memory['mended'][sid] = day_of(s); options.ask('stations', 'finish', c, sid)

@@ -164,6 +164,13 @@ def read_game():
         time.sleep(max(.1, 1 - (time.time() - start)))
 
 
+def faults():
+    """What the bot itself still finds wrong, from faults.py: [[text, year, month], ...], the oldest first."""
+    try: rows = json.loads((config.DATA / "faults.json").read_text(encoding="utf-8"))["list"].values()
+    except (OSError, ValueError, KeyError): return []
+    return sorted(([r["text"], *r["since"]] for r in rows), key=lambda r: r[1:])[:60]
+
+
 class Page(BaseHTTPRequestHandler):
     timeout = 15
     HOSTS = (f"127.0.0.1:{PORT}", f"localhost:{PORT}")
@@ -185,7 +192,7 @@ class Page(BaseHTTPRequestHandler):
             m = re.search(r"since=(\d+)", self.path); since = int(m[1]) if m else 0
             with lock:
                 now = time.time(); new = [[s, x, y, n, round(now - at, 1)] for s, x, y, n, at in builds if s > since][-1500:]
-                body = {**state, "me": ME, "builds": new, "seq": seq, "feed": list(feed)}
+                body = {**state, "me": ME, "builds": new, "seq": seq, "feed": list(feed), "faults": faults()}
             return self.json({**body, "control": control.view()})
         self.reply(b"", "text/plain", 404)
 
