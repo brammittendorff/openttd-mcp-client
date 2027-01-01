@@ -584,14 +584,16 @@ class FirstLine(unittest.TestCase):
 
     def test_a_town_that_stops_taking_goods_gets_one_more_station_tile(self):
         g = Island(); g.wants = [5]; g.places = [{"id": 3, "name": "Town", "population": 2000, "tile": [60, 60], "supply": []}]; g.st = [{"id": 8, "tile": [68, 58], "w": 2, "h": 4, "name": "Town"}]
-        takes = []; g.stations = lambda: [s | {"cargo": list(takes)} for s in g.st]; line = {"id": 1, "cargo": 5, "stations": [7, 8], "a": "Works", "b": "Town"}
+        takes, own = [], dict(g.st[0]); g.stations = lambda: [own | {"cargo": list(takes)}]; line = {"id": 1, "cargo": 5, "stations": [7, 8], "a": "Works", "b": "Town"}
+        ask, since = g.call, [0]; joined = lambda: 5 in g.wants and any(n == "station" for n, _ in g.posts[since[0]:])
+        g.call = lambda op, **a: {"areas": [{"accepts": {"5": 8} if joined() else {}, "industries": []}]} if op == "catchment" and a["list"] == [[68, 58, 1, 1]] else ask(op, **a)
         w_ = world.World(g); self.assertTrue(accept.missing(w_, line)); takes.append([5, 0, 0, False]); self.assertTrue(accept.missing(world.World(g), line))
         self.assertTrue(accept.widen(g, w_, line, strategy.crew, 1000)); name, a = g.posts[-1]; self.assertEqual((name, a["join"], a["platforms"], a["length"]), ("station", 8, 1, 1))
         self.assertTrue(all(abs(p - q) < 12 for p, q in zip(a["tile"], (68, 58)))); had = len(g.posts)
         self.assertFalse(accept.widen(g, w_, line, strategy.crew, 1030)); self.assertEqual(len(g.posts), had)  # not again and again
         g.wants = []; self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 2000)); self.assertEqual(len(g.posts), had); self.assertTrue(line["refused"])
         # An angry council refuses: trees first, and the tile at the next look.
-        g.wants = [5]; g.places[0]["rating"] = -400; line["dst"] = "t3"; real = g.cmd
+        since[0] = len(g.posts); g.wants = [5]; g.places[0]["rating"] = -400; line["dst"] = "t3"; real = g.cmd
         g.cmd = lambda name, a, test=True: {"ok": False, "error": "local authority refuses to allow this"} if name == "station" and g.places[0]["rating"] < -200 else {"ok": True, "cost": 20, "posted": True} if name == "trees" and not g.posts.append((name, a)) else real(name, a, test)
         self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 3000)); trees = [a["tile"] for n, a in g.posts if n == "trees"]; self.assertEqual(len({tuple(t) for t in trees}), 36)
         line["shut"] = g.status()["tick"] - 100 * accept.DAY; accept.widen(g, world.World(g), line, strategy.crew, 3000 + accept.WAIT); self.assertFalse(line["refused"])  # new trees may still help
@@ -602,12 +604,21 @@ class FirstLine(unittest.TestCase):
         strategy.lay_feet(strategy.crew(g, 20_000, 0), {"railtype": 0, "stations": [{"foot": [50, 90]}]}, line | {"stations": [8]}); self.assertEqual(g.posts[-1][1]["join"], 8)
         takes[:] = [[5, 0, 0, True]]; self.assertFalse(accept.missing(world.World(g), line))
 
+    def test_several_tiles_together_where_no_single_one_is_enough(self):
+        """Fort Methill took no goods for three years: every tile added a little, none of them enough, so nothing was built."""
+        g = Island(); g.places = [{"id": 3, "name": "Town", "population": 2000, "tile": [60, 60], "supply": []}]; g.st = [{"id": 8, "tile": [68, 58], "w": 2, "h": 4, "name": "Town"}]; real, each = g.call, [2]
+        own = dict(g.st[0]); g.stations = lambda: [own | {"cargo": [[5, 0, 0, False]]}]; line = {"id": 1, "cargo": 5, "stations": [7, 8], "a": "Works", "b": "Town", "dst": "t3"}; built = lambda: sum(n == "station" for n, _ in g.posts)
+        now = lambda: 4 + each[0] * built()
+        g.call = lambda op, **a: {"areas": [{"accepts": {"5": now() if q[:2] == [68, 58] else now() + each[0]}, "industries": []} for q in a["list"]]} if op == "catchment" else real(op, **a)
+        self.assertTrue(accept.widen(g, world.World(g), line, strategy.crew, 1000)); self.assertEqual(built(), 2); self.assertEqual(line["paid"], 1000)
+        g.posts.clear(); each[0] = 1; line.pop("widened"); self.assertFalse(accept.widen(g, world.World(g), line, strategy.crew, 2000)); self.assertEqual(built(), accept.TILES)  # never more than a few at a time
+
     def test_a_town_station_with_hardly_a_house_to_spare_gets_a_tile_in_time(self):
         g = Island(); g.places = [{"id": 3, "name": "Town", "population": 2000, "tile": [60, 60], "supply": []}]; g.st = [{"id": 8, "tile": [68, 58], "w": 2, "h": 4, "name": "Town"}]; have, best = [9], 14; real = g.call
         g.stations = lambda: [s | {"cargo": [[5, 0, 0, True]]} for s in g.st]; line = {"id": 1, "cargo": 5, "stations": [7, 8], "a": "Works", "b": "Town", "dst": "t3"}
         g.call = lambda op, **a: {"areas": [{"accepts": {"5": have[0] if q[:2] == [68, 58] else best}, "industries": []} for q in a["list"]]} if op == "catchment" else real(op, **a)
         self.assertTrue(accept.strengthen(g, world.World(g), line, strategy.crew)); self.assertEqual((g.posts[-1][0], g.posts[-1][1]["join"]), ("station", 8)); had = len(g.posts)
-        best = 11; self.assertFalse(accept.strengthen(g, world.World(g), line, strategy.crew)); have[0], best = 12, 30; self.assertFalse(accept.strengthen(g, world.World(g), line, strategy.crew)); self.assertEqual(len(g.posts), had)
+        best = 9; self.assertFalse(accept.strengthen(g, world.World(g), line, strategy.crew)); have[0], best = 12, 30; self.assertFalse(accept.strengthen(g, world.World(g), line, strategy.crew)); self.assertEqual(len(g.posts), had)
 
     def test_a_source_whose_town_takes_nothing_any_more_gets_a_new_line(self):
         g = self.two_mines(); state = strategy.load(); q = state["lines"][0]; g.works[0]["produces"] = [[1, 160, 150]]; left = lambda: next((r[3] for r in world.World(g).routes() if r[1]["id"] == 0), 0); self.assertEqual(left(), 10)

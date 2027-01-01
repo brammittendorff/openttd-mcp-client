@@ -822,7 +822,7 @@ def watch(c, state, last):
             w.log(f"{q['a']} - {q['b']}: {trouble}. It gets no more trains; nothing is sold without asking you." if trouble else f"{q['a']} - {q['b']} works again.")
         if 'no income' in trouble and not config.STOP.exists() and accept.apart_from_source(c, world, q):
             options.ask(None, accept.widen, c, world, q, crew, day_of(s), True); save(state)
-        if not trouble and s['month'] == 1 and not config.STOP.exists(): options.ask(None, accept.strengthen, c, world, q, crew)
+        if not trouble and s['month'] in (1, 4, 7, 10) and not config.STOP.exists(): options.ask(None, accept.strengthen, c, world, q, crew)
         if 'does not accept' in trouble and not config.STOP.exists():
             options.ask(None, accept.widen, c, world, q, crew, day_of(s))
             if q.get('refused') and q['dst'] in (goal := state.get('goals', {}).get(str(q['cargo']), [])): goal.remove(q['dst'])
