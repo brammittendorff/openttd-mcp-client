@@ -194,6 +194,17 @@ def pairs(state, cargo, dst):
     return sum(m['cargo'] == cargo and m['dst'] == dst for m in shared(state))
 
 
+def own(state, cargo, dst):
+    """Lines with a station of their own at this place: a person builds one big station there, not a small one for every mine."""
+    return sum(q['cargo'] == cargo and q['dst'] == dst and not q.get('hook') and q['state'] not in (*GONE, 'closing', 'ending') for q in state['lines'])
+
+
+def crowds(state, cargo, dst):
+    """None, or how another line of its own to this place may be built: 'double' as a second pair of tracks that others can join, 'no' when there are enough."""
+    n = own(state, cargo, dst) if SHARE and EARLY and not isinstance(dst, str) else 0
+    return None if not n else 'double' if n < PAIRS else 'no'
+
+
 def widen(c, state, main, say, platforms=PLATFORMS, most=math.inf):
     """Give the shared station its platforms before the new traffic comes."""
     import stations

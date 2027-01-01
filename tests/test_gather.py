@@ -179,4 +179,16 @@ class Grow(unittest.TestCase):
             state['lines'].append(join(3)); main['grew'] = -9999; self.assertTrue(gather.grow(None, state)); self.assertEqual(asked, [3, 4]); self.assertEqual(gather.pairs(state, 1, 5), 1)
 
 
+class Crowds(unittest.TestCase):
+    """One big station at a power station, at most two pairs of tracks, and no small station for every mine."""
+    def test_a_second_line_has_two_tracks_and_a_third_is_not_built(self):
+        line = lambda n, **k: {'id': n, 'state': 'running', 'double': True, 'cargo': 1, 'src': n, 'dst': 5} | k
+        self.assertIsNone(gather.crowds({'lines': []}, 1, 5)); self.assertEqual(gather.crowds({'lines': [line(1), line(2, hook='x'), line(3, state='given up')]}, 1, 5), 'double')
+        self.assertEqual(gather.crowds({'lines': [line(1), line(4)]}, 1, 5), 'no'); self.assertIsNone(gather.crowds({'lines': [line(1), line(4)]}, 1, 6)); self.assertIsNone(gather.crowds({'lines': [line(1, dst='t1')]}, 1, 't1'))
+
+    def test_a_track_with_short_trains_takes_more_of_them(self):
+        import merge
+        room = lambda long: merge.Load(.1, {}, (), long).room({'round_trip': 200}, 112, 7); self.assertGreater(room(3), room(None)); self.assertEqual(room(7), room(None))
+
+
 if __name__ == '__main__': unittest.main()

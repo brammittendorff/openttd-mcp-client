@@ -834,7 +834,7 @@ class FirstLine(unittest.TestCase):
 
     def test_an_unfinished_line_does_not_block_the_others(self):
         g = self.two_mines(); g.works[1]["produces"] = [[1, 160, 0]]; g.works[0]["produces"] = [[1, 160, 100]]; g.money = 400_000; state = strategy.load()
-        state["lines"].append({"id": 9, "state": "building", "src": 7, "dst": 2, "cargo": 1, "a": "X", "b": "Y", "double": True}); strategy.save(state)
+        state["lines"].append({"id": 9, "state": "building", "src": 7, "dst": 8, "cargo": 1, "a": "X", "b": "Y", "double": True}); strategy.save(state)
         def broken(c, line, state): raise Halt("failed", "in the way")
         real, strategy.finish = strategy.finish, broken
         try: strategy.grow(g, strategy.load(), {}); q = strategy.load()["lines"]

@@ -159,7 +159,7 @@ def arrivals(platforms, length, tiles_a_day):
 class Load:
     """What already runs over a main line: trains a day on a lane and at each end station {station: (trains a day, platforms)}."""
 
-    def __init__(self, lane, ends, through=()): self.lane, self.ends, self.full, self.through = lane, ends, '', set(through)
+    def __init__(self, lane, ends, through=(), long=None): self.lane, self.ends, self.full, self.through, self.long = lane, ends, '', set(through), long
 
     def most(self, end, length, speed):
         """Trains a day an end station may get. One with a separate way in and out was measured by stations.py and takes nearly twice as many long trains."""
@@ -170,6 +170,7 @@ class Load:
 
     def room(self, summary, speed, length, end=None):
         """Trains of one more line that still fit. summary: of its plan; end: the station of the main line it unloads at, or None."""
+        if self.long: length = min(length, self.long + 1)  # the trains that really run here: counting with full platforms turned sources away from a track that was half empty
         v = economy.TILES_A_DAY * (speed or 100) * .85; trip = summary['round_trip'] / v + 2 * STOP; lane = USE * v / (3 * length + 2); free = lane - self.lane
         self.full = f'the track is full: {self.lane:.3f} of {lane:.3f} trains a day'
         if end is not None:
@@ -186,16 +187,16 @@ def platforms(grid, s):
 def load_of(engines, M, L, grid, stations, counted=False):
     """Load of main line M by all lines L that use its track or its stations. counted: an end station where trains hardly wait counts with the traffic
     that was really seen. Only for a company with idle money: in a young one more trains per line cost growth elsewhere."""
-    speed = {e['id']: e['speed'] for e in engines}; own = {p['tile'] for w in M.ways.values() for p in w}; lane, ends = 0, {M.a: 0, M.b: 0}
+    speed = {e['id']: e['speed'] for e in engines}; own = {p['tile'] for w in M.ways.values() for p in w}; lane, ends, long = 0, {M.a: 0, M.b: 0}, 0
     for l in L:
         if not l.trains: continue
         flow = len(l.trains) / (l.length / (economy.TILES_A_DAY * .85 * min(speed.get(v['engine']) or 100 for v in l.trains)) + 2 * STOP)
-        if l.id == M.id or sum(p['tile'] in own for w in l.ways.values() for p in w) > 10: lane += flow
+        if l.id == M.id or sum(p['tile'] in own for w in l.ways.values() for p in w) > 10: lane += flow; long = max(long, train_length(l) if all('length' in v or 'parts' in v for v in l.trains) else 0)
         for s in ends: ends[s] += flow * (s in (l.a, l.b))
     import stations as measured
     for s in ends if counted else ():  # trains stand long at their source, so on paper far more of them arrive than in the game
         if (real := measured.calm(s)) is not None: ends[s] = min(ends[s], real)
-    return Load(lane, {e: (f, platforms(grid, next(s for s in stations if s['id'] == e))[0]) for e, f in ends.items()}, through())
+    return Load(lane, {e: (f, platforms(grid, next(s for s in stations if s['id'] == e))[0]) for e, f in ends.items()}, through(), long)
 
 
 def through():
