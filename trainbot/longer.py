@@ -8,13 +8,9 @@ train that sticks out over the points cannot leave again. The longer trains foll
 Where something stands behind the platforms they grow towards the line instead, see front.py. That stops the trains there for a while, so it is
 done for few lines at a time, and only when longer trains earn it back or the money lies idle anyway.
 
-Of a station with three platforms or more, one at the edge may be given up when only that one cannot grow: its track is cut, and no train comes there
-any more. Fewer long platforms carry more than many short ones, for the shortest station sets the length of every train on all lines that end there.
-
 Stations with a separate way in and out are as long as they can be when they are built, see stations.py.
 """
 import json
-import time
 
 import builder, config, front, planner, renewal, stations
 import lines_base as w
@@ -41,24 +37,11 @@ def ends(state):
 
 
 def stretch(c, info, sid, longest, spread, kept=()):
-    """(length, commands, row given up or None) for the longest platforms that fit behind this station. NoRoom with the reason when there is no room for one tile more."""
-    try: best, why = _stretch(c, info, sid, longest, spread, kept), None
-    except NoRoom as e: best, why = None, e
-    rows = stations.Place(info).rows
-    if info.get('kind') == 'ends' and len(rows) >= 3 and (not best or best[0] < longest):
-        for v in (min(rows), max(rows)):
-            try: n, steps = _stretch(c, info, sid, longest, spread, kept, v)
-            except NoRoom: continue
-            if n >= info['length'] + 2 and (not best or n >= best[0] + 2): best = n, steps, v  # a platform less for a single tile is no gain
-    if not best: raise why
-    return best if len(best) == 3 else (*best, None)
-
-
-def _stretch(c, info, sid, longest, spread, kept=(), drop=None):
+    """(length, commands) for the longest platforms that fit behind this station. NoRoom with the reason when there is no room for one tile more."""
     if info.get('kind') == 'through': raise NoRoom('its trains leave at the far end')
     place = stations.Place(info); land = stations.Land(c, place, 15); here = land[tuple(info['tile'])]; st = next((s for s in c.stations() if s['id'] == sid), None)
     if not st or here[0] >> 4 != planner.STATION or here[2] != sid: raise NoRoom('our station is not there')
-    rows = [v for v in place.rows if v != drop]; lo, hi, why = min(rows), max(rows), None; mine = lambda t: (r := land[t])[0] >> 4 == planner.STATION and r[2] == sid
+    lo, hi, why = min(place.rows), max(place.rows), None; mine = lambda t: (r := land[t])[0] >> 4 == planner.STATION and r[2] == sid
     for n in range(longest, place.length, -1):
         try:
             new = [place.at(u, v) for u in range(-n, -place.length) for v in range(lo, hi + 1)]; todo = [t for t in new if not mine(t)]  # a piece from before an interruption counts
@@ -72,32 +55,6 @@ def _stretch(c, info, sid, longest, spread, kept=(), drop=None):
             return n, json.loads(json.dumps(steps, default=w.plain))
         except NoRoom as e: why = why if n < longest and why else e
     raise why or NoRoom('the platforms have their full length already')
-
-
-def leads(c, info, v):
-    """The tile in front of platform v, and the tracks there that touch the platform."""
-    place = stations.Place(info); t = place.at(0, v); r = c.tiles(*t, 1, 1)[0]
-    return t, [k for k in {place.track(0, a) for a in (0, 1, 3)} if r[0] >> 4 == planner.RAIL and r[6] >> 6 < 2 and r[6] >> k & 1]
-
-
-PATIENCE = 20  # seconds to wait for an empty platform
-
-
-def give_up(c, b, info, v, wait=PATIENCE):
-    """Cut the track to platform v while no train stands there. True when it is cut."""
-    place = stations.Place(info); inside = {place.at(u, v) for u in range(-info['length'], 1)}; until = time.time() + wait
-    there = lambda: any(tuple(q['tile']) in inside for q in c.vehicles())
-    while True:
-        t, cut = leads(c, info, v)
-        if not cut: return True
-        if not there():
-            done = [k for k in cut if b._post({'name': 'remove_track', 'args': {'tile': list(t), 'track': k}}).get('ok')]
-            b._wait(lambda: not set(done) & set(leads(c, info, v)[1]))
-            if not leads(c, info, v)[1] and not there(): return True
-            for k in done: b._post({'name': 'track', 'args': {'tile': list(t), 'railtype': b.railtype, 'track': k}})  # a train got in, or not all of it could go: open it again
-            b._wait(lambda: set(cut) <= set(leads(c, info, v)[1]))
-        if time.time() > until: return False
-        time.sleep(1)
 
 
 def further(c, world, state, info, sid, rt, most, spread, kept):
@@ -134,11 +91,11 @@ def options(c, state, years=4):
                 own = kept - set(map(tuple, stations.notes().get(str(sid), {}).get('land', ())))
                 if sid not in known:
                     try:
-                        m, steps, drop = stretch(c, info | {'railtype': rt}, sid, longest, spread, own)
-                        known[sid] = m, steps, drop, stations.price(c, steps, stations.unit_prices(c, stations.Land(c, stations.Place(info), 15), rt))
+                        m, steps = stretch(c, info | {'railtype': rt}, sid, longest, spread, own)
+                        known[sid] = m, steps, stations.price(c, steps, stations.unit_prices(c, stations.Land(c, stations.Place(info), 15), rt))
                     except NoRoom as e: known[sid] = e
                 if isinstance(known[sid], NoRoom): why = why or f"{info['town']}: {known[sid]}"
-                else: n, steps, drop, p = known[sid]; jobs.append({'station': sid, 'length': n, 'steps': steps, 'railtype': rt, 'drop': drop}); cost += p
+                else: n, steps, p = known[sid]; jobs.append({'station': sid, 'length': n, 'steps': steps, 'railtype': rt}); cost += p
                 if ahead and n < longest:
                     if sid not in moved: moved[sid] = further(c, world, state, info, sid, rt, longest - n, spread, own)
                     if isinstance(moved[sid], NoRoom): why = f"{why or info['town'] + ': one end stays short'}; {moved[sid]}"
@@ -174,15 +131,11 @@ def do(c, option, state):
     for job in option.data['jobs']:
         info, _ = ends(state)[job['station']]; place = stations.Place(info)
         if info['length'] >= job['length']: continue  # done for another line that ends here too
-        b.railtype = job['railtype']; drop = job.get('drop'); rows = [v for v in place.rows if v != drop]
-        if drop is not None:
-            if not give_up(c, b, info, drop): raise Halt('slow', f"a platform at {info['town']} has to be empty first")
-            w.log(f"{info['town']}: one of its {len(place.rows)} platforms cannot grow and is closed, so that the others can")
-        r = b.build({'steps': job['steps']})
+        b.railtype = job['railtype']; r = b.build({'steps': job['steps']})
         if r['status'] != 'done':
             if r['status'] == 'failed': LATER.update({q: world.status['tick'] for q in option.data['lines']})  # the same plan would fail again next month
             raise Halt(r['status'], f"platforms at {info['town']}: {r.get('reason')}", tile=r.get('avoid'))
-        after = info | {'length': job['length'], 'tile': [int(k) for k in place.corner(range(-job['length'], 0), range(min(rows), max(rows) + 1))]} | ({'rows': rows, 'platforms': len(rows)} if drop is not None else {})
+        after = info | {'length': job['length'], 'tile': [int(k) for k in place.corner(range(-job['length'], 0), range(min(place.rows), max(place.rows) + 1))]}
         stations.record({'before': info, 'after': after}); n = stations.notes(); note = n.setdefault(str(job['station']), {})
         for k in ('land', 'shape', 'no_room'): note.pop(k, None)  # worked out for the old size
         stations.keep(n); w.log(f"{info['town']}: platforms of {job['length']} tiles instead of {info['length']}")

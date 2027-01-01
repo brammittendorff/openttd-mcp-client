@@ -404,43 +404,5 @@ class Load(unittest.TestCase):
         self.assertLess(st.capacity("old", 2, 3, 64), st.capacity("old", 2, 3, 112))
 
 
-class GiveUp(unittest.TestCase):
-    """Four platforms of which one cannot grow: it is closed and the other three get longer."""
-    def yard(self, exit, blocked):
-        import longer
-        y = Yard(exit); rows = [-2, -1, 0, 1]; y.info.update(kind='ends', rows=rows, platforms=4, full_length=3, low=-2, high=1, stages=[rows]); p = y.place
-        y.info['tile'] = p.corner(range(-3, 0), rows); q = st.Place(y.info); self.assertEqual(q.at(0, 0), p.at(0, 0))
-        for t in q.platform_tiles(): y.row(*t)[:3] = [0x50, 1, 7]
-        for s_ in q.steps(st.pieces_ends(rows)['way in'], 0, 'station_b'): y.apply(s_['name'], s_['args'], tuple(s_['args']['tile']))
-        xs, ys = zip(*q.platform_tiles()); y.st = [{'id': 7, 'name': 'Plant', 'tile': [min(xs), min(ys)], 'w': max(xs) - min(xs) + 1, 'h': max(ys) - min(ys) + 1}]
-        y.row(*q.at(-4, blocked))[0] = 0x30  # a house behind it
-        trains = []; y.vehicles = lambda: trains
-        def post(cmd):
-            a = cmd['args']; t = tuple(a['tile'])
-            if cmd['name'] == 'remove_track': y.row(*t)[6] &= ~(1 << a['track'])
-            else: y.row(*t)[6] |= 1 << a['track']
-            if self.late: trains.append({'tile': list(q.at(-1, blocked))}); self.late = False
-            return {'ok': True}
-        return longer, y, q, trains, SimpleNamespace(_post=post, _wait=lambda f: f(), railtype=0)
-
-    def test_the_blocked_platform_is_closed_and_the_others_grow(self):
-        self.late = False
-        for exit in range(4):
-            for v in (-2, 1):
-                longer, y, q, trains, b = self.yard(exit, v); n, steps, drop = longer.stretch(y, y.info | {'railtype': 0}, 7, 7, 12)
-                self.assertEqual((n, drop), (7, v)); a = steps[-1]['args']; self.assertEqual((a['platforms'], a['length']), (3, 4))
-                before = {u: longer.leads(y, y.info, u)[1] for u in q.rows}; self.assertTrue(all(before.values()))
-                self.assertTrue(longer.give_up(y, b, y.info, v, 0)); self.assertEqual({u: longer.leads(y, y.info, u)[1] for u in q.rows}, before | {v: []})
-
-    def test_not_while_a_train_is_there(self):
-        self.late = False; longer, y, q, trains, b = self.yard(0, 1); was = longer.leads(y, y.info, 1)
-        trains.append({'tile': list(q.at(-2, 1))}); self.assertFalse(longer.give_up(y, b, y.info, 1, 0)); self.assertEqual(longer.leads(y, y.info, 1), was)
-        trains.clear(); self.late = True; self.assertFalse(longer.give_up(y, b, y.info, 1, 0)); self.assertEqual(longer.leads(y, y.info, 1), was)  # it got in at the last moment: the track is back
-
-    def test_two_platforms_are_never_made_one(self):
-        import longer
-        y = Yard(0); y.row(*y.place.at(-4, 1))[0] = 0x30; self.assertRaises(st.NoRoom, longer.stretch, y, y.info | {'railtype': 0}, 7, 7, 12)
-
-
 if __name__ == "__main__":
     unittest.main()
