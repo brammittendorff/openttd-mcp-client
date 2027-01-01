@@ -189,6 +189,11 @@ def platforms(grid, s):
     x, y = s['tile']; return (s['w'], s['h']) if grid['m5'][y, x] & 1 else (s['h'], s['w'])
 
 
+def rows(grid, s):
+    """All platforms of a station, those of its parts with tracks of their own too."""
+    return platforms(grid, s)[0] + sum(platforms(grid, {'tile': p[:2], 'w': p[2], 'h': p[3]})[0] for p in s.get('parts', []))
+
+
 def load_of(engines, M, L, grid, stations, counted=False):
     """Load of main line M by all lines L that use its track or its stations. counted: an end station where trains hardly wait counts with the traffic
     that was really seen. Only for a company with idle money: in a young one more trains per line cost growth elsewhere."""
@@ -201,7 +206,7 @@ def load_of(engines, M, L, grid, stations, counted=False):
     import stations as measured
     for s in ends if counted else ():  # trains stand long at their source, so on paper far more of them arrive than in the game
         if (real := measured.calm(s)) is not None: ends[s] = min(ends[s], real)
-    return Load(lane, {e: (f, platforms(grid, next(s for s in stations if s['id'] == e))[0]) for e, f in ends.items()}, through())
+    return Load(lane, {e: (f, rows(grid, next(s for s in stations if s['id'] == e))) for e, f in ends.items()}, through())
 
 
 def through():

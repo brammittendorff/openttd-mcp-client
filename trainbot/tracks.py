@@ -40,11 +40,11 @@ class Railway:
         self.h, self.w = grid['type'].shape
         self.at = {}
         for s in stations:
-            x0, y0 = s['tile']
-            if x0 >= self.w or y0 >= self.h: continue  # a station without rail
-            for x in range(x0, x0 + s['w']):
-                for y in range(y0, y0 + s['h']):
-                    if self.kind(x, y) == STATION and self.own(x, y) and int(self.g['m2'][y, x]) == s['id']: self.at[x, y] = s['id']
+            for x0, y0, w_, h_ in ((*s['tile'], s['w'], s['h']), *s.get('parts', [])):
+                if x0 >= self.w or y0 >= self.h: continue  # a station without rail
+                for x in range(x0, x0 + w_):
+                    for y in range(y0, y0 + h_):
+                        if self.kind(x, y) == STATION and self.own(x, y) and int(self.g['m2'][y, x]) == s['id']: self.at[x, y] = s['id']
 
     def kind(self, x, y): return int(self.g['type'][y, x]) >> 4
     def own(self, x, y): return int(self.g['m1'][y, x]) & 31 == self.me

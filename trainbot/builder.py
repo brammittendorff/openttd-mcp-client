@@ -197,7 +197,7 @@ class Builder:
         n, a = step["name"], step["args"]
         if n == "station":
             w, h = (a["length"], a["platforms"]) if a["axis"] == 0 else (a["platforms"], a["length"])
-            return any(s["tile"] == list(a["tile"]) and s["w"] == w and s["h"] == h for s in self.c.stations()) \
+            return any(s["tile"] == list(a["tile"]) and s["w"] == w and s["h"] == h or [*a["tile"], w, h] in s.get("parts", []) for s in self.c.stations()) \
                 and self._tile(a["tile"])[0] >> 4 == TILE_STATION
         if n == "level":
             (x0, x1), (y0, y1) = sorted((a["tile"][0], a["end"][0])), sorted((a["tile"][1], a["end"][1]))
@@ -487,7 +487,7 @@ class Builder:
             self._guard()
             if self.spent + each > self.budget:
                 raise Halt("budget", f"one train costs about {each}, spent {self.spent} of budget {self.budget}")
-            ids = {tuple(s["tile"]): s["id"] for s in self.c.stations()}
+            ids = {tuple(t): s["id"] for s in self.c.stations() for t in (*(p[:2] for p in s.get("parts", [])), s["tile"])}
             missing = [s["town"] for s in (a, b) if tuple(s["tile"]) not in ids]
             if missing:
                 raise Halt("failed", f"station not built yet: {missing}")

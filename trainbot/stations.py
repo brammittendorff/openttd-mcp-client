@@ -307,6 +307,7 @@ def design(c, plan, which, longest=None, land=None):
     info, s = plan['stations'][which], c.status(); limits = s['limits']; longest = longest or limits['train_length']
     place = Place(info); land = land or Land(c, place); t = land[tuple(info['tile'])]
     if t[0] >> 4 != planner.STATION or t[2] not in {q['id'] for q in c.stations()}: raise NoRoom('our station is not there')
+    if info.get('part') is not None: raise NoRoom('it is a part of a larger station')
     if info.get('front'): raise NoRoom('its points were moved, see front.py')
     if info.get('kind') and (info['kind'] == 'through' or info['stage'] + 1 < len(info['stages'])):  # built earlier: the shape is fixed
         return {k: info[k] for k in ('kind', 'full_length', 'low', 'high', 'stages', 'loop', 'wide') if k in info}
@@ -813,6 +814,12 @@ def reserve(c, state):
         try: q['shape'] = design(c, plan, which); q['land'] = sorted(reserved(plan['stations'][which] | q['shape']))
         except NoRoom as e: q['land'] = []; q['no_room'] = str(e)
     keep(n)
+
+
+def give(sid, tiles):
+    """Land that was kept for a station is used by platforms with tracks of their own, which are a part of it."""
+    n = notes(); q = n.get(str(sid))
+    if q and q.get('land'): q['land'] = [t for t in q['land'] if tuple(t) not in tiles]; keep(n)
 
 
 def kept_land(but=None):

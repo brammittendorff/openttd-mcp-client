@@ -437,7 +437,7 @@ def network(c, grid, start):
         for t, r in zip(tiles[i:i + 4000], c.call('railtypes', list=[list(t) for t in tiles[i:i + 4000]])['types']):
             if r and r[0]: types[t] = r[1]
     seen = {t: q for t, q in seen.items() if t in types}  # a station tile without rail, or not ours
-    inside = lambda s: any((x, y) in seen for x in range(s['tile'][0], s['tile'][0] + s['w']) for y in range(s['tile'][1], s['tile'][1] + s['h']))
+    inside = lambda s: any((x, y) in seen for a, b, w_, h_ in ((*s['tile'], s['w'], s['h']), *s.get('parts', [])) for x in range(a, a + w_) for y in range(b, b + h_))
     return Net(seen, types, [s['id'] for s in c.stations() if inside(s)], any(q[0] == 'crossing' for q in seen.values()))
 
 

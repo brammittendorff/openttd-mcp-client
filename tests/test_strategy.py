@@ -493,6 +493,25 @@ class FirstLine(unittest.TestCase):
         g.stations = lambda: [s | {"cargo": [[1, 900, 75, 0]]} for s in real()]; self.assertFalse([x for x in strategy.train_options(world.World(g), strategy.load()) if "weak" in x.data])
         g.stations = lambda: [s | {"cargo": [[1, 900, 40, 0]]} for s in real()]; g.money = 400_000; strategy.grow(g, strategy.load(), {}); self.assertEqual(len(strategy.load()["lines"]), 1); self.assertTrue(strategy.load()["lines"][0]["double"])
 
+    def test_a_mine_without_a_branch_gets_platforms_at_the_station_that_is_there(self):
+        """One station at the plant with four tracks, not a second one; and when it may not grow, a station of its own."""
+        import gather
+        for wide in (12, 4):
+            self.setUp(); g = Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 120), [(1, 0, 0)]), industry(2, "Plant", (125, 70), takes=[1])]); self.start(g)
+            first = strategy.load()["lines"][0]; w_ = world.World(g); at = strategy.home(w_, 1, w_.places()[2]); self.assertEqual(at["id"], first["stations"][1]); self.assertIsNone(strategy.home(w_, 2, w_.places()[2]))
+            grid = planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])); old = strategy.spread; strategy.spread = lambda c: wide
+            try: sites = strategy.annex(g, grid, (), at, (20, 120), 7)
+            finally: strategy.spread = old
+            self.assertEqual(bool(sites), wide == 12)
+            for q in sites:
+                t = [q.at(u, v) for u in range(7) for v in (0, 1)] + [tuple(at["tile"]), (at["tile"][0] + at["w"] - 1, at["tile"][1] + at["h"] - 1)]
+                for k in (0, 1): self.assertLess(max(p[k] for p in t) - min(p[k] for p in t), 12)
+
+    def test_a_part_keeps_its_own_corner_and_is_found_again(self):
+        plan = {"stations": [{"tile": [5, 5]}, {"tile": [40, 40], "part": 9}]}; w_ = types.SimpleNamespace(stations=[{"id": 1, "tile": [6, 5]}, {"id": 9, "tile": [40, 30]}])
+        self.assertTrue(strategy.stands(w_, plan, {"stations": [1, 9]})); self.assertEqual([p["tile"] for p in plan["stations"]], [[6, 5], [40, 40]])
+        self.assertTrue(strategy.foot({"args": {"join": 9, "platforms": 1, "length": 1}})); self.assertFalse(strategy.foot({"args": {"join": 9, "platforms": 2, "length": 7}})); self.assertFalse(strategy.foot({"args": {"platforms": 1, "length": 1}}))
+
     def test_trains_fit_the_shorter_end_of_the_line(self):
         plan = {"stations": [{"length": 7}, {"length": 3}]}; own = {"id": 60, "stations": [1, 2]}; hook = {"id": 61, "hook": "h", "stations": [3, 2]}; state = {"lines": [own, hook]}
         for q in (own, hook): (config.DATA / f"line_{q['id']}.json").write_text(json.dumps(plan))

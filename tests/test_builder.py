@@ -109,7 +109,9 @@ class FakeGame:
             w, h = (a["length"], a["platforms"]) if a["axis"] == 0 else (a["platforms"], a["length"])
             again, r[0] = r[0] == 0x50, 0x50  # over a station of ours: it stays the station that it was
             old = next((q for q in self.st if q["id"] == a["join"]), None) if "join" in a else None
-            if old:  # the station grows, and so does its rectangle
+            if old and w * h > 1 and (t[0] > old["tile"][0] + old["w"] or t[0] + w < old["tile"][0] or t[1] > old["tile"][1] + old["h"] or t[1] + h < old["tile"][1]):  # platforms with tracks of their own, as the client reports them
+                old.setdefault("parts", []).append([*t, w, h]); old.setdefault("feet", []).extend([list(t), [t[0] + w - 1, t[1] + h - 1]])
+            elif old:  # the station grows, and so does its rectangle
                 x, y = min(old["tile"][0], t[0]), min(old["tile"][1], t[1])
                 old.update(w=max(old["tile"][0] + old["w"], t[0] + w) - x, h=max(old["tile"][1] + old["h"], t[1] + h) - y, tile=[x, y])
             elif not again: self.st.append({"id": len(self.st) + 7, "name": "S", "tile": list(t), "w": w, "h": h})

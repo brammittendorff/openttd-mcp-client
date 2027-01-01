@@ -277,6 +277,8 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	if (name == "track_line") return Run<Commands::BuildRailLong>(test, ArgTile(a, "end"), ArgTile(a), rt(), trk(), false, true);
 	if (name == "clear") return Run<Commands::LandscapeClear>(test, ArgTile(a));
 	if (name == "level") return Run<Commands::LevelLand>(test, ArgTile(a, "end"), ArgTile(a), false, LevelMode::Level);
+	/* The corners from tile to end one step down: the mouth of a tunnel under flat land. */
+	if (name == "lower") return Run<Commands::LevelLand>(test, ArgTile(a, "end"), ArgTile(a), false, LevelMode::Lower);
 	if (name == "trees") return Run<Commands::PlantTree>(test, ArgTile(a, "end"), ArgTile(a), static_cast<uint8_t>(TREE_INVALID), false);
 	if (name == "depot") return Run<Commands::BuildRailDepot>(test, ArgTile(a), rt(), static_cast<DiagDirection>(a.at("dir").get<uint8_t>() & 3));
 	if (name == "signal") {
@@ -721,21 +723,56 @@ static json BridgeEngines(const json &a)
 	return {{"ok", true}, {"engines", std::move(rows)}};
 }
 
-/** The rectangle of the platforms of a station, and its single joined tiles, which only reach for an industry or houses. */
-static std::pair<TileArea, json> StationBody(const Station *st)
+/** A station as the bot sees it. */
+struct StationParts {
+	TileArea body;              ///< The largest block of platforms; of equal ones the block with the sign.
+	json feet = json::array();  ///< Joined tiles away from the body: single ones, and the two corners of every other block.
+	json parts = json::array(); ///< Other blocks of platforms, which have tracks of their own: [x, y, w, h].
+};
+
+static StationParts StationBody(const Station *st)
 {
-	TileArea body;
-	json feet = json::array();
-	auto own = [st](TileIndex t) { return st->TileBelongsToRailStation(t); };
+	StationParts out;
+	std::set<TileIndex> todo;
 	for (TileIndex t : st->train_station) {
-		if (!own(t)) continue;
-		bool alone = true;
-		for (DiagDirection d = DiagDirection::Begin; d < DiagDirection::End; d++) alone &= !own(TileAddByDiagDir(t, d));
-		if (alone) feet.push_back({TileX(t), TileY(t)});
-		else body.Add(t);
+		if (st->TileBelongsToRailStation(t)) todo.insert(t);
 	}
-	if (body.tile == INVALID_TILE) return {st->train_station, json::array()};
-	return {body, std::move(feet)};
+	std::vector<std::pair<TileArea, size_t>> blocks;
+	while (!todo.empty()) {
+		TileArea area;
+		size_t tiles = 0;
+		std::vector<TileIndex> open{*todo.begin()};
+		todo.erase(todo.begin());
+		while (!open.empty()) {
+			TileIndex t = open.back();
+			open.pop_back();
+			area.Add(t);
+			tiles++;
+			for (DiagDirection d = DiagDirection::Begin; d < DiagDirection::End; d++) {
+				TileIndex n = TileAddByDiagDir(t, d);
+				if (todo.erase(n) != 0) open.push_back(n);
+			}
+		}
+		blocks.emplace_back(area, tiles);
+	}
+	if (blocks.empty()) {
+		out.body = st->train_station;
+		return out;
+	}
+	size_t best = 0;
+	for (size_t i = 1; i < blocks.size(); i++) {
+		if (blocks[i].second > blocks[best].second || (blocks[i].second == blocks[best].second && blocks[i].first.Contains(st->xy))) best = i;
+	}
+	out.body = blocks[best].first;
+	for (size_t i = 0; i < blocks.size(); i++) {
+		if (i == best) continue;
+		const TileArea &a = blocks[i].first;
+		out.feet.push_back({TileX(a.tile), TileY(a.tile)});
+		if (blocks[i].second == 1) continue;
+		out.feet.push_back({TileX(a.tile) + a.w - 1, TileY(a.tile) + a.h - 1});
+		out.parts.push_back({TileX(a.tile), TileY(a.tile), a.w, a.h});
+	}
+	return out;
 }
 
 static json BridgeStations()
@@ -750,9 +787,9 @@ static json BridgeStations()
 			bool accepted = ge.status.Test(GoodsEntry::State::Acceptance);
 			if (ge.HasRating() || accepted) goods.push_back({c, ge.HasData() ? ge.TotalCount() : 0, ge.HasRating() ? ge.rating * 100 / 255 : 0, accepted});
 		}
-		auto [body, feet] = StationBody(st);
+		auto [body, feet, parts] = StationBody(st);
 		rows.push_back({{"id", st->index.base()}, {"name", GetString(STR_STATION_NAME, st->index)},
-				{"tile", {TileX(body.tile), TileY(body.tile)}}, {"w", body.w}, {"h", body.h}, {"feet", std::move(feet)}, {"cargo", std::move(goods)}});
+				{"tile", {TileX(body.tile), TileY(body.tile)}}, {"w", body.w}, {"h", body.h}, {"feet", std::move(feet)}, {"parts", std::move(parts)}, {"cargo", std::move(goods)}});
 	}
 	return {{"ok", true}, {"stations", std::move(rows)}};
 }
