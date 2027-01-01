@@ -16,7 +16,7 @@ import lines_base as w
 import bridge_client
 from bridge_client import BridgeError, Slow
 from builder import Halt, off
-from world import World, is_town, remember, stranded
+from world import GONE, World, is_town, remember, stranded
 
 GOOD = .15        # a main line should earn at least this part of its price every year by itself
 STATE = config.DATA / 'play.json'
@@ -484,7 +484,7 @@ def tell_crowded(world, more, rows, say):
 
 def _survey(c, world, count, say):
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
-    state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] != 'given up' and not q.get('empty') and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
+    state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] not in GONE and not q.get('empty') and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
@@ -539,7 +539,7 @@ NEAR = 30         # tiles: a source this close to the main line can be hooked on
 def joining(world, state, main):
     """Ids of the sources without a line that could join a main line for the money there is, the most promising first."""
     lane = np.array([p[:2] for p in main['lanes']['out']]); ends = [s['tile'] for s in main['stations'][:2]]; rt = main['railtype']; best = {}
-    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - stranded(state['lines']); price = state.get('track_price', 300)
+    taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] not in GONE} - stranded(state['lines']); price = state.get('track_price', 300)
     for g, i, j, amount in world.routes():
         if (i['id'], g) in taken or min(apart(j, {'tile': t}) for t in ends) > 25: continue
         away = int(np.abs(lane - np.array(i['tile'])).sum(1).min())

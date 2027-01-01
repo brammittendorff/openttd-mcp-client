@@ -58,6 +58,15 @@ class Find(unittest.TestCase):
         q = self.LINE; self.assertEqual(worlds.stranded([q]), set()); self.assertEqual(worlds.stranded([q | {'empty': True}]), {(9, 7)})
         self.assertEqual(worlds.stranded([q | {'empty': True}, q | {'id': 2}]), set())
 
+    def test_a_moved_line_does_not_keep_its_source_when_the_successor_is_empty(self):
+        old = self.LINE | {'id': 2, 'state': 'moved'}; self.assertEqual(worlds.stranded([old, self.LINE | {'empty': True}]), {(9, 7)})
+        self.assertEqual(worlds.stranded([old, self.LINE]), set())
+
+    def test_a_source_without_flat_land_for_its_branch_is_found(self):
+        mine, mill = {'id': 9, 'name': 'Small Mine'}, {'id': 4, 'name': 'Mill'}; state = {'lines': [{'id': 7, 'dst': 4}]}
+        refused = {'9,8,7': {'why': 'Small Mine - Mill: no free flat land for a station at the source'}, '9,8,6': {'why': 'x: no free flat land for a station at the source'}, '9,1,7': {'why': 'too far'}}
+        with mock.patch.object(faults.gather, 'load', return_value={'refused': refused}): self.assertEqual(list(faults.branches(state, {9: mine, 4: mill})), [(mine, 8, mill)])
+
 
 class Lay(unittest.TestCase):
     def test_a_depot_that_lies_there_is_ready(self):

@@ -31,7 +31,7 @@ import move
 import lines_base as w
 from builder import Halt, off
 from options import Option
-from world import World
+from world import GONE, World
 
 YEARS = 15         # over which the price of a change is spread
 LOSS = .05         # of what a source earns now, that it may lose for sharing. One that loses more stays apart
@@ -364,7 +364,7 @@ def join(c, state, limit=math.inf):
     """Hook the best open source of the same cargo onto a main line. True when one was built. limit: years in which something else on offer pays back."""
     import strategy
     if not SHARE: return False
-    g = load(); refused = g.setdefault('refused', {}); world = World(c); day = strategy.day_of(world.status); taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'} - strategy.stranded(state['lines']); best = None
+    g = load(); refused = g.setdefault('refused', {}); world = World(c); day = strategy.day_of(world.status); taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] not in GONE} - strategy.stranded(state['lines']); best = None
     if not EARLY and not state.get('sharing'):
         if world.loan and not strategy.flush(world): return False
         state['sharing'] = True; strategy.save(state); w.log('The company has grown enough: from now on sources join the main lines of their cargo.')
@@ -425,7 +425,7 @@ def join(c, state, limit=math.inf):
 def saving(state, world):
     """The branch that pays back soonest, the time to save for it included: (years, days, what), or None when it would take too long."""
     import strategy
-    daily = strategy.daily(world); open_ = {m['id'] for m in shared(state) + singles(state)}; taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] != 'given up'}
+    daily = strategy.daily(world); open_ = {m['id'] for m in shared(state) + singles(state)}; taken = {(q['src'], q['cargo']) for q in state['lines'] if q['state'] not in GONE}
     rows = [(r['payback'] + days / 365, days, r) for k, r in load().get('refused', {}).items() if r['how'] in ('money', 'later') and r.get('need') and r['main'] in open_ and tuple(map(int, k.split(',')[:2])) not in taken
             and daily > 0 and (days := max(0, r['need'] - world.spendable) / daily) <= SAVING]
     return min(rows, key=lambda r: r[0], default=None)

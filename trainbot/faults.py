@@ -16,6 +16,7 @@ import time
 import numpy as np
 
 import config
+import gather
 import lines_base as w
 import planner
 import renewal
@@ -175,7 +176,18 @@ def level(c, b, site):
     return False
 
 
-def flatten(c, world, memory, grid):
+NO_SPOT = 'no free flat land for a station at the source'
+
+
+def branches(state, here):
+    """(source, cargo, destination) of every source that could not join a main line for want of flat land, see gather.join."""
+    lines = {str(q['id']): q for q in state['lines']}
+    for key, r in gather.load().get('refused', {}).items():
+        src, cargo, main = key.split(','); q = lines.get(main); i = next((i for i in here.values() if str(i['id']) == src), None)
+        if NO_SPOT in r.get('why', '') and q and i and not is_town(i) and q['dst'] in here: yield i, int(cargo), here[q['dst']]
+
+
+def flatten(c, world, memory, grid, state=None):
     """Level land for one station whose industry or town got no line for want of flat land: the largest production first."""
     today, here, wish = strategy.day_of(world.status), world.places(), {}; made = {(i['id'], g): n for g, i, _, n in world.routes()}
     for (rail, cargo, src, dst, *_), (_, row) in list(strategy.PLANS.items()):
@@ -185,6 +197,9 @@ def flatten(c, world, memory, grid):
         if at['name'] != m[1] or is_town(at) and is_town(other): continue
         key = f"land {at['id']}"; worth = made.get((src, cargo), 0), sum(abs(i['tile'][k] - j['tile'][k]) for k in (0, 1))  # much cargo, then a long way: that pays most
         if worth[0] >= strategy.LEFT and today - memory['tried'].get(key, -10 ** 9) >= 5 * AGAIN and worth > wish.get(key, ((0, 0),))[0]: wish[key] = worth, at, other, cargo
+    for src, cargo, dst in branches(state, here) if state else ():  # the same for a branch of a main line, however little the source makes: the rest of its way is there already
+        key = f"land {src['id']}"; worth = made.get((src['id'], cargo), 0), 0
+        if worth[0] and today - memory['tried'].get(key, -10 ** 9) >= 5 * AGAIN and worth > wish.get(key, ((0, 0),))[0]: wish[key] = worth, src, dst, cargo
     kind, free, _ = planner.masks(grid)
     for key, (_, at, other, cargo) in sorted(wish.items(), key=lambda q: q[1][0], reverse=True):
         memory['tried'][key] = today; save(memory); toward = tuple(other['tile'][k] + other[s] // 2 for k, s in enumerate('wh')); b = renewal._crew(c, max(0, world.spendable), world.reserve)
@@ -196,6 +211,8 @@ def flatten(c, world, memory, grid):
             for s in uneven(grid, at, toward, n, stops, wide)[:4]:
                 if not level(c, b, s): continue
                 for k in [k for k in strategy.PLANS if at['id'] in k[2:4]]: strategy.PLANS.pop(k, None)
+                g = gather.load(); old = g.get('refused', {}); g['refused'] = {k: r for k, r in old.items() if not (k.split(',')[0] == str(at['id']) and NO_SPOT in r.get('why', ''))}
+                if len(g['refused']) < len(old): gather.save(g)
                 w.log(f"fault: no flat land at {at['name']}, so {n + 7} x 2 tiles at {s.at(0, 0)} are levelled for {b.spent:,}. Its lines are planned again"); return True
         w.log(f"fault: no land near {at['name']} can be levelled for a station: it is taken or too steep")
     return False
@@ -300,5 +317,5 @@ def step(c, state):
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
     if strategy.renews(state): end(c, state, memory, world)
     room(state, world, memory)
-    if rails is not None: flatten(c, world, memory, planner.grid_from_bridge(c._exchange, tuple(s['map']))); lane(c, world, state, memory)
+    if rails is not None: flatten(c, world, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])), state); lane(c, world, state, memory)
     return True
