@@ -13,6 +13,7 @@ ENOUGH = 8     # eighths: what the game asks for
 MOST = 20_000  # the price of one tile, also when the land is dear
 SPARE = 12     # below this a town station is made stronger before it is too late
 TRIES = 20
+TILES = 3      # at most this many tiles at a time: often no single one is enough, but a few together are
 LOCAL = 20     # tiles: whose land it is, for the council
 TREE = 7       # what one new tree adds to the opinion of the council
 FRIEND = -150  # below -200 most councils refuse a station
@@ -61,27 +62,45 @@ def apart_from_source(c, world, line):
     return here and isinstance(line['src'], int) and any(i['id'] == line['src'] for i in world.industries) and line['src'] not in hook.serves(c, line['stations'][0], world.stations)
 
 
+def extend(c, world, line, s, crew, goal, least=1):
+    """Joins up to TILES tiles to station s, each time the one that adds most, until it accepts the cargo with `goal` eighths.
+    Returns (eighths before, eighths now, [tiles], price, whether a council refused)."""
+    takes = lambda: c.call('catchment', list=[[*s['tile'], 1, 1]], join=s['id'])['areas'][0]['accepts'].get(str(line['cargo']), 0)
+    first = now = takes(); built, paid, angry = [], 0, False
+    while now < goal and len(built) < TILES:
+        for tile, axis in spots(c, s, line['cargo'], world.limits['station_spread'], world.status['map'], least=now + least)[:TRIES]:
+            args = {'tile': list(tile), 'railtype': 0, 'axis': axis, 'platforms': 1, 'length': 1, 'join': s['id']}; test = c.cmd('station', args, test=True)
+            angry |= 'authority' in str(test.get('error', ''))
+            if test.get('ok') and paid + test.get('cost', 0) <= min(MOST, world.spendable): break
+        else: break
+        b = crew(c, MOST, world.reserve); b._buy({'name': 'station', 'args': args}, lambda: b._tile(tile)[0] >> 4 == 5)
+        built.append(tuple(tile)); paid += test['cost'];
+        s = s | {'feet': [*s.get('feet', []), list(tile)]}; was, now = now, takes()  # the next one must keep the whole station within the spread
+        if now <= was: break
+    return first, now, built, paid, angry
+
+
 def strengthen(c, world, line, crew):
     """A town station that accepts the cargo with hardly a house to spare gets one more tile, before the next demolished house ends the line."""
     if not isinstance(line['dst'], str): return False
     s = next((s for s in world.stations if s['id'] == (line.get('stations') or [None])[-1]), None)
     if not s or missing(world, line): return False
-    takes = lambda: c.call('catchment', list=[[*s['tile'], 1, 1]], join=s['id'])['areas'][0]['accepts'].get(str(line['cargo']), 0)
-    now, what = takes(), world.cargos[line['cargo']]['name']
+    now = c.call('catchment', list=[[*s['tile'], 1, 1]], join=s['id'])['areas'][0]['accepts'].get(str(line['cargo']), 0); what = world.cargos[line['cargo']]['name']
     if not ENOUGH <= now < SPARE: return False
-    for tile, axis in spots(c, s, line['cargo'], world.limits['station_spread'], world.status['map'], least=now + 4)[:TRIES]:
-        args = {'tile': list(tile), 'railtype': 0, 'axis': axis, 'platforms': 1, 'length': 1, 'join': s['id']}; test = c.cmd('station', args, test=True)
-        if not test.get('ok') or test.get('cost', 0) > min(MOST, world.spendable): continue
-        b = crew(c, MOST, world.reserve); b._buy({'name': 'station', 'args': args}, lambda: b._tile(tile)[0] >> 4 == 5)
-        w.log(f"{s['name']} accepts {what} with {now} eighths where 8 are needed, so it got one more tile at {tile} for {test['cost']:,}"); return True
-    w.log(f"{s['name']} accepts {what} with {now} eighths where 8 are needed, and no free tile near it adds to that: a few demolished houses would end {line['a']} - {line['b']}"); return False
+    first, now, built, paid, _ = extend(c, world, line, s, crew, SPARE)
+    if built: w.log(f"{s['name']} accepts {what} with {first} eighths where 8 are needed, so it got {len(built)} more tile{'s' * (len(built) > 1)} at {', '.join(map(str, built))} for {paid:,}: {now} now"); return True
+    w.log(f"{s['name']} accepts {what} with {first} eighths where 8 are needed, and no free tile near it adds to that: a few demolished houses would end {line['a']} - {line['b']}"); return False
 
 
 def widen(c, world, line, crew, today, source=False):
     """Join one tile to the last station of the line, or with `source` to the first. True when that was done."""
     if today - line.get('widened', -9999) < WAIT: return False
     line['widened'] = today; angry = False; s = next(s for s in world.stations if s['id'] == line['stations'][0 if source else -1]); what = world.cargos[line['cargo']]['name']; does = f"it reaches {line['a']}" if source else f'it accepts {what} again'
-    for tile, axis in spots(c, s, line['cargo'], world.limits['station_spread'], world.status['map'], line['src'] if source else None)[:TRIES]:
+    if not source:
+        first, now, built, paid, angry = extend(c, world, line, s, crew, ENOUGH)
+        if built: w.log(f"{line['a']} - {line['b']}: the station has {len(built)} more tile{'s' * (len(built) > 1)} at {', '.join(map(str, built))} for {paid:,}, and accepts {what} with {now} eighths instead of {first}; 8 are needed")
+        if now >= ENOUGH: line['paid'] = today; return True
+    for tile, axis in spots(c, s, line['cargo'], world.limits['station_spread'], world.status['map'], line['src'])[:TRIES] if source else ():
         args = {'tile': list(tile), 'railtype': 0, 'axis': axis, 'platforms': 1, 'length': 1, 'join': s['id']}; test = c.cmd('station', args, test=True)
         angry |= 'authority' in str(test.get('error', ''))
         if not test.get('ok') or test.get('cost', 0) > min(MOST, world.spendable): continue
