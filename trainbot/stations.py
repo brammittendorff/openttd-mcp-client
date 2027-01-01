@@ -207,7 +207,7 @@ def design(c, plan, which, longest=None, land=None):
     best = candidates(c, info, land, t[2], limits['station_spread'], longest)
     # Every platform less is worth it only when it saves a lot of levelling.
     kind, L, lo, hi, _ = min(best, key=lambda q: q[4] - 25 * (q[3] - q[2]))
-    order = order_of_rows(lo, hi); stages = [order[:n] for n in range(2 if kind == 'through' else 3, len(order) + 1) if n % 2 == 0 or n == len(order)]
+    order = order_of_rows(lo, hi); stages = [order[:n] for n in range(2 if kind == 'through' else 3, len(order) + 1)]
     return {'kind': kind, 'full_length': L, 'low': lo, 'high': hi, 'stages': [sorted(q) for q in stages]}
 
 

@@ -163,4 +163,20 @@ class Gather(unittest.TestCase):
         self.assertLess(full(.5), stations.WARN); self.assertGreaterEqual(full(3), stations.WARN); self.assertGreaterEqual(full(.5, 90), stations.WARN)  # hardly a wait: room for more; a queue or a short count: not
 
 
+class Grow(unittest.TestCase):
+    """The shared station gets one platform more for every source that joins."""
+    def test_one_platform_more_for_every_source(self):
+        import json, tempfile, pathlib
+        from unittest import mock
+        import config, strategy
+        main = {'id': 1, 'state': 'running', 'double': True, 'cargo': 1, 'src': 10, 'dst': 5, 'a': 'Mine', 'b': 'Plant', 'stations': [1, 2]}
+        join = lambda n: main | {'id': n, 'src': 10 + n, 'hook': 'x', 'stations': [n + 10, 2]}
+        state = {'main': 1, 'lines': [main]}; d = pathlib.Path(tempfile.mkdtemp()); f = d / 'line_1.json'; f.write_text(json.dumps({'stations': [{}, {'platforms': 2}]})); asked = []
+        def widen(c, state, m, say, platforms, most): asked.append(platforms); f.write_text(json.dumps({'stations': [{}, {'platforms': platforms}]}))
+        with mock.patch.object(config, 'DATA', d), mock.patch.object(gather, 'widen', widen), mock.patch.object(gather, 'World', lambda c: mock.Mock(spendable=1000, status={'year': 1950, 'month': 1, 'day': 1})), \
+             mock.patch.object(strategy, 'save', lambda s: None), mock.patch.object(move, 'busy', lambda: set()), mock.patch.object(gather, 'new_rails', lambda: set()):
+            self.assertFalse(gather.grow(None, state)); state['lines'].append(join(2)); self.assertTrue(gather.grow(None, state)); self.assertEqual(asked, [3]); self.assertFalse(gather.grow(None, state))
+            state['lines'].append(join(3)); main['grew'] = -9999; self.assertTrue(gather.grow(None, state)); self.assertEqual(asked, [3, 4]); self.assertEqual(gather.pairs(state, 1, 5), 1)
+
+
 if __name__ == '__main__': unittest.main()

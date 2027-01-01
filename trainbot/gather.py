@@ -28,6 +28,7 @@ import hook
 import link
 import merge
 import move
+import stations
 import lines_base as w
 from builder import Halt, off
 from options import Option
@@ -168,11 +169,36 @@ def plan(c, world, state, cargo, say):
     return out
 
 
+def sources(state, main):
+    """How many sources bring their cargo to the end station of this main line."""
+    return len({(q['src'], q['cargo']) for q in state['lines'] if q['state'] == 'running' and q.get('stations') and q['stations'][-1] == main['stations'][1]})
+
+
+def grow(c, state):
+    """One platform more at the shared end station for every source that joins: two sources get three, three get four. True when something was built."""
+    import strategy
+    for m in shared(state):
+        n = sources(state, m); f = config.DATA / f"line_{m['id']}.json"
+        if n < 2 or m['id'] in new_rails() or m['id'] in move.busy() or not f.exists(): continue
+        info = json.loads(f.read_text(encoding='utf-8'))['stations'][1]; have, want = info['platforms'], min(stations.MOST, n + 1); world = World(c); day = strategy.day_of(world.status)
+        if have >= want or day - m.get('grew', -AGAIN) < (30 if m.get('wanted') != want else REFUSED): continue
+        m.update(grew=day, wanted=want); strategy.save(state); said = []; widen(c, state, m, said.append, want, GROW * world.spendable)
+        now = json.loads(f.read_text(encoding='utf-8'))['stations'][1]['platforms']
+        if now > have: w.log(f"{m['b']}: {n} sources, so the station has {now} platforms instead of {have}"); return True
+        if said: w.log(f"{m['b']}: {n} sources, {have} platforms. {said[-1]}")
+    return False
+
+
+def pairs(state, cargo, dst):
+    """Main lines of two tracks that end at this place. When the first one is full a second one comes beside it: four tracks that share the load."""
+    return sum(m['cargo'] == cargo and m['dst'] == dst for m in shared(state))
+
+
 def widen(c, state, main, say, platforms=PLATFORMS, most=math.inf):
     """Give the shared station its platforms before the new traffic comes."""
     import stations
     p = json.loads((config.DATA / f"line_{main['id']}.json").read_text(encoding='utf-8')); info = p['stations'][1]
-    try: shape = stations.design(c, p, 1); todo = [i for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])) if len(shape['stages'][i]) <= PLATFORMS]; todo = [i for i in todo if len(shape['stages'][i]) <= platforms] or todo[:1]
+    try: shape = stations.design(c, p, 1); todo = [i for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])) if len(shape['stages'][i]) <= max(PLATFORMS, platforms)]; todo = [i for i in todo if len(shape['stages'][i]) <= platforms] or todo[:1]
     except stations.NoRoom as e: say(f"{info['town']} cannot grow: {e}"); return
     if not todo: say(f"{info['town']} keeps {info['platforms']} platforms of {info['length']} tiles"); return
     try: job = stations.plan_stage(c, p, 1, shape, todo[-1])
@@ -248,8 +274,10 @@ BETTER = .7        # a source waits when another one, the time to save for it in
 SAVING = 60        # days: how long the bot saves at most for a source that can join, and only when nothing on offer pays back faster
 SHORT = 30         # tiles between the stations: a shorter line has no room for the switches of a branch
 HOLD = 2           # years: a source whose branch pays back within this gets no line of its own to another place meanwhile
+GROW = .35         # of the money that may go to more platforms at once
+PAIRS = 2          # main lines of two tracks to one destination, before the next sources go to another one
 SHARE = True       # False: every source keeps a line of its own, to measure what sharing costs or brings
-EARLY = False      # True: sources join from the first loan on. That costs growth in the first years; else they wait until the loan is repaid or cash lies idle
+EARLY = True       # True: sources join from the first loan on. That costs growth in the first years; else they wait until the loan is repaid or cash lies idle
 REFUSED = 90       # days before a source that cannot join is asked again
 
 
@@ -435,6 +463,7 @@ def step(c, state):
     """One piece of work: sell what is replaced, move the next source, or compare the lines of one cargo."""
     import strategy
     retire(c, state)
+    if SHARE and not c.status().get('paused') and not any(q['state'] == 'building' for q in state['lines']) and grow(c, state): return
     if not SHARE or not move.MOVES: return
     if move.open_move(move.load(), True) or any(q['state'] == 'building' for q in state['lines']): return
     s = c.status(); day = strategy.day_of(s); g = load()

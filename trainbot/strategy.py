@@ -415,7 +415,8 @@ HUB = .85         # a first destination must be worth this much of the best one,
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     import gather
-    state = load(); full = set(map(str, state.get('full', {}))); out = []; together = gather.SHARE and gather.EARLY
+    state = load(); out = []; together = gather.SHARE and gather.EARLY
+    full = {k for k in map(str, state.get('full', {})) if not any(str(r[0][3]['id']) == k and 0 < gather.pairs(state, r[0][1], r[0][3]['id']) < gather.PAIRS for r in rows)}  # room for a second main line beside the first
     goals = {g: [i for i in ids if str(i) not in full] for g, ids in state.get('goals', {}).items()}
     rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]; hub, seen = {}, {}
     for r in rows:
