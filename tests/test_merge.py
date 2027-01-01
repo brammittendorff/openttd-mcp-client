@@ -369,6 +369,8 @@ class Capacity(unittest.TestCase):
         room = lambda n, length, used=0: merge.Load(0, {1: (used, n)}).room({'round_trip': 450}, 112, length, 1)
         self.assertTrue(17 <= room(2, 3) <= 19); self.assertTrue(8 <= room(2, 7) <= 9)  # measured: fine with 18 trains of 3 tiles; 12 of 7 tiles wait
         self.assertGreater(room(4, 7), room(2, 7)); B = merge.Load(0, {1: (.2, 2)}); self.assertEqual(B.room({'round_trip': 450}, 112, 3, 1), 0); self.assertIn('platforms', B.full)
+        busy = merge.Load(.12, {1: (.12, 4)}, {1}); self.assertEqual(busy.room({'round_trip': 300}, 100, 7, 1), 0); self.assertGreater(busy.room({'round_trip': 300}, 100, 7, 1, 3), 0)  # short trains on a track for long ones
+        self.assertEqual(busy.room({'round_trip': 300}, 64, 3, run=7), busy.room({'round_trip': 300}, 64, 3))
         self.assertGreater(B.room({'round_trip': 450}, 112, 3), 0)  # another destination does not need that station
 
 

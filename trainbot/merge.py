@@ -148,6 +148,7 @@ def reserved_tiles(but=None):
 # Measured with tests/capacity.py (two maps, one double line, two platforms at the shared end, 112 km/h): at most 62 and 65 arrivals a year
 # with 3-tile trains, 30 and 38 with 7-tile trains. The formula follows the lower ones. Up to USE of that, trains hardly wait. The limit of the lane itself was not reached in those tests, so that one is an assumption.
 USE = .75
+BLOCK = 8                 # tiles between two signals of the open line (planner._line_signals): a train may follow when the one before it has left that stretch
 STOP = 6                  # days a train stands at a platform
 
 
@@ -168,9 +169,14 @@ class Load:
         import stations
         return USE * stations.capacity('through', n, length, speed) / 30.4
 
-    def room(self, summary, speed, length, end=None):
-        """Trains of one more line that still fit. summary: of its plan; end: the station of the main line it unloads at, or None."""
-        v = economy.TILES_A_DAY * (speed or 100) * .85; trip = summary['round_trip'] / v + 2 * STOP; lane = USE * v / (3 * length + 2); free = lane - self.lane
+    def room(self, summary, speed, length, end=None, run=None):
+        """Trains of one more line that still fit. summary: of its plan; end: the station of the main line it unloads at, or None.
+
+        run: length of the trains that really run there. The platforms are for 7 tiles, but in 1950 a train has 3 or 4: counting those as 7 called a double
+        track full with three mines on it, and every next mine got a station of its own. In the games such tracks carried 66% more without one jam.
+        """
+        length = min(length, run or length)
+        v = economy.TILES_A_DAY * (speed or 100) * .85; trip = summary['round_trip'] / v + 2 * STOP; lane = USE * v / (BLOCK + length + 2); free = lane - self.lane
         self.full = f'the track is full: {self.lane:.3f} of {lane:.3f} trains a day'
         if end is not None:
             used, n = self.ends[end]; most = self.most(end, length, speed or 100)

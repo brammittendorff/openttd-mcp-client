@@ -289,7 +289,7 @@ def hook_options(c, world, mainline, sources=None, say=lambda text: None, most=4
                 kind, free, _ = planner.masks(grid, tiles_of(S['steps']))
                 if bad := strategy.put_feet(c, {'railtype': rt, 'steps': S['steps'], 'mainline': {'lanes': {}}, 'stations': S['sites'][:1]}, kind, free, cargo, i, j): say(f'{name}: {bad}'); continue
                 S['cost'] += strategy.FOOT * ('foot' in S['sites'][0])
-            r = S['summary']; far = distance(S, world.stations); S['fits'] = L = min(r['length'], L); S['room'] = room = min(r['room'], busy.room(r, speed, L, (M.b if to_b else M.a) if shared else None))
+            r = S['summary']; far = distance(S, world.stations); S['fits'] = L = min(r['length'], L); S['room'] = room = min(r['room'], busy.room(r, speed, L, (M.b if to_b else M.a) if shared else None, max(3, merge.train_length(M)) if M.trains else None))
             if room < 1: say(f'{name}: {busy.full}'); continue
             o = Option(cargo, i, j, S, [o for o in economy.offers(world, rt, cargo, amount, far, r['round_trip'] / 2, lambda double: S['cost'] if double else 10 ** 9, L, room)
                                         if o.double and o.engine['speed'] >= speed], shared)
