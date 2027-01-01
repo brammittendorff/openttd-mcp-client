@@ -159,6 +159,8 @@ class Gather(unittest.TestCase):
         plan = {'stations': [{}, {'kind': 'through', 'platforms': 2, 'exit': 0, 'axis': 0, 'length': 7, 'tile': [50, 50]}], 'stats': {'distance': 200}}; w = N(trains=[{'id': i, 'stops': [2, 3], 'length': 48, 'engine': 1, 'stopped': False, 'tile': [1, 1], 'last_station': 2} for i in range(4)], engines=[{'id': 1, 'speed': 112}])
         meter = lambda n: {'since': 0, 'seen': 74 * 304, 'arrived': n, 'waited': 74 * 12 * n}; old = stations.waits_for_platform; stations.waits_for_platform = lambda *a: True; self.addCleanup(setattr, stations, 'waits_for_platform', old)
         self.assertLess(stations.fullness(w, 3, {}, 1, plan, meter(14))['full'], .25); self.assertGreaterEqual(stations.fullness(w, 3, {}, 1, plan, meter(45))['full'], stations.WARN)
+        busy = lambda waited, days=128: {'since': 0, 'seen': days * stations.DAY, 'arrived': 60, 'waited': waited * 60 * stations.DAY}; full = lambda *a: stations.fullness(w, 3, {}, 1, plan, busy(*a))['full']  # far more than the table allows
+        self.assertLess(full(.5), stations.WARN); self.assertGreaterEqual(full(3), stations.WARN); self.assertGreaterEqual(full(.5, 90), stations.WARN)  # hardly a wait: room for more; a queue or a short count: not
 
 
 if __name__ == '__main__': unittest.main()

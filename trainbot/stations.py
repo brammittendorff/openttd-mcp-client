@@ -406,6 +406,7 @@ PAYBACK = 4                        # years
 SHARED = 3                         # sources on one end station: time for a separate way in and out
 WARN = .8                          # from here on there is time to build before the station is really full
 BUSY = .5                          # share of the measured flow from which waiting means that the station is short of room
+GROWS = 1.6                        # a station where trains hardly wait handles at least so many times what was counted: the next count shows whether that is true
 PATIENT = 4                        # days of waiting before the entry that count as this full
 NOTES = config.DATA / 'stations.json'
 
@@ -511,6 +512,8 @@ def fullness(world, sid, line, which, plan, meter):
     if which == 0 and not waits_for_platform(world, sid, line): waits = 0
     if meter and meter['seen'] - meter['since'] >= DAY * 60 and meter['arrived'] >= 3:
         days = (meter['seen'] - meter['since']) / DAY; month = meter['arrived'] / days * 30.4; waits = meter['waited'] / DAY / meter['arrived'] if which or waits_for_platform(world, sid, line) else 0; trip = max(10, len(trains) * 30.4 / month)
+        # The table was measured with slow trains. Where many came and hardly one waited, the count is the proof and not the table: room for a step more.
+        if days >= 120 and meter['arrived'] >= 5 and meter['waited'] / DAY / meter['arrived'] < PATIENT / 2: can = max(can, month * GROWS)
         # Trains that run in one bunch wait for each other at an almost empty station too: that is no lack of room, and no reason for a second destination.
         full = max(month / can, min(1, WARN * waits / PATIENT) if month / can >= BUSY else 0)
     else: full = month / can  # one look at the queue proves nothing yet
