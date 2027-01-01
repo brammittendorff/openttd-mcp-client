@@ -206,6 +206,11 @@ def options(j, V, rows, state):
         for i in sorted((i for i in ours if i in rows and free(i)), key=lambda i: (V[i]['load'], i)): do('turn', i, 'turn round, the track behind is free')
         for i in ours:
             if i in rows and any(e[0] == 'depot' for e in rows[i]['ahead']['ends']): do('to_depot', i, 'let it rest in the depot')
+        if j['kind'] == 'ring':
+            # Nobody has a free signal behind it, but one has just left a platform: back there it lets the others out. Two farm lines stood still for a year for want of this.
+            back = lambda i: [e[0] for e in rows[i]['behind']['ends']]
+            home = [i for i in ours if i in rows and not free(i) and not V[i]['loading'] and {'platform', 'end'} & set(back(i)) and set(rows[i]['behind']['by']) <= set(j['trains'])]
+            for i in sorted(home, key=lambda i: ('platform' not in back(i), len(rows[i]['behind']['by']), i)): do('turn', i, 'turn round, back to the platform it came from, so that the others can pass')
     return out
 
 

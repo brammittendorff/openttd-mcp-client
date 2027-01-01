@@ -121,6 +121,16 @@ class Jams(unittest.TestCase):
         self.g.train(1, [30, 10]).train(2, [34, 10]).wait(1, {'by': [2], 'held': True}, {'open': True, 'held': True}).wait(2, {'by': [1], 'held': True})
         self.days(60); self.assertEqual(self.g.sent, []); self.assertTrue(any('no more safe steps' in s for s in self.said))
 
+    def test_ring_without_free_track_goes_back_to_a_platform(self):
+        """Two farm lines stood still for a year: no signal behind any train was free, but one had its own platform behind it."""
+        home = {'ends': [['platform', 10, 10]], 'open': True, 'held': True, 'by': [1]}
+        self.g.train(1, [30, 10]).train(2, [34, 10], load=60).wait(1, {'by': [2], 'held': True}, {'ends': [['oneway', 28, 10]]}).wait(2, {'by': [1], 'held': True}, home)
+        self.days(18); self.assertEqual(self.g.sent, [('turn', {'vehicle': 2})]); self.days(60); self.assertEqual(self.names().count('turn'), 1)
+
+    def test_no_way_back_to_a_platform_that_others_hold(self):
+        self.g.train(1, [30, 10]).train(2, [34, 10]).wait(1, {'by': [2], 'held': True}).wait(2, {'by': [1], 'held': True}, {'ends': [['platform', 10, 10]], 'held': True, 'by': [9]})
+        self.days(60); self.assertEqual(self.g.sent, [])
+
     def test_ring_with_a_way_out_is_no_ring(self):
         self.g.train(1, [30, 10]).train(2, [34, 10]).train(3, [40, 10], speed=50).wait(1, {'by': [2], 'held': True}).wait(2, {'by': [1, 3], 'held': True})
         self.assertEqual(self.days(60), []); self.assertEqual(self.g.sent, [])
