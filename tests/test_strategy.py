@@ -818,6 +818,16 @@ class FirstLine(unittest.TestCase):
         rows = [((1, 1, mine, industry(i, str(i), (50, 50), takes=[1]), 100, types.SimpleNamespace(net=n)), 0) for i, n in net.items()]
         self.assertEqual([r[0][3]["id"] for r in strategy.one_goal(None, rows, self.said.append)], [6])
 
+    def test_lowered_corners_are_no_tiles_of_a_line(self):
+        steps = [{'name': 'lower', 'args': {'tile': [5, 5], 'end': [5, 7]}}, {'name': 'tunnel', 'args': {'tile': [5, 5], 'end': [9, 5]}}]
+        self.assertEqual(strategy.ground(steps), {(5, 5), (9, 5)})
+
+    def test_a_plan_that_keeps_failing_makes_room_for_the_next(self):
+        place = lambda n: {'id': n, 'name': str(n)}; d = types.SimpleNamespace(src=place(3), dst=place(4), cargo=1, plan={'railtype': 0}); key = 3, 4, 1
+        self.addCleanup(strategy.PLANS.clear); strategy.PLANS.clear(); memory = {'goal': {'key': key}}
+        self.assertEqual([strategy.refused(memory, d, day) for day in (1, 100, 101)], [False] * 3); self.assertIn('goal', memory)  # the first is long ago
+        self.assertTrue(strategy.refused(memory, d, 102)); self.assertNotIn('goal', memory); self.assertIsInstance(strategy.PLANS[0, 1, 3, 4][1], str)
+
     def test_a_saving_goal_stays_what_it_was(self):
         self.apart()
         g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]

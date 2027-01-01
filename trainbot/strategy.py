@@ -378,7 +378,7 @@ def value(world, cargo, i, j, amount, guess, row):
 
 def taken(c, plan):
     """What was built on the tiles of a plan since it was made, or ''. The price of the game does not tell: it lets us build over our own station and joins the two."""
-    own = {tuple(s['args'][k]) for s in plan['steps'] for k in ('tile', 'end') if k in s['args']} | {tuple(s['foot']) for s in plan['stations'] if s.get('foot')}; beside = set()
+    own = ground(plan['steps']) | {tuple(s['foot']) for s in plan['stations'] if s.get('foot')}; beside = set()
     for s in plan['stations']:
         (x, y), (w_, h) = s['tile'], (s['platforms'], s['length']) if s['axis'] else (s['length'], s['platforms'])
         for a in range(x - 1, x + w_ + 1):
@@ -426,9 +426,14 @@ MEANWHILE = lambda: None  # what else needs doing while routes are planned: that
 PLANS = {}  # (rail type, cargo, source, destination) -> (day, the plan with its price, or why there is none): finding a route is nearly all the work of a look
 
 
+def ground(steps):
+    """The tiles that steps build on. Lowering land names corners and no tiles: the last one lies beside the track."""
+    return {tuple(q['args'][k]) for q in steps if q['name'] != 'lower' for k in ('tile', 'end') if k in q['args']}
+
+
 def footprint(plan):
     return ({tuple(planner.step(p[:2], p[2], k)) for lane in plan['mainline']['lanes'].values() for p in lane for k in (range(p[4] + 2) if p[4] else (0,))}
-            | {tuple(q['args'][k]) for q in plan['steps'] for k in ('tile', 'end') if k in q['args']}  # also the tracks between the platforms and the lanes
+            | ground(plan['steps'])  # also the tracks between the platforms and the lanes
             | {tuple(s['foot']) for s in plan['stations'] if s.get('foot')}
             | {(s['tile'][0] + x, s['tile'][1] + y) for s in plan['stations'] for a, b in ((s['length'], s['platforms']),) for x in range(b if s['axis'] else a) for y in range(a if s['axis'] else b)})
 
@@ -1487,7 +1492,8 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
         if not act: say('Dry run: nothing was changed. Use bot.cmd play --build to do it.'); return False
         for d in picks:
             world = World(c)
-            if not (d := again(c, world, d)): continue  # the plan may be older than what we built since; the next one may still fit
+            if not (new := again(c, world, d)): refused(memory, d, day_of(world.status)); continue  # the plan may be older than what we built since; the next one may still fit
+            d = new
             line = open_line(world, d, state)
             if d.offer.double and 'main' in state: state.setdefault('mains', []).append(line['id'])  # others can join this one too
             elif d.offer.double:
@@ -1502,6 +1508,19 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
                 if line['state'] != 'given up': raise  # part of it stands: the next start finishes it
         tries += 1
     return built > 0
+
+
+REFUSED = 3, 60  # so many times within so many days a plan may fail at the last moment
+
+
+def refused(memory, d, today):
+    """A plan that fails again and again at the last moment must not keep the money and everybody else waiting: the next best line gets its turn."""
+    if memory is None: return False
+    key = d.src['id'], d.dst['id'], d.cargo; days = memory.setdefault('refused', {}).setdefault(key, []); days[:] = [x for x in days if today - x <= REFUSED[1]] + [today]
+    if len(days) < REFUSED[0]: return False
+    PLANS[d.plan['railtype'], d.cargo, d.src['id'], d.dst['id']] = today, 'its plan did not fit at the last moment'; del memory['refused'][key]
+    if (memory.get('goal') or {}).get('key') == key: del memory['goal']
+    w.log(f"{d.src['name']} - {d.dst['name']} did not fit {REFUSED[0]} times. Something else comes first now."); return True
 
 
 class Away(Exception):
