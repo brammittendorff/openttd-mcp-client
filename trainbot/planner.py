@@ -478,12 +478,12 @@ def step(t, d, n=1):
     return int(t[0] + DX[d] * n), int(t[1] + DY[d] * n)
 
 
-def sink(grid, near, mouth, d):
-    """The edge between the last open tile and a tunnel mouth, for a lane going d and the one on its left: [corner, corner, its new height]."""
-    a, b = step(mouth, (d + 3) % 4), step(near, (d + 3) % 4); t = [mouth, a]
+def sink(grid, near, mouth, d, lanes=2):
+    """The edge between the last open tile and a tunnel mouth, for a lane going d and, with two lanes, the one on its left: [corner, corner, its new height]."""
+    t = [mouth, step(mouth, (d + 3) % 4)][:lanes]
     low = [max(mouth[0], near[0]), max(mouth[1], near[1])] if d % 2 == 0 else [min(p[0] for p in t), max(mouth[1], near[1])]
-    if d % 2 == 0: low[1] = min(p[1] for p in t); high = [low[0], low[1] + 2]
-    else: high = [low[0] + 2, low[1]]
+    if d % 2 == 0: low[1] = min(p[1] for p in t); high = [low[0], low[1] + lanes]
+    else: high = [low[0] + lanes, low[1]]
     return [low, high, int(grid["z"][mouth[1], mouth[0]]) - 1]
 
 
@@ -657,9 +657,12 @@ def second_lane(grid, plan, sites, blocked=(), bridges=None, speed=0):
     for x, y in beside(out):
         if 0 <= y < far.shape[0] and 0 <= x < far.shape[1]:
             far[y, x] = 0
-    back = find_line(grid, kind, allow, over, b.at(n + 7, 1), b.d, a.at(n + 6, 0), (a.d + 2) % 4, extra=far)
-    if back is None:
+    # Beside the first lane is best, but not at the price of a ring of bridges around a wood to get there.
+    ways = [find_line(grid, kind, allow, over, b.at(n + 7, 1), b.d, a.at(n + 6, 0), (a.d + 2) % 4, extra=far * k // 10) for k in (10, 3, 1)]
+    ways = [q for q in ways if q]
+    if not ways:
         return None
+    back = min(ways, key=lambda q: sum(p["span"] + 2 + (10 if p["kind"] == "bridge" else 4) if p["kind"] != "track" else 1 if p["d"] == p["e"] else .7 for p in q) + .3 * len(apart_tiles(out, q)))
     slots = junction_slots(grid, out, back, n)
     keep = [s for s in plan["steps"] if s["line"] != "back" and not (s["line"] == "out" and s["name"] == "signal")]
     steps = [s for s in keep if s["name"] != "signal"] + _line_steps(back, rt, "back", bridges, speed) + [s for s in keep if s["name"] == "signal"]

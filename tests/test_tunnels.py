@@ -6,7 +6,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "trainbot"))
 import numpy as np
 
+import merge
 import planner
+import tracks
 
 W = 90
 
@@ -43,6 +45,26 @@ class Tunnels(unittest.TestCase):
     def test_a_lake_lower_than_the_tunnel_is_not_crossed_below(self):
         g = land(what=0x60); g["z"][:, 44:48] = 1
         self.assertNotIn("lower", {s["name"] for s in route(g, 2)["steps"]})
+
+
+class Branches(unittest.TestCase):
+    def test_a_branch_goes_under_what_stands_in_its_way(self):
+        for d in range(4):
+            g = land(along=d % 2); net = tracks.Net(g, 0); (x, y) = {0: (70, 40), 2: (20, 40), 1: (40, 20), 3: (40, 70)}[d]; z = planner.step((x, y), d, 50)
+            L = net.link("x", [(x, y, d, 1, 0, None)], {(*z, d, 1): (0, None)}); self.assertIsNotNone(L, d)
+            self.assertEqual([p["kind"] for p in L["pieces"] if p["kind"] != "track"], ["tunnel"], d); steps = net.steps("x", 0, 8)[0]
+            self.assertEqual([s["name"] for s in steps if s["name"] != "track"], ["lower", "lower", "tunnel"])
+            now = planner.sunk(g, L["pieces"]); t = next(p for p in L["pieces"] if p["kind"] == "tunnel")
+            for q, e in ((t["tile"], d), (t["end"], (d + 2) % 4)): self.assertEqual((int(now["z"][q[1], q[0]]), int(now["slope"][q[1], q[0]])), (2, int(planner.SIDES[e])))
+            for p in L["pieces"]:  # all other track lies as well on the land as it will be
+                if p["kind"] == "track": self.assertTrue(planner.SLOPE_OK[int(now["slope"][p["tile"][1], p["tile"][0]])] >> p["track"] & 1)
+            self.assertFalse(any(net.free[y, x] for s in steps if s["name"] == "lower" for x, y in merge.tiles_of([s])))
+
+    def test_a_tunnel_has_a_price_before_its_mouths_are_dug(self):
+        class Game:
+            def test_many(self, cmds): return [{"ok": True, "cost": 800} if q["name"] != "tunnel" else {"ok": False, "error": "Site unsuitable"} for q in cmds]
+        t = {"name": "tunnel", "args": {"tile": [20, 20], "end": [25, 20]}}; dig = {"name": "lower", "args": {"tile": [20, 20], "end": [20, 21]}, "to": 2}
+        self.assertEqual(merge.price(Game(), [dig, t]), 800 + 3200); self.assertIsNone(merge.price(Game(), [t]))
 
 
 if __name__ == "__main__": unittest.main()

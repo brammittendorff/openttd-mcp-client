@@ -13,7 +13,7 @@ from numba import njit
 
 import planner
 from builder import SIGNAL_BIT, SIGNAL_MASK
-from planner import DEEP, DX, DY, HEAD, MAX_SPAN, RUN, SIDES, SLOPE_OK, TRACK, TREES
+from planner import DEEP, DUG, DX, DY, HEAD, MAX_SPAN, RUN, SIDES, SLOPE_OK, TRACK, TREES
 
 RAIL, ROAD, STATION, BRIDGE = 1, 2, 5, 9
 NEVER = 1e9
@@ -185,6 +185,19 @@ def read_lines(grid, company, stations, vehicles):
 
 # -- planning links --------------------------------------------------------
 @njit(cache=True)
+def _mouth(free, slope, z, x, y, d, level):
+    """Can the land sink one step between this tile and the next one in direction d, with nothing beside it that stands in the way?"""
+    h, w = free.shape
+    ax, ay = (-1, 0, 1, 0)[d], (0, 1, 0, -1)[d]
+    for u in (0, 1):
+        for v in (-1, 0, 1):
+            i, j = x + ax * u + ay * v, y + ay * u + ax * v
+            if not (1 <= i < w - 1 and 1 <= j < h - 1) or not free[j, i] or slope[j, i] or z[j, i] != level:
+                return False
+    return True
+
+
+@njit(cache=True)
 def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, starts, goal, box, limit):
     """As planner._search, but from many starts (x, y, d, rel, cost) to many goals; goal[y, x, d*3+rel] >= 0 is the cost of ending there."""
     ddx = (-1, 0, 1, 0)
@@ -271,6 +284,26 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, starts
                 ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
                 if g + c < best[ns]:
                     best[ns], parent[ns], span[ns] = g + c, s, 1 - n
+                    heapq.heappush(heap, (int(g + c + est(nx, ny)), int(ns)))
+                break
+        # tunnel under flat land: the land sinks one step right before something that stands in the way
+        i, j = x + 2 * ddx[d], y + 2 * ddy[d]
+        if slope[y, x] == 0 and z[y, x] >= 2 and 0 <= i < w and 0 <= j < h and not free[j, i] and _mouth(free, slope, z, x, y, d, z[y, x]):
+            for n in range(2, DEEP + 2):
+                ex, ey = x + ddx[d] * (n + 1), y + ddy[d] * (n + 1)
+                nx, ny = ex + 2 * ddx[d], ey + 2 * ddy[d]
+                if not (0 <= nx < w and 0 <= ny < h) or z[ey - ddy[d], ex - ddx[d]] < z[y, x]:
+                    break
+                if not _mouth(free, slope, z, ex, ey, d, z[y, x]):
+                    continue
+                bend = abs(rel)
+                c = 15 + 11 * (n + 1) + 26 + 30 * max(0, n - 7)
+                nrun = min((0 if bend else run) + n + 3, RUN - 1)
+                if bend:
+                    c += 3 + 8 * (RUN - 1 - run)
+                ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
+                if g + c < best[ns]:
+                    best[ns], parent[ns], span[ns] = g + c, s, 1 - n - DUG
                     heapq.heappush(heap, (int(g + c + est(nx, ny)), int(ns)))
                 break
         base = head[slope[y, x], (d + 2) % 4]
@@ -360,7 +393,10 @@ class Net:
             t, r = divmod(q, per); chain.append((t % cw + x0, t // cw + y0, r // RUN // 3, r // RUN % 3, int(span[q]))); q = int(parent[q])
         chain.reverse(); P = []
         for (x, y, d, _, _), (_, _, e, _, n) in zip(chain, chain[1:]):
-            if n: m = abs(n); P.append({'kind': 'bridge' if n > 0 else 'tunnel', 'tile': (x, y), 'end': (int(x + DX[d] * (m + 1)), int(y + DY[d] * (m + 1))), 'span': m, 'd': d, 'e': d})
+            if n <= -DUG:
+                m = -n - DUG; near, a, b, far = [planner.step((x, y), d, k) for k in (0, 1, m + 2, m + 3)]; t = lambda q: {'kind': 'track', 'tile': q, 'track': int(TRACK[d, d]), 'd': d, 'e': d}
+                P += [t((x, y)), {'kind': 'tunnel', 'tile': a, 'end': b, 'span': m, 'd': d, 'e': d, 'dig': [planner.sink(self.grid, near, a, d, 1), planner.sink(self.grid, far, b, d, 1)]}, t(far)]
+            elif n: m = abs(n); P.append({'kind': 'bridge' if n > 0 else 'tunnel', 'tile': (x, y), 'end': (int(x + DX[d] * (m + 1)), int(y + DY[d] * (m + 1))), 'span': m, 'd': d, 'e': d})
             else: P.append({'kind': 'track', 'tile': (x, y), 'track': int(TRACK[d, e]), 'd': d, 'e': e})
         return (P, next(q[5] for q in starts if q[:4] == chain[0][:4]), goals[chain[-1][:4]][1]) if P else None
 
@@ -418,6 +454,8 @@ class Net:
         for p in P:
             (x, y), d = p['tile'], p['d']; self.free[y, x] = False
             for k in range(p.get('span', -2) + 2): u, v = int(x + DX[d] * k), int(y + DY[d] * k); self.free[v, u] = self.over[v, u] = False
+            for (x0, y0), (x1, y1), _ in p.get('dig', []):  # nothing flat comes beside the mouth of a tunnel any more, and no switch on the slope before it
+                self.free[y0 - 1:y1 + 1, x0 - 1:x1 + 1] = False; self.busy.update({(i, j): 'slope' for i in range(x0 - 1, x1 + 1) for j in range(y0 - 1, y1 + 1)})
         for j in (a, z):
             if j: self.busy[j[2]['tile']] = 'junction'
         L = {'pieces': P, 'pos': np.cumsum([length(p) for p in P]), 'xy': np.array([p['tile'] for p in P]), 'start': a, 'end': z, 'lo': 0, 'hi': len(P)}

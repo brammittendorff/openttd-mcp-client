@@ -62,7 +62,7 @@ def tiles_of(steps):
     """Every tile a step stands on or spans."""
     out = set()
     for s in steps:
-        if s['name'] == 'station': out |= step_tiles(s); continue
+        if s['name'] in ('station', 'lower'): out |= step_tiles(s); continue
         (x, y), (u, v) = s['args']['tile'], s['args'].get('end') or s['args']['tile']
         out |= {(i, j) for i in range(min(x, u), max(x, u) + 1) for j in range(min(y, v), max(y, v) + 1)}
     return out
@@ -88,6 +88,7 @@ class Tiles:
     def has(self, s):
         """Is this step's result on the map and ours?"""
         a = s['args']; r = self.row[tuple(a['tile'])]
+        if s['name'] == 'lower': return r[1] <= s['to']
         if s['name'] == 'track':
             if r[0] >> 4 == tracks.ROAD and r[6] >> 6 == 1: return s.get('crossing', False) and r[3] & 31 == self.me  # made by a town or long there
             return bool(self.bits(a['tile']) >> a['track'] & 1)
@@ -317,10 +318,13 @@ def pick_bridges(c, steps):
 
 def price(c, steps):
     """Cost in a dry run; None when the game refuses a piece."""
-    cost = 0; pick_bridges(c, steps)
+    cost = dig = 0; dug = set(); pick_bridges(c, steps)
     for i in range(0, len(steps), 200):
         for s, r in zip(steps[i:i + 200], c.test_many([command(s) for s in steps[i:i + 200]])):
-            if r.get('ok'): cost += max(0, r['cost'])
+            if r.get('ok'):
+                cost += max(0, r['cost'])
+                if s['name'] == 'lower': dig = max(0, r['cost']); dug |= tiles_of([s])
+            elif dug & tiles_of([s]): cost += 4 * dig if s['name'] == 'tunnel' else 0  # it cannot be priced before its mouths are dug
             elif s['name'] != 'signal' and 'already' not in (e := r.get('error', '').lower()) and 'train in the way' not in e: return None
     return cost
 
@@ -508,7 +512,7 @@ class Worker:
         self._need('planned', 'reserving', 'reserved', 'back', 'dropping', 'dropped'); S = self.S
         if not self.dry: self._settle()
         T = self._tiles(S['steps'] + S['gates']); ours = {tuple(k) for k in S['built'] + (S.get('trying', []) if self.dry else [])}
-        left = [s for s in S['steps'] + S['gates'] if s['name'] != 'signal' and tuple(key(s)) in ours and T.has(s)]; used = self._used(left) if left else None
+        left = [s for s in S['steps'] + S['gates'] if s['name'] not in ('signal', 'lower') and tuple(key(s)) in ours and T.has(s)]; used = self._used(left) if left else None
         kept = [s for s in left if used(s)]; left = [s for s in left if not used(s)]
         if self.dry: return {'status': 'dry_run', 'removes': len(left), 'used_by_another_line': len(kept)}
         self._save(state='dropping'); self._note('drop'); ends = {tuple(s['args']['tile']) for s in left} & {tuple(q['args']['tile']) for q in S['host'] + S['old'] + S.get('known', [])}; skipped = [s['args']['tile'] for s in kept]
