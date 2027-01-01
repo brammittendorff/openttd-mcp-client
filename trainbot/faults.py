@@ -5,6 +5,7 @@ step(c, state)  makes the list (data/faults.json, also shown on the live map), a
   - a single track on which trains wait for each other gets its second track, one line a month;
   - a line that earned nothing for two whole years, or whose source has closed, is ended: its trains are sold and its source is free for a new line;
   - where a product gets no line because no land is flat, land beside the industry is levelled, one place a month;
+  - the most trains a branch may have was worked out when it was built, with the trains of that time: it grows while nobody waits;
   - trains that lost the depot visit in their orders get it back, because new rails need it.
 Every new fault and every one that is over is logged once.
 """
@@ -18,6 +19,7 @@ import config
 import lines_base as w
 import planner
 import renewal
+import stations
 import strategy
 from builder import Halt
 from planner import DX, DY, TRACK
@@ -198,6 +200,24 @@ def flatten(c, world, memory, grid):
     return False
 
 
+ROOM = 180       # days before the most trains of a line may grow again: the last ones must show first what they do
+
+
+def room(state, world, memory):
+    """More trains for branches that have all they may ever have, but where trains hardly wait at either end and nothing jams. Returns the lines."""
+    import jams
+    today, notes, jammed, out = strategy.day_of(world.status), stations.notes(), jams.load(), []
+    def flows(sid):
+        m = notes.get(str(sid), {}).get('meter'); return m and m['seen'] - m['since'] >= 120 * stations.DAY and m['arrived'] >= 3 and m['waited'] / stations.DAY / m['arrived'] < stations.PATIENT / 2
+    for q in state['lines']:
+        n = len(strategy.trains_of(world, q)); key = f"room {q['id']}"
+        if q['state'] != 'running' or not q.get('room') or n < q['room'] or q.get('adding') or q.get('settle') or q.get('trouble') or today - memory['tried'].get(key, -10 ** 9) < ROOM: continue
+        if not all(map(flows, q['stations'])) or not jams.advice(q['id'], jammed, q)['add_trains']: continue
+        memory['tried'][key] = today; q['room'] = n + max(1, n // 4); out.append(q); w.log(f"fault: {q['a']} - {q['b']} had room for {n} trains only, but hardly one waits there: now {q['room']}")
+    if out: strategy.save(state); save(memory)
+    return out
+
+
 def hopeless(q, world):
     """Why a line with trains has to end, or None. A branch of a main line is ended by gather.py."""
     if q['state'] != 'running' or q.get('hook') or not q.get('stations') or q.get('settle') or q.get('adding'): return None
@@ -257,5 +277,6 @@ def step(c, state):
     for k in before.keys() - found.keys(): w.log('fault solved:', before[k]['text'])
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
     if strategy.renews(state): end(c, state, memory, world)
+    room(state, world, memory)
     if rails is not None: flatten(c, world, memory, planner.grid_from_bridge(c._exchange, tuple(s['map']))); lane(c, world, state, memory)
     return True

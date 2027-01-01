@@ -102,6 +102,20 @@ class Land(unittest.TestCase):
             self.assertTrue(faults.flatten(None, w, m, self.grid())); self.assertIn('Big Mine', told[0]); self.assertEqual(list(plans), [(3, 1, 4, 9)]); self.assertTrue(faults.flatten(None, w, m, self.grid())); self.assertFalse(faults.flatten(None, w, m, self.grid()))
 
 
+class Room(unittest.TestCase):
+    """The most trains of a branch grows only where the count shows that trains hardly wait."""
+    def test_it_grows_in_steps_and_not_with_a_queue_or_a_jam(self):
+        import jams, stations
+        day, free = [1000], [True]; q = {'id': 5, 'a': 'Mine', 'b': 'Plant', 'state': 'running', 'stations': [1, 2], 'room': 8}; fleet = [{'id': i} for i in range(8)]; m = {'tried': {}}
+        meter = lambda waited, days=200: {'meter': {'since': 0, 'seen': days * stations.DAY, 'arrived': 10, 'waited': waited * 10 * stations.DAY}}; notes = {'1': meter(0), '2': meter(5)}
+        with mock.patch.object(stations, 'notes', lambda: notes), mock.patch.object(jams, 'load', lambda: {}), mock.patch.object(jams, 'advice', lambda *a: {'add_trains': free[0]}), mock.patch.object(strategy, 'trains_of', lambda w, q: fleet), \
+             mock.patch.object(strategy, 'day_of', lambda s: day[0]), mock.patch.object(strategy, 'save', lambda s: None), mock.patch.object(faults, 'save', lambda m: None):
+            go = lambda: (faults.room({'lines': [q]}, NS(status={}), m), q['room'])[1]
+            self.assertEqual(go(), 8); notes['2'] = meter(1, 90); self.assertEqual(go(), 8)  # a queue, then too short a count
+            notes['2'] = meter(1); free[0] = False; self.assertEqual(go(), 8); free[0] = True; self.assertEqual(go(), 10); self.assertEqual(go(), 10)
+            fleet += [{'id': 8}, {'id': 9}]; self.assertEqual(go(), 10); day[0] += faults.ROOM; self.assertEqual(go(), 12)
+
+
 class End(unittest.TestCase):
     Q = {'id': 1, 'a': 'Farm', 'b': 'Factory', 'state': 'running', 'stations': [1, 2], 'per_train': [[2098, 5, -2000], [2099, 5, -2071]]}
     def test_only_what_earns_nothing_or_has_closed(self):
@@ -127,7 +141,7 @@ class End(unittest.TestCase):
 class Month(unittest.TestCase):
     def test_once_a_month_and_each_fault_is_told_once(self):
         faults.STATE.unlink(missing_ok=True); s = {'year': 2100, 'month': 1, 'map': [60, 60]}; told = []; now = {'a': 'one', 'b': 'two'}
-        with mock.patch.object(faults, 'World', lambda c: None), mock.patch.object(strategy, 'renews', lambda s: False), mock.patch.object(faults, 'find', lambda *a: dict(now)), mock.patch.object(faults.w, 'log', lambda *a: told.append(' '.join(map(str, a)))):
+        with mock.patch.object(faults, 'World', lambda c: None), mock.patch.object(strategy, 'renews', lambda s: False), mock.patch.object(faults, 'room', lambda *a: []), mock.patch.object(faults, 'find', lambda *a: dict(now)), mock.patch.object(faults.w, 'log', lambda *a: told.append(' '.join(map(str, a)))):
             c = NS(status=lambda: s); self.assertTrue(faults.step(c, {})); self.assertFalse(faults.step(c, {})); self.assertEqual(sorted(told), ['fault: one', 'fault: two'])
             s['month'] = 2; now.pop('a'); faults.step(c, {}); self.assertEqual(told[2:], ['fault solved: one']); self.assertEqual(faults.load()['list']['b']['since'], [2100, 1])
         faults.STATE.unlink()
