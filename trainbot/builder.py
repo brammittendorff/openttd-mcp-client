@@ -69,6 +69,8 @@ def step_tiles(step):
     if step["name"] == "station":
         w, h = (a["length"], a["platforms"]) if a["axis"] == 0 else (a["platforms"], a["length"])
         return {(i, j) for i in range(x, x + w) for j in range(y, y + h)}
+    if step["name"] == "lower":  # corners of the land: every tile that touches them
+        return {(i, j) for i in range(x - 1, end[0] + 1) for j in range(y - 1, end[1] + 1)}
     if end and step["name"] == "level":
         (x0, x1), (y0, y1) = sorted((x, end[0])), sorted((y, end[1]))
         return {(i, j) for i in range(x0, x1 + 1) for j in range(y0, y1 + 1)}
@@ -203,6 +205,8 @@ class Builder:
             (x0, x1), (y0, y1) = sorted((a["tile"][0], a["end"][0])), sorted((a["tile"][1], a["end"][1]))
             return len({(t[7], t[8]) for t in self.c.tiles(x0, y0, x1 - x0 + 1, y1 - y0 + 1)}) == 1 \
                 and self._tile(a["tile"])[7] == 0
+        if n == "lower":
+            return self._tile(a["tile"])[1] <= step["to"]
         t = self._tile(a["tile"])
         rail, kind = self._own_rail(t), t[6] >> 6
         if n in ("track", "track_line", "remove_track"):

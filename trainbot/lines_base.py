@@ -25,12 +25,12 @@ class Fast(builder.Builder):
     def estimate(self, steps):
         res = []
         for i in range(0, len(steps), 200): res += self.c.test_many([builder.command(s) for s in steps[i:i + 200]])
-        touched, cost, fails, later, there = set(), 0, [], 0, 0
+        touched, cost, fails, later, there, dig = set(), 0, [], 0, 0, 0
         for i, (s, r) in enumerate(zip(steps, res, strict=True)):
             t = builder.step_tiles(s); e = r.get('error') or ''
-            if r.get('ok'): cost += max(0, r['cost'])
+            if r.get('ok'): cost += max(0, r['cost']); dig = max(0, r['cost']) if s['name'] == 'lower' else dig
             elif builder.ALREADY.search(e): pass
-            elif t & touched or builder.TRANSIENT.search(e): later += 1
+            elif t & touched or builder.TRANSIENT.search(e): later += 1; cost += 4 * dig if s['name'] == 'tunnel' else 0  # it cannot be priced before its mouths are dug
             elif self.exists(s): there += 1  # built by an earlier try: a town that refuses a second copy is no failure
             else: fails.append({'step': i, 'name': s['name'], 'tile': s['args']['tile'], 'error': e})
             touched |= t

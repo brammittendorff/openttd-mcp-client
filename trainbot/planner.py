@@ -205,9 +205,26 @@ for _s in range(15):
         else: HEAD[_s, _o] = 1
 SIDES = np.array(_SIDE)
 DEEP = 12  # tiles under ground at most: each costs an eighth more than the one before
+DUG = 64  # added to the span of a tunnel under flat land: one tile down before it and one up behind it
 RUN = 8  # tiles since the last curve, capped; a 7 tile train then never bends twice
 WHOLE = 64  # bit in the allowed tracks: nothing else is on the tile, so a bridge may start here
 APART = 150  # price of every tile where the two lanes would not lie next to each other: only an obstacle is worth that
+
+
+@njit(cache=True, nogil=True)
+def _mouth(allow, slope, z, x, y, d, level):
+    """Can the land sink one step between this tile and the next one in direction d, for two lanes, with nothing beside it that stands in the way?"""
+    h, w = allow.shape
+    ax, ay = (-1, 0, 1, 0)[d], (0, 1, 0, -1)[d]
+    lx, ly = (-1, 0, 1, 0)[(d + 3) % 4], (0, 1, 0, -1)[(d + 3) % 4]
+    for u in (0, 1):
+        for v in (-1, 0, 1, 2):
+            i, j = x + ax * u + lx * v, y + ay * u + ly * v
+            if not (1 <= i < w - 1 and 1 <= j < h - 1) or allow[j, i] & 127 != 127 or slope[j, i] or z[j, i] != level:
+                return False
+    return True
+
+
 # Slopes on which one tile can hold both parallel halves of a diagonal pair.
 DOUBLE_OK = np.array([s < 16 and SLOPE_OK[s] == 63 for s in range(256)])
 
@@ -305,6 +322,31 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                     best[ns], parent[ns], span[ns] = g + c, s, 1 - n
                     heapq.heappush(heap, (g + c + est(nx, ny), ns))
                 break
+        # tunnel under flat land: the land sinks one step right before something that stands in the way, for both lanes at once
+        if apart and slope[y, x] == 0 and z[y, x] >= 2:
+            lx, ly = ddx[(d + 3) % 4], ddy[(d + 3) % 4]
+            shut = False
+            for v in (-1, 0, 1, 2):
+                i, j = x + 2 * ddx[d] + lx * v, y + 2 * ddy[d] + ly * v
+                shut |= 0 <= i < w and 0 <= j < h and not allow[j, i]
+            if shut and _mouth(allow, slope, z, x, y, d, z[y, x]):
+                for n in range(2, DEEP + 2):
+                    ex, ey = x + ddx[d] * (n + 1), y + ddy[d] * (n + 1)
+                    nx, ny = ex + 2 * ddx[d], ey + 2 * ddy[d]
+                    if not (0 <= nx < w and 0 <= ny < h) or z[ey - ddy[d], ex - ddx[d]] < z[y, x] or z[ey - ddy[d] + ly, ex - ddx[d] + lx] < z[y, x]:
+                        break
+                    if not _mouth(allow, slope, z, ex, ey, d, z[y, x]):
+                        continue
+                    bend = abs(rel)
+                    c = 40 + 14 * (n + 1) + 36 + 40 * max(0, n - 7) + extra[ey, ex]
+                    nrun = min((0 if bend else run) + n + 3, RUN - 1)
+                    if bend:
+                        c += 5 + 12 * (RUN - 1 - run)
+                    ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
+                    if g + c < best[ns]:
+                        best[ns], parent[ns], span[ns] = g + c, s, 1 - n - DUG
+                        heapq.heappush(heap, (g + c + est(nx, ny), ns))
+                    break
         # bridge: this tile is the first head
         base = head[slope[y, x], (d + 2) % 4]
         if base < 0:
@@ -415,7 +457,14 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None
     chain.reverse()
     pieces = []
     for (x, y, d, _), (nx, ny, e, n) in zip(chain, chain[1:]):
-        if n:
+        if n <= -DUG:
+            n = -n - DUG
+            a, b = step((x, y), d), step((x, y), d, n + 2)
+            dig = [sink(grid, (x, y), a, d), sink(grid, step(b, d), b, d)]
+            pieces += [{"kind": "track", "tile": (x, y), "track": int(TRACK[d, d]), "d": d, "e": d},
+                       {"kind": "tunnel", "tile": a, "end": b, "span": n, "d": d, "e": d, "dig": dig},
+                       {"kind": "track", "tile": step(b, d), "track": int(TRACK[d, d]), "d": d, "e": d}]
+        elif n:
             kind_, n = "bridge" if n > 0 else "tunnel", abs(n)
             pieces.append({"kind": kind_, "tile": (x, y), "end": (int(x + DX[d] * (n + 1)), int(y + DY[d] * (n + 1))),
                            "span": n, "d": d, "e": d})
@@ -427,6 +476,27 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None
 # -- two lanes, one main line ----------------------------------------------
 def step(t, d, n=1):
     return int(t[0] + DX[d] * n), int(t[1] + DY[d] * n)
+
+
+def sink(grid, near, mouth, d):
+    """The edge between the last open tile and a tunnel mouth, for a lane going d and the one on its left: [corner, corner, its new height]."""
+    a, b = step(mouth, (d + 3) % 4), step(near, (d + 3) % 4); t = [mouth, a]
+    low = [max(mouth[0], near[0]), max(mouth[1], near[1])] if d % 2 == 0 else [min(p[0] for p in t), max(mouth[1], near[1])]
+    if d % 2 == 0: low[1] = min(p[1] for p in t); high = [low[0], low[1] + 2]
+    else: high = [low[0] + 2, low[1]]
+    return [low, high, int(grid["z"][mouth[1], mouth[0]]) - 1]
+
+
+def sunk(grid, pieces):
+    """The land as it will lie once the tunnel mouths of these pieces are dug."""
+    low = {(x, y): to for p in pieces for (x0, y0), (x1, y1), to in p.get("dig", []) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+    if not low: return grid
+    grid = grid | {"z": grid["z"].copy(), "slope": grid["slope"].copy()}
+    for x, y in {(x - i, y - j) for x, y in low for i in (0, 1) for j in (0, 1)}:
+        was, s = int(grid["z"][y, x]), int(grid["slope"][y, x])
+        high = [low.get(c, was + (s >> k & 1)) for k, c in enumerate(((x + 1, y), (x + 1, y + 1), (x, y + 1), (x, y)))]
+        grid["z"][y, x] = min(high); grid["slope"][y, x] = sum(1 << k for k, v in enumerate(high) if v > min(high))
+    return grid
 
 
 def piece_tiles(p):
@@ -535,7 +605,7 @@ def _station_steps(s, rt, line):
 
 
 def _line_steps(pieces, rt, line, bridges=None, speed=0):
-    out = []
+    out = [{"name": "lower", "args": {"tile": a, "end": b}, "to": to, "line": line} for p in pieces for a, b, to in p.get("dig", [])]
     for p in pieces:
         if p["kind"] == "track":
             out.append(_track(p["tile"], p["track"], rt, line))
@@ -644,18 +714,19 @@ def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), nam
         for x, y in beside(out):
             if 0 <= y < far.shape[0] and 0 <= x < far.shape[1]:
                 far[y, x] = 0
-        back = find_line(grid, kind, allow_beside(grid, f, out), o, b.at(n + 7, 1), b.d, a.at(n + 6, 0), (a.d + 2) % 4, extra=far)
+        land = sunk(grid, out)
+        back = find_line(land, kind, allow_beside(land, f, out), o, b.at(n + 7, 1), b.d, a.at(n + 6, 0), (a.d + 2) % 4, extra=far)
         if back is None:
             continue
         apart = len(apart_tiles(out, back))
         if best is None or apart < best[0]:
-            best = apart, a, b, out, back
+            best = apart, a, b, out, back, land
         if apart * 20 <= len(back):  # lanes together almost everywhere: no need to look at lesser sites
             break
     if best is None:
         raise PlanError(f"no route found between {names[0]} and {names[1]} in {min(tries, len(pairs))} site pairs")
 
-    _, a, b, out, back = best
+    _, a, b, out, back, grid = best
     st_a, th_a, dep_a, sig_a, info_a = _station_steps(a, railtype, "station_a")
     st_b, th_b, dep_b, sig_b, info_b = _station_steps(b, railtype, "station_b")
     slots = junction_slots(grid, out, back, platform_len)
