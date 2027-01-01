@@ -509,7 +509,7 @@ def _survey(c, world, count, say):
     state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] not in GONE and not q.get('empty') and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
-            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried and (is_town(r[2]) or options.ask('gather', 'crowds', state_now, r[1], r[3]['id']) != 'no')]
+            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     left = {(i['id'], g) for g, i, _, made in world.routes() if made >= LEFT} - served if flush(world) else set()  # nobody collects it: the log must say why
     say = tell_crowded(world, more | left, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0
@@ -531,10 +531,6 @@ def _survey(c, world, count, say):
         if (i['id'], cargo) in waits: world.unseen += 1; continue  # a better destination for the same cargo is still being planned
         name = f"  {world.cargos[cargo]['name']}: {i['name']} ({amount:.0f} a month) - {j['name']}"
         if isinstance(d, str): say(f"{name}: {d}"); continue
-        if not is_town(i) and options.ask('gather', 'crowds', state_now, cargo, j['id']):  # a second pair of tracks to a place that has one: only as a line that others can join
-            d.offers = [o for o in d.offers if o.double]
-            if not d.offers or not economy.best(d.offers): say(f"{name}: a second line there must have two tracks, and that does not pay yet"); continue
-            d.offer = economy.best(d.offers)
         say(f"{name}, {d.plan['stats']['distance']} tiles: costs about {d.offer.capital:,.0f}, earns about {d.offer.net:,.0f} a year ({d.rate:.0%}). {d.offer.words()}")
         found.append(d)
     return found
