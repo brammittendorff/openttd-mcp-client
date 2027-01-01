@@ -404,5 +404,17 @@ class Load(unittest.TestCase):
         self.assertLess(st.capacity("old", 2, 3, 64), st.capacity("old", 2, 3, 112))
 
 
+class Fast(unittest.TestCase):
+    """Fast trains: the platforms are the limit, no longer the track before them."""
+    def test_the_measured_table_still_holds_at_its_own_speed(self):
+        for (kind, n), (short, long) in st.MEASURED.items():
+            self.assertAlmostEqual(st.capacity(kind, n, 3), short); self.assertAlmostEqual(st.capacity(kind, n, 7), long)
+
+    def test_four_platforms_handle_more_fast_trains_than_two(self):
+        self.assertGreater(st.capacity('ends', 4, 7, 480), 1.4 * st.capacity('old', 2, 7, 480))
+        self.assertAlmostEqual(st.capacity('ends', 4, 7), st.capacity('old', 2, 7), 1)  # and nothing for slow ones
+        self.assertLess(st.capacity('ends', 4, 7, 10 ** 6), 4 * 30.4 / st.UNLOAD + .1)  # unloading takes its time at any speed
+
+
 if __name__ == "__main__":
     unittest.main()

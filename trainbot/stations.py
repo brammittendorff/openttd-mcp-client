@@ -400,6 +400,8 @@ def build_stage(b, plan, job):
 # -- how full is it? ----------------------------------------------------------
 # Trains a month one station handles, measured in a test world at 112 km/h: {(kind, platforms): (3-tile trains, 7-tile trains)}. See docs/stations.md.
 MEASURED = {("old", 2): (5.6, 2.7), ("ends", 4): (5.7, 2.7), ("through", 2): (7.5, 5), ("through", 4): (7.1, 4.8)}
+FAST = 200                         # km/h from which the platforms are the limit and not the track before them, see capacity()
+UNLOAD = 4                         # days a train stands at the platform to unload
 OFFERED = 2                        # platforms of the largest stage offered: more share the same exit, do not raise the flow and make single trains wait for months
 DAY = 74                           # ticks
 PAYBACK = 4                        # years
@@ -412,12 +414,17 @@ NOTES = config.DATA / 'stations.json'
 
 
 def capacity(kind, platforms, tiles, speed=112):
-    """Trains a month. Between the measured sizes it is interpolated; slower trains need longer in the same track."""
-    n = min(platforms, max(p for k, p in MEASURED if k == kind)); known = sorted(p for k, p in MEASURED if k == kind)
-    lo, hi = max((p for p in known if p <= n), default=known[0]), min((p for p in known if p >= n), default=known[-1])
-    part = 0 if hi == lo else (n - lo) / (hi - lo); size = min(1, max(0, (tiles - 3) / 4))
-    at = lambda p: MEASURED[kind, p][0] * (1 - size) + MEASURED[kind, p][1] * size
-    return (at(lo) * (1 - part) + at(hi) * part) * min(1.2, (speed / 112) ** .6)
+    """Trains a month: what the platforms can handle, or the shared track before them when that is less.
+
+    A train keeps a platform for as long as it unloads, whatever its speed, and for the way in and out, which is shorter for a fast one. So the shared track
+    is the limit for slow trains, where more than two platforms bring nothing, and the platforms are for fast ones. The table was measured at 112 km/h. At
+    480 km/h 4 platforms handled 15 trains a month (4 tiles) and 11 (7 tiles), and 2 platforms 9 (7 tiles).
+    """
+    size = min(1, max(0, (tiles - 3) / 4)); at = lambda p: MEASURED[kind, p][0] * (1 - size) + MEASURED[kind, p][1] * size
+    known = sorted(p for k, p in MEASURED if k == kind); pair = MEASURED['old', 2] if kind == 'ends' else MEASURED[kind, 2]
+    days = 2 * 30.4 / (pair[0] * (1 - size) + pair[1] * size); ratio = speed / 112  # how long one train has a platform at 112 km/h
+    each = UNLOAD + max(0, days - UNLOAD) / ratio; track = at(min(known, key=lambda p: (abs(p - platforms), p))) * ratio
+    return min(platforms * 30.4 / each, track) if platforms > 2 or kind != 'old' else platforms * 30.4 / each
 
 
 def notes(): return json.loads(NOTES.read_text(encoding='utf-8')) if NOTES.exists() else {}
@@ -545,7 +552,7 @@ def status(c, state, more=0, world=None):
         try:
             shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
             for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])):
-                if len(shape['stages'][i]) > OFFERED: break
+                if len(shape['stages'][i]) > OFFERED and use['speed'] < FAST: break
                 can = capacity(shape['kind'], len(shape['stages'][i]), use['tiles'], use['speed'])
                 if can < use['can'] * 1.1: continue
                 job = plan_stage(c, plan, which, shape, i); room = max(0, int((can * WARN - use['month']) * trip / 30.4))
