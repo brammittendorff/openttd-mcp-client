@@ -232,6 +232,7 @@ DEEP = 12  # tiles under ground at most: each costs an eighth more than the one 
 DUG = 64  # added to the span of a tunnel under flat land: one tile down before it and one up behind it
 EARLY = 5  # so many tiles before an obstacle a tunnel may begin: beside a diagonal railway there is no room for its mouth
 RUN = 8  # tiles since the last curve, capped; a 7 tile train then never bends twice
+BEND = 26  # price in tenths of a tile for every tile that a bend comes too early after the last one
 WHOLE = 64  # bit in the allowed tracks: nothing else is on the tile, so a bridge may start here
 APART = 150  # price of every tile where the two lanes would not lie next to each other: only an obstacle is worth that
 
@@ -312,7 +313,7 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                 c += apart
             nrun = min(run + 1, RUN - 1)
             if bend:
-                c += 5 + 12 * (RUN - 1 - run)
+                c += 5 + BEND * (RUN - 1 - run)
                 nrun = 0
             nx, ny = x + ddx[e], y + ddy[e]
             if not (0 <= nx < w and 0 <= ny < h):
@@ -343,7 +344,7 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                 c = 50 + 14 * (n + 1) + 40 * max(0, n - 7) + extra[ey, ex] + (apart if apart and not partner(x, y, d, 6) else 0) + (apart if apart and not partner(ex, ey, d, 6) else 0)
                 nrun = min((0 if bend else run) + n + 1, RUN - 1)
                 if bend:
-                    c += 5 + 12 * (RUN - 1 - run)
+                    c += 5 + BEND * (RUN - 1 - run)
                 ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
                 if g + c < best[ns]:
                     best[ns], parent[ns], span[ns] = g + c, s, 1 - n
@@ -373,7 +374,7 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                     c = 20 + 12 * (n + 1) + 30 + 6 * max(0, n - 7) + extra[ey, ex]
                     nrun = min((0 if bend else run) + n + 3, RUN - 1)
                     if bend:
-                        c += 5 + 12 * (RUN - 1 - run)
+                        c += 5 + BEND * (RUN - 1 - run)
                     ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
                     if g + c < best[ns]:
                         best[ns], parent[ns], span[ns] = g + c, s, 1 - n - DUG
@@ -406,7 +407,7 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
             c = side + extra[ey, ex] + 60 + 14 * (n + 2) + (25 * (n - 9) if n > 9 else 0) + (40 if n == 1 else 0) + (8 if slope[y, x] else 0) + (8 if slope[ey, ex] else 0)
             nrun = min((0 if bend else run) + n + 2, RUN - 1)
             if bend:
-                c += 5 + 12 * (RUN - 1 - run)
+                c += 5 + BEND * (RUN - 1 - run)
             ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
             if g + c < best[ns]:
                 best[ns] = g + c
