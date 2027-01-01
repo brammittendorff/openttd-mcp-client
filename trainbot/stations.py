@@ -533,6 +533,13 @@ def earns(world, line, trains):
     return max(0, sum(old) / len(old) if old else line.get('expected', 0) / max(1, line.get('trains', 1)))
 
 
+def jammed(info, tick):
+    """Was this station full more than once in the last two years? Then what it handles now is all it can, whatever the table says."""
+    import jams
+    own = set(map(tuple, Place(info).platform_tiles()))
+    return any(j['kind'] == 'station' and j['count'] > 1 and tick - j['last'] < 730 * DAY and tuple(j['tile']) in own for j in jams.load().get('jams', []))
+
+
 # -- what the growth loop calls -----------------------------------------------
 def status(c, state, more=0, world=None):
     """How full every station of a double line is and what to do about it, the fullest first.
@@ -543,7 +550,9 @@ def status(c, state, more=0, world=None):
     from world import World
     world = world or World(c); n, out = notes(), []; shared = Counter(q['stations'][1] for q in state['lines'] if q['state'] == 'running' and 'stations' in q)
     for sid, (line, which, plan) in places(state).items():
-        info, q = plan['stations'][which], n.get(str(sid), {}); use = fullness(world, sid, line, which, plan, q.get('meter')); trains, trip = use['trains'], use['trip']
+        info, q = plan['stations'][which], n.get(str(sid), {}); use = fullness(world, sid, line, which, plan, q.get('meter'))
+        if which == 1 and use['full'] < 1 and use['month'] and jammed(info, world.status['tick']): use.update(can=min(use['can'], use['month']), full=1.0)
+        trains, trip = use['trains'], use['trip']
         soon = round(use['full'] + more * 30.4 / trip / use['can'], 2); third = which == 1 and shared[sid] >= SHARED and info.get('kind') != 'through'
         row = {'station': sid, 'name': info['town'], 'line': line['id'], 'which': which, 'soon': soon, **use, 'advice': 'fine', 'reason': f"{info['town']} uses {soon:.0%} of what it can handle"}; out.append(row)
         if soon < WARN and not third: continue

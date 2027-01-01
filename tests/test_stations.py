@@ -384,10 +384,17 @@ class Load(unittest.TestCase):
         state = Rebuild.lines(self, game)
         state["lines"] = [state["lines"][0] | {"cargo": 1, "train": {"wagon": 9, "wagons": 5}}] * 3
         train = self.train(1, 6) | {"engine": 1, "length": 48, "profit": 9000, "profit_last": 9000}
-        world = SimpleNamespace(engines=[{"id": 9, "capacity": 20, "speed": 0}, {"id": 1, "speed": 112}], stations=[], trains=[train], limits={"interest": 2})
+        world = SimpleNamespace(engines=[{"id": 9, "capacity": 20, "speed": 0}, {"id": 1, "speed": 112}], stations=[], trains=[train], limits={"interest": 2}, status={"tick": 1000})
         real, st.earns = st.earns, lambda *a: 20_000
         try:
             row = next(r for r in st.status(game, state, 0, world) if r["station"] == 7)
+            # What the watch over the jams saw twice counts for more than the table.
+            import jams; from unittest import mock
+            jam = {"kind": "station", "count": 1, "last": 900, "tile": list(next(iter(st.Place(st.places(state)[7][2]["stations"][1]).platform_tiles())))}
+            with mock.patch.object(jams, "load", lambda: {"jams": [jam]}):
+                look = lambda: next(r for r in st.status(game, state, 0, world) if r["station"] == 7)
+                self.assertEqual(look()["advice"], "fine"); jam["count"] = 2; full = look(); self.assertEqual((full["advice"], full["full"]), ("enlarge", 1.0), full)
+                jam["tile"] = [1, 1]; self.assertEqual(look()["advice"], "fine")
         finally:
             st.earns = real
         self.assertEqual(row["advice"], "fine", row)
