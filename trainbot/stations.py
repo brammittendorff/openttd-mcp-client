@@ -316,14 +316,17 @@ def design(c, plan, which, longest=None, land=None):
         except NoRoom as e:
             if not best: raise NoRoom(f'{why}, and {e}')
     # Every platform less is worth it only when it saves a lot of levelling.
-    kind, L, lo, hi, _ = min(best, key=lambda q: q[4] - 25 * (q[3] - q[2]))
+    kind, L, lo, hi, _ = min(best, key=lambda q: q[4] - 25 * (q[3] - q[2])); wide = None
+    if kind == 'through' and info.get('kind') is None:  # a platform less is better than a loop that every train crawls through
+        for q in sorted((q for q in best if q[0] == kind and q[3] - q[2] + 1 >= LEAST), key=lambda q: (q[2] - q[3], q[4])):
+            if wide := gentle(info, land, t[2], *q[1:4]): _, L, lo, hi, _ = q; break
     order = place.rows + [v for v in order_of_rows(lo, hi) if v not in place.rows]; first = max(len(place.rows), 2 if kind == 'through' else 3)
     stages = [order[:n] for n in range(first, len(order) + 1)]
-    wide = gentle(info, land, t[2], L, lo, hi) if kind == 'through' and info.get('kind') is None else None
     return {'kind': kind, 'full_length': L, 'low': lo, 'high': hi, 'stages': [sorted(q) for q in stages]} | ({'wide': wide} if wide else {})
 
 
 WIDE = 1           # the widest corners, see pieces_wide. 1 takes five rows beside the station instead of two and gives 132 km/h instead of 88; 2 takes eight and is faster only with two platforms
+LEAST = 4          # platforms that a station with wide corners must be able to get
 CORNERS = 40       # corners of land that may be moved for wider curves
 
 

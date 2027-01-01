@@ -127,6 +127,11 @@ class Gather(unittest.TestCase):
         self.branch('running', 'on_trunk'); self.close(2); self.world.industries[0]['produces'] = [[1, 5, 0]]; renews = strategy.renews; strategy.renews = lambda s: False; self.addCleanup(setattr, strategy, 'renews', renews)
         self.look(); self.assertEqual(self.posts, [('to_depot', {'vehicle': 40})]); self.look(); self.look(20); self.assertEqual(self.posts[-1], 'back'); self.assertTrue(self.said('1 trains wait in a depot'))
 
+    def test_a_source_without_a_way_is_asked_less_and_less_often(self):
+        g = {'refused': {'a': {'how': 'no way'}, 'b': {'how': 'money'}}, 'times': {}}; days = []
+        for n in range(8): g['times']['a'] = n; days.append(gather.rest(g, 'a'))
+        self.assertEqual(days[:5], [90, 90, 180, 360, 720]); self.assertEqual(max(days), 2880); self.assertEqual(gather.rest(g, 'b'), 30)
+
     def test_small_sources_count_for_fewer_years(self):
         self.assertLess(gather.lasts(24, 50), 10); self.assertGreater(gather.lasts(24, 85), 14); self.assertGreater(gather.lasts(336, 50), 14.9); self.assertEqual(gather.lasts(5, 85), 0)
 

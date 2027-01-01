@@ -259,7 +259,16 @@ class Wide(unittest.TestCase):
     def test_wide_only_where_there_is_room(self):
         game = Yard(0); new = st.design(game, game.plan, 1, 7); self.assertEqual(new["wide"], [st.WIDE, new["low"]])
         far = max(st.footprint("through", game.place, 7, range(new["low"], new["high"] + 1), new["high"], wide=new["wide"]), key=lambda t: sum(abs(a - b) for a, b in zip(t, game.place.at(0, 0))))
-        game.row(*far)[0] = 0x30; less = st.design(game, game.plan, 1, 7); self.assertNotEqual(less.get("wide"), new["wide"]); self.assertEqual(less["kind"], "through")
+        game.row(*far)[0] = 0x30; less = st.design(game, game.plan, 1, 7); self.assertEqual(less["kind"], "through"); self.assertNotIn(far, st.reserved(game.plan["stations"][1] | less))
+
+    def test_a_platform_less_for_wide_corners_but_never_under_four(self):
+        """Where the largest station leaves no room beside it, a smaller one with wide corners is chosen; where only three rows would be left, the tight one stays."""
+        for room, wide in ((11, True), (7, True), (6, False)):
+            game = Yard(0)
+            for u in range(-30, 7):
+                for v in (-3, room): game.row(*game.place.at(u, v))[0] = 0x30
+            new = st.design(game, game.plan, 1, 7); self.assertEqual(bool(new.get("wide")), wide, (room, new)); self.assertGreaterEqual(new["high"] - new["low"] + 1, st.LEAST)
+            self.assertFalse([v for u, v in ((u, v) for u in range(-30, 7) for v in (-3, room)) if game.place.at(u, v) in st.reserved(game.plan["stations"][1] | new)])
 
 
 class Rebuild(unittest.TestCase):

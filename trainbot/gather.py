@@ -280,7 +280,7 @@ COAL = .5          # coal comes first when it is worth this share of the best fi
 PAIRS = 2          # main lines of two tracks to one destination, before the next sources go to another one
 SHARE = True       # False: every source keeps a line of its own, to measure what sharing costs or brings
 EARLY = True       # True: sources join from the first loan on. That costs growth in the first years; else they wait until the loan is repaid or cash lies idle
-REFUSED = 90       # days before a source that cannot join is asked again
+REFUSED = 90       # days before a source that cannot join is asked again; twice as long after every time there was no way, because the land hardly changes
 
 
 def first(c, world, found, say=print):
@@ -392,6 +392,11 @@ def held(state, src, cargo, dst):
     return False
 
 
+def rest(g, k):
+    """Days before this refused source is asked again. Planning takes seconds, and where there was no way for the third time there is hardly one now."""
+    return 30 if g['refused'][k]['how'] in ('money', 'later') else REFUSED * 2 ** min(5, max(0, g.get('times', {}).get(k, 1) - 1))
+
+
 def join(c, state, limit=math.inf):
     """Hook the best open source of the same cargo onto a main line. True when one was built. limit: years in which something else on offer pays back."""
     import strategy
@@ -400,7 +405,7 @@ def join(c, state, limit=math.inf):
     if not EARLY and not state.get('sharing'):
         if world.loan and not strategy.flush(world): return False
         state['sharing'] = True; strategy.save(state); w.log('The company has grown enough: from now on sources join the main lines of their cargo.')
-    for k in [k for k, r in refused.items() if day - r['day'] >= (30 if r['how'] in ('money', 'later') else REFUSED) or r['how'] in ('money', 'later') and world.spendable >= r.get('need', 0) and r.get('payback', 0) <= limit]: del refused[k]  # its turn has come: ask again at once
+    for k in [k for k, r in refused.items() if day - r['day'] >= rest(g, k) or r['how'] in ('money', 'later') and world.spendable >= r.get('need', 0) and r.get('payback', 0) <= limit]: del refused[k]  # its turn has come: ask again at once
     for r in refused.values():
         if limit and r.get('need', math.inf) <= world.spendable and r['payback'] > limit and not r.get('told'): r['told'] = True; w.log(f"{r['a']} joins its main line later: it pays back in {r['payback']:.1f} years, something else in {limit:.1f}")
     rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), .5 * world.most_loan)
@@ -437,6 +442,7 @@ def join(c, state, limit=math.inf):
                 if best is None or o.offer.worth > best[0].offer.worth: best = o, m
                 continue
             how = 'money' if pays or not o and 'not enough money' in why else 'poor' if o else 'no way'; refused[key(i)] = {'day': day, 'how': how, 'why': why}
+            if how == 'no way': g.setdefault('times', {})[key(i)] = g.get('times', {}).get(key(i), 0) + 1
             if pays: least = min(pays, key=lambda x: x.need); refused[key(i)] |= needs(least, near[i][0], m); why += f". {least.need:,.0f} is needed, there is {world.spendable:,.0f}"
             w.log(f"{near[i][0]['name']} does not join {m['a']} - {m['b']} now: {why}")
     if not best: laid = second_lane(c, world, state, refused, day, taken, limit); save(g); return laid
