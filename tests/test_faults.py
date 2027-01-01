@@ -59,6 +59,13 @@ class Find(unittest.TestCase):
         self.assertEqual(worlds.stranded([q | {'empty': True}, q | {'id': 2}]), set())
 
 
+class Lay(unittest.TestCase):
+    def test_a_depot_that_lies_there_is_ready(self):
+        """The game allows the same depot once more, for nothing."""
+        built = []; c = NS(cmd=lambda name, args, test=True: {'ok': True, 'cost': 0 if built else 600}); b = NS(_post=lambda q: built.append(q) or {'ok': True}, _sleep=lambda s: self.fail('it waits for what is there'))
+        self.assertIsNone(faults._lay(c, b, 'depot', {'tile': [1, 1]})); self.assertEqual(len(built), 1)
+
+
 class Month(unittest.TestCase):
     def test_once_a_month_and_each_fault_is_told_once(self):
         faults.STATE.unlink(missing_ok=True); s = {'year': 2100, 'month': 1, 'map': [60, 60]}; told = []; now = {'a': 'one', 'b': 'two'}

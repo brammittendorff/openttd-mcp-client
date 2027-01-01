@@ -52,7 +52,7 @@ def _lay(c, b, name, args):
     r = b._post({'name': name, 'args': args})
     if not r.get('ok'): return str(r.get('error'))
     end = time.monotonic() + SLOW
-    while c.cmd(name, args, test=True).get('ok'):
+    while (q := c.cmd(name, args, test=True)).get('ok') and q.get('cost', 0) > 0:  # the same depot once more is allowed, and free
         if time.monotonic() > end: raise Halt('slow', f'the server is slow to build a {name}')
         b._sleep(.05)
 
