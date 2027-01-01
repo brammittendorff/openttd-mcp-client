@@ -157,7 +157,7 @@ def plan(c, world, state, cargo, say):
     """Groups for all lines of a cargo; the lines that found no place are tried once more among themselves."""
     lines, out = [], []
     for q in state['lines']:
-        if q['cargo'] != cargo or isinstance(q['src'], str) or q['state'] in ('given up', 'moved', 'moving', 'parked', 'closing') or q.get('hook') and not alone(state, q): continue
+        if q['cargo'] != cargo or isinstance(q['src'], str) or q['state'] in ('given up', 'moved', 'moving', 'parked', 'closing', 'ending') or q.get('hook') and not alone(state, q): continue
         if any(o is not q and o['src'] == q['src'] and o['cargo'] == cargo and o['state'] == 'running' and o['id'] < q['id'] for o in state['lines']): say(f"{q['a']} - {q['b']} is left out: this source has another line"); continue
         if why := fit(world, q): say(f"{q['a']} - {q['b']} is left out now: {why}")
         else: lines.append(q)

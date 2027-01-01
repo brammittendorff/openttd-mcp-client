@@ -442,6 +442,7 @@ def survey(c, world, count, say):
     finally: background = False
 
 
+LEFT = 200  # units a month that nobody collects: from here on the log tells why a rich company builds no line for them
 HEAP, LINES = 1500, 3  # so much at a station gives the lowest rating for waiting cargo; and the most lines for one cargo of a source
 
 
@@ -450,7 +451,7 @@ def crowded(world, lines):
     if not swims(world): return set()
     here, goods, today, mine = world.places(), {s['id']: s['cargo'] for s in world.stations}, day_of(world.status), collections.defaultdict(list)
     for q in lines:
-        if q['state'] not in ('given up', 'moved', 'closing') and not isinstance(q['src'], str): mine[q['src'], q['cargo']].append(q)
+        if q['state'] not in ('given up', 'moved', 'closing', 'ending') and not isinstance(q['src'], str): mine[q['src'], q['cargo']].append(q)
     def full(q):
         made = world.usual(here[q['src']], q['cargo']) if here[q['src']].get('turns') else next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0); g = next((g for g in goods.get((q.get('stations') or [None])[0], []) if g[0] == q['cargo']), None)
         return (q['state'] == 'running' and not q.get('trouble') and not q.get('settle') and today - q.get('added', 0) > 2 * 365 and world.status['year'] - (q.get('started') or [0])[0] > 2
@@ -470,7 +471,7 @@ def tell_crowded(world, more, rows, say):
     here = world.places(); names = {here[s]['name']: world.cargos[g]['name'] for s, g in more}
     def log(name, text):
         known = re.sub(r'\d+', '', text)
-        if known not in _heaps.setdefault(name, set()): _heaps[name].add(known); w.log(f'Second line for {name}: {text}')
+        if known not in _heaps.setdefault(name, set()): _heaps[name].add(known); w.log(f'New line for {name}: {text}')
     for (s, g) in more:
         n = sum(r[2]['id'] == s and r[1] == g for r, _ in rows); log(here[s]['name'], f'{n} routes to look at') if not n or here[s]['name'] not in _heaps else None
     def both(text):
@@ -486,7 +487,8 @@ def _survey(c, world, count, say):
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
-    say = tell_crowded(world, more, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
+    left = {(i['id'], g) for g, i, _, made in world.routes() if made >= LEFT} - served if flush(world) else set()  # nobody collects it: the log must say why
+    say = tell_crowded(world, more | left, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
     if background:  # the best few destinations of every source: planning them all would take hours. One that could not be built does not take the place of the next best

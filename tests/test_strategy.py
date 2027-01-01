@@ -924,7 +924,7 @@ class Crowded(unittest.TestCase):
         with mock.patch.object(strategy.w, "log", lambda *a: told.append(" ".join(map(str, a)))):
             for n in (1, 2):
                 say = strategy.tell_crowded(w, {(7, 5)}, [], said.append); say(f"  Goods: Works ({n} a month) - Town: no land"); say("  Coal: Mine (3 a month) - Plant: no land")
-        self.assertEqual(len(said), 4); self.assertEqual(told, ["Second line for Works: 0 routes to look at", "Second line for Works: Goods: Works (1 a month) - Town: no land"])
+        self.assertEqual(len(said), 4); self.assertEqual(told, ["New line for Works: 0 routes to look at", "New line for Works: Goods: Works (1 a month) - Town: no land"])
 
     def test_only_where_a_heap_stays_with_idle_money(self):
         self.assertEqual(self.ask(), {(7, 5)}); self.assertEqual(self.ask(lines=2), {(7, 5)}); self.assertEqual(self.ask(lines=3), set())

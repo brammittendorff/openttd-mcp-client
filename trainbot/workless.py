@@ -138,7 +138,7 @@ def find(m, V, state, tick):
     for i, v in V.items():
         q = lines.get(tuple(v['stops']))
         if not v['stopped'] or not v['in_depot'] or i in known or q is None or str(i) in seen or v['orders'] < 2: continue
-        if q['id'] in busy or q.get('adding') or q.get('settle') or q['state'] in ('building', 'waiting', 'moving', 'closing'): continue
+        if q['id'] in busy or q.get('adding') or q.get('settle') or q['state'] in ('building', 'waiting', 'moving', 'closing', 'ending'): continue
         if q['state'] in ('moved', 'parked') and q['id'] in done: m['parked'][str(i)] = {'line': q['id'], 'since': tick, 'order': None, 'stops': v['stops'], 'ids': sorted(V), 'why': 'moved'}; continue
         if (p := m['trains'].get(str(i), {})) and p.get('drove'): seen[str(i)] = tick; w.log(f"jam: train {i} was stopped in the depot at {tuple(v['tile'])}, and not by me, so it stays there"); continue
         ask.append(i)

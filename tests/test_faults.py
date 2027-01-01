@@ -66,6 +66,28 @@ class Lay(unittest.TestCase):
         self.assertIsNone(faults._lay(c, b, 'depot', {'tile': [1, 1]})); self.assertEqual(len(built), 1)
 
 
+class End(unittest.TestCase):
+    Q = {'id': 1, 'a': 'Farm', 'b': 'Factory', 'state': 'running', 'stations': [1, 2], 'per_train': [[2098, 5, -2000], [2099, 5, -2071]]}
+    def test_only_what_earns_nothing_or_has_closed(self):
+        w = NS(status={'year': 2100}); no = lambda **k: self.assertIsNone(faults.hopeless(self.Q | k, w))
+        self.assertIn('two years', faults.hopeless(self.Q, w)); self.assertIn('closed', faults.hopeless(self.Q | {'per_train': [], 'trouble': 'Farm has closed'}, w))
+        no(per_train=[[2099, 5, -2071]]); no(per_train=[[2098, 5, -2000], [2099, 5, 10]]); no(per_train=[[2090, 5, -1], [2091, 5, -1]]); no(hook='x'); no(trouble='Factory does not accept Grain any more', per_train=[])
+
+    def test_trains_are_sold_in_the_depot_and_then_the_source_is_free(self):
+        q = dict(self.Q); state = {'lines': [q]}; fleet = [{'id': i, 'primary': True, 'stops': [1, 2], 'crashed': False, 'stopped': i == 7, 'in_depot': i == 7, 'to_depot': False} for i in (7, 8)] + [{'id': 9, 'primary': True, 'stops': [1, 3], 'crashed': False, 'stopped': True, 'in_depot': True, 'to_depot': False}]
+        sent = []; m = faults.load()
+        def post(cmd):
+            sent.append((cmd['name'], cmd['args']['vehicle']))
+            if cmd['name'] == 'sell': fleet[:] = [v for v in fleet if v['id'] != cmd['args']['vehicle']]
+            return {'ok': True}
+        c = NS(vehicles=lambda: list(fleet)); w = NS(status={'year': 2100}, trains=fleet)
+        with mock.patch.object(renewal, '_crew', lambda *a: NS(_post=post)), mock.patch.object(renewal, 'load', lambda: {'jobs': []}), mock.patch.object(strategy, 'save', lambda s: None):
+            faults.end(c, state, m, w); self.assertEqual(sent, [('sell', 7), ('to_depot', 8)]); self.assertEqual(q['state'], 'ending')
+            next(v for v in fleet if v['id'] == 8).update(stopped=True, in_depot=True); faults.end(c, state, m); faults.end(c, state, m)
+        self.assertEqual(q['state'], 'given up'); self.assertEqual(m['ending'], {}); self.assertEqual([v['id'] for v in fleet], [9])  # the other line keeps its train
+        faults.STATE.unlink(missing_ok=True)
+
+
 class Month(unittest.TestCase):
     def test_once_a_month_and_each_fault_is_told_once(self):
         faults.STATE.unlink(missing_ok=True); s = {'year': 2100, 'month': 1, 'map': [60, 60]}; told = []; now = {'a': 'one', 'b': 'two'}

@@ -3,6 +3,7 @@
 step(c, state)  makes the list (data/faults.json, also shown on the live map), and repairs what nothing else does:
   - a line that cannot get the best rails because there is no depot near its destination gets one. Single-track lines never had it;
   - a single track on which trains wait for each other gets its second track, one line a month;
+  - a line that earned nothing for two whole years, or whose source has closed, is ended: its trains are sold and its source is free for a new line;
   - trains that lost the depot visit in their orders get it back, because new rails need it.
 Every new fault and every one that is over is logged once.
 """
@@ -25,7 +26,7 @@ LOW = 70         # per cent: a station below it is a fault
 SLOW = 10        # seconds the server gets to carry out one command
 
 
-def load(): return {'looked': None, 'list': {}, 'tried': {}} | (json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {})
+def load(): return {'looked': None, 'list': {}, 'tried': {}, 'ending': {}} | (json.loads(STATE.read_text(encoding='utf-8')) if STATE.exists() else {})
 def save(m): tmp = STATE.with_suffix('.tmp'); tmp.write_text(json.dumps(m, default=w.plain), encoding='utf-8'); tmp.replace(STATE)
 
 
@@ -123,6 +124,33 @@ def lane(c, world, state, memory):
         q.pop('no_double', None); q.update(state='building', doubling=True, lane_worth=0, double=True, trains=len(strategy.trains_of(world, q)), added=today); strategy.save(state); strategy.build(c, q, state); return
 
 
+def hopeless(q, world):
+    """Why a line with trains has to end, or None. A branch of a main line is ended by gather.py."""
+    if q['state'] != 'running' or q.get('hook') or not q.get('stations') or q.get('settle') or q.get('adding'): return None
+    if 'has closed' in q.get('trouble', ''): return q['trouble']
+    years = [r for r in q.get('per_train', []) if r[0] > world.status['year'] - 4][-2:]
+    if len(years) == 2 and all(r[1] and r[2] <= 0 for r in years): return 'its trains earned nothing for two years'
+
+
+def end(c, state, memory, world=None):
+    """Lines that have to end: call their trains in and sell each one that stands in a depot. world: also look for new ones. True when something was done."""
+    did, sharing = False, lambda q: any(o is not q and o['state'] == 'running' and o.get('stations') == q['stations'] for o in state['lines'])
+    if world:
+        busy = {i for j in renewal.load()['jobs'] for i in j['lines']}
+        for q in state['lines']:
+            if q['id'] in busy or not (why := hopeless(q, world)) or sharing(q) or not strategy.trains_of(world, q): continue
+            memory['ending'][str(q['id'])] = why; q['state'] = 'ending'; strategy.save(state); save(memory); did = True; w.log(f"fault: {q['a']} - {q['b']} ends: {why}. Its trains are sold, and {q['a']} is free for a new line")
+    for i, why in list(memory['ending'].items()):
+        q = next((q for q in state['lines'] if str(q['id']) == i), None); mine = [v for v in c.vehicles() if q and v['primary'] and v['stops'] == q['stations'] and not v['crashed']]; b = renewal._crew(c, 0, 0)
+        for v in mine:
+            if v['stopped'] and v['in_depot']: did |= bool(b._post({'name': 'sell', 'args': {'vehicle': v['id']}}).get('ok'))
+            elif not v['to_depot'] and not v['stopped']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})
+        if mine: continue
+        if q: q.update(state='given up', reason=why); strategy.save(state); w.log(f"fault: {q['a']} - {q['b']} has ended, all its trains are sold")
+        del memory['ending'][i]; save(memory); did = True
+    return did
+
+
 def find(world, state, rails):
     """{key: text} of everything that is wrong now."""
     out, lines = {}, {q['id']: q for q in state['lines']}; real = {i: len(strategy.trains_of(world, q)) for i, q in lines.items() if q['state'] == 'running' and q.get('stations')}
@@ -146,6 +174,7 @@ def find(world, state, rails):
 def step(c, state):
     if config.STOP.exists() or (s := c.status()).get('paused'): return False
     memory = load(); now = [s['year'], s['month']]
+    if memory['ending']: end(c, state, memory)
     if memory['looked'] == now: return False
     world = World(c); rails = None
     if strategy.renews(state) and (strategy.swims(world) or strategy.flush(world)): rails = old_rails(c, world, state, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])))
@@ -153,5 +182,6 @@ def step(c, state):
     for k in found.keys() - before.keys(): w.log('fault:', found[k])
     for k in before.keys() - found.keys(): w.log('fault solved:', before[k]['text'])
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
+    if strategy.renews(state): end(c, state, memory, world)
     if rails is not None: lane(c, world, state, memory)
     return True

@@ -588,7 +588,7 @@ def step(c, state):
     s = c.status()
     if not s.get('in_game') or s.get('company') != config.COMPANY or s.get('paused') or (s.get('networking') and s.get('server_address') != config.SERVER): return []
     m, tick = memory(s), s['tick']
-    every = state; state = {**state, 'lines': [q for q in state['lines'] if q['state'] not in ('moving', 'moved', 'parked')]}  # move.py looks after those
+    every = state; state = {**state, 'lines': [q for q in state['lines'] if q['state'] not in ('moving', 'moved', 'parked', 'ending')]}  # move.py and faults.py look after those
     if 0 <= tick - m['tick'] < LOOK * DAY:
         if m.get('held') or any(b['on'] for b in m.get('spacing', {}).values()):  # trains leave between two looks
             V = {v['id']: v for v in c.vehicles() if v['primary']}; follow(m, V)
