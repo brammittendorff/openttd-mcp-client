@@ -805,6 +805,19 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(len(strategy.load()["lines"]), 1); self.assertGreater(memory["short"], 0)
         g.money = 300_000; strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertEqual(strategy.load()["lines"][-1]["a"], "Good mine")
 
+    def test_a_source_is_not_used_up_by_a_tiny_line(self):
+        works = [industry(0, "Mine", (10, 10), [(1, 160, 0)]), industry(1, "Near", (32, 20), takes=[1]), industry(2, "Far", (140, 130), takes=[1])]
+        w_ = world.World(Island(industries=works, money=400_000)); near, far = (w_.places()[i] for i in (1, 2)); mine = w_.places()[0]
+        self.assertTrue(strategy.wasted(w_, 1, mine, near, 160)); self.assertFalse(strategy.wasted(w_, 1, mine, far, 160))
+        self.assertEqual({r[3]["name"] for r in strategy.rough(w_, 600, 0, [4])}, {"Far"})
+        alone = world.World(Island(industries=works[:2], money=400_000)); self.assertEqual({r[3]["name"] for r in strategy.rough(alone, 600, 0, [4])}, {"Near"})  # a short line is better than none
+
+    def test_leaving_the_shared_destination_is_only_for_something_clearly_better(self):
+        old = strategy.load; self.addCleanup(setattr, strategy, "load", old); strategy.load = lambda: {"lines": [], "goals": {"1": [5]}}
+        mine = industry(0, "Mine", (0, 0), [(1, 100, 0)]); net = {5: 41_000, 6: 79_000, 7: 12_000}
+        rows = [((1, 1, mine, industry(i, str(i), (50, 50), takes=[1]), 100, types.SimpleNamespace(net=n)), 0) for i, n in net.items()]
+        self.assertEqual([r[0][3]["id"] for r in strategy.one_goal(None, rows, self.said.append)], [6])
+
     def test_a_saving_goal_stays_what_it_was(self):
         self.apart()
         g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
@@ -855,7 +868,7 @@ class FirstLine(unittest.TestCase):
             for _ in range(n): asked.clear(); strategy.survey(g, w_, 9, self.said.append); out.append(max(asked))
             return out
         strategy.rough, strategy.priced, strategy.PLACES = lambda *a: rows, priced, 2
-        try: self.assertEqual(looks({}, 3), [3, 5, 6]); self.assertEqual(looks({'0': [5]}, 3), [3, 6, 5])  # and to the shared one when nothing clearly better is left
+        try: self.assertEqual(looks({}, 3), [3, 5, 6]); self.assertEqual(looks({'0': [5]}, 3), [3, 4, 5])  # and to the shared one when nothing clearly better is left
         finally: strategy.rough, strategy.priced, strategy.PLACES = old
 
     def test_a_full_destination_gets_a_second_one(self):

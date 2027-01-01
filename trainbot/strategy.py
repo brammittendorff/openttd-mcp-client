@@ -240,17 +240,28 @@ def sensible(world, far):
     return 2 * (full_length(world) + 5) <= far <= 365 * .75 * economy.TILES_A_DAY * fast
 
 
+WASTE = .25  # a source has one line for each cargo: one that earns less than this part of what a farther place would pay uses it up for too little
+
+
+def wasted(world, cargo, i, j, amount):
+    """Whether this place lies so near that the source is worth far more elsewhere. Money for the longer line comes later; until then other sources go first."""
+    if is_town(i) or j['id'] in load().get('goals', {}).get(str(cargo), []): return False
+    best = world.__dict__.setdefault('_best', {}); key = cargo, i['id']
+    if key not in best: best[key] = max((quick(world, cargo, 100, d) for p in world.places().values() if p is not i and cargo in p['accepts'] and sensible(world, d := apart(i, p))), default=0)
+    return quick(world, cargo, 100, apart(i, j)) < WASTE * best[key]
+
+
 def rough(world, price, railtype, platforms, served=()):
     """Every freight route with the best offer on estimated costs, best first."""
-    out = []
+    out, near = [], []
     for cargo, i, j, amount in [*world.routes(), *world.town_routes(served)]:
         far = apart(i, j)
         if not sensible(world, far): continue
         if i['other_stations']: amount *= .5  # shared with somebody else's station
         tiles = far * 1.1; cost = lambda double: price * (tiles * (2.6 if double else 1.35) + 90)
         o = economy.best(o for n in platforms for o in economy.offers(world, railtype, cargo, amount, far, tiles, cost, n, both=is_town(i), bonus=beyond(world, cargo, i, j, amount)))
-        if o and o.net > 0: out.append((o.score + o.bonus / (o.capital + max(world.spendable, 1) / 4), cargo, i, j, amount, o))
-    return sorted(out, key=lambda r: -r[0])
+        if o and o.net > 0: (near if wasted(world, cargo, i, j, amount) else out).append((o.score + o.bonus / (o.capital + max(world.spendable, 1) / 4), cargo, i, j, amount, o))
+    return sorted(out or near, key=lambda r: -r[0])
 
 
 class Later(Exception):
@@ -504,7 +515,7 @@ def one_goal(world, rows, say):
         best, here = max([r for r in mine if not hopeless(r)], key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
         if here >= .7 * best[0][5].net: out += shared; continue
         say(f"  {best[0][2]['name']} does not go to the shared destination: there it would earn " + (f'about {here:,.0f} a year' if shared else 'nothing')
-            + f", at {best[0][3]['name']} about {best[0][5].net:,.0f}."); out += [r for r in mine if r not in shared]
+            + f", at {best[0][3]['name']} about {best[0][5].net:,.0f}."); out += [r for r in mine if r not in shared and here < .7 * r[0][5].net]  # only what is clearly better, not just any other place
     return out
 
 
