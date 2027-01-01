@@ -7,6 +7,7 @@ step(c, state)  makes the list (data/faults.json, also shown on the live map), a
   - where a product gets no line because no land is flat, land beside the industry is levelled, one place a month;
   - the most trains a branch may have was worked out when it was built, with the trains of that time: it grows while nobody waits;
   - when a main line is full and a heap stays, the old line that moved to it runs again beside it, to its own destination;
+  - stations where trains wait because they leave the way they came in are listed; stations.py gives them a separate way in and out;
   - trains that lost the depot visit in their orders get it back, because new rails need it.
 Every new fault and every one that is over is logged once.
 """
@@ -307,6 +308,18 @@ def reopen(c, state, world, memory):
         w.log(f"fault: the line {now['a']} - {now['b']} is full and a heap stays, so the old line to {q['b']} runs again beside it"); return q
 
 
+def dead_ends(c, state, world):
+    """{key: text} of the stations where trains leave the way they came and wait for it. stations.py gives them a separate way in and out as soon as there is room."""
+    out, notes = {}, stations.notes()
+    for sid, (q, which, plan) in stations.places(state).items():
+        i = plan['stations'][which]; m = notes.get(str(sid), {}).get('meter') or {}
+        if i.get('kind') == 'through' or m.get('arrived', 0) < 5 or (wait := m['waited'] / stations.DAY / m['arrived']) < QUEUE: continue
+        try: shape = stations.design(c, plan, which); why = 'it gets a separate way in and out' if shape['kind'] == 'through' else 'there is no room yet for a separate way in and out'
+        except stations.NoRoom as e: why = f'there is no room for a separate way in and out: {e}'
+        out[f'dead end {sid}'] = f"{i['town']}: trains wait {wait:.0f} days, because they leave the way they came in; {why}"
+    return out
+
+
 def find(world, state, rails):
     """{key: text} of everything that is wrong now."""
     out, lines = {}, {q['id']: q for q in state['lines']}; real = {i: len(strategy.trains_of(world, q)) for i, q in lines.items() if q['state'] == 'running' and q.get('stations')}
@@ -334,7 +347,7 @@ def step(c, state):
     if memory['looked'] == now: return False
     world = World(c); rails = None
     if strategy.renews(state) and (strategy.swims(world) or strategy.flush(world)): rails = old_rails(c, world, state, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])))
-    found, before = find(world, state, rails or {}) | queues(c, state, world), memory['list']
+    found, before = find(world, state, rails or {}) | queues(c, state, world) | dead_ends(c, state, world), memory['list']
     for k in found.keys() - before.keys(): w.log('fault:', found[k])
     for k in before.keys() - found.keys(): w.log('fault solved:', before[k]['text'])
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)

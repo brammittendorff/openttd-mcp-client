@@ -239,6 +239,21 @@ class Rebuild(unittest.TestCase):
                 self.assertGreater(checked, 50)
                 self.assertEqual(rows_reached(game, place, range(lo, hi + 1)), set(range(lo, hi + 1)))
 
+    def test_dead_ends_become_a_way_through_without_trapping_a_train(self):
+        """The platforms stay, the points before them that trains used backwards go, and after every command each platform has a way back to the line."""
+        for exit in range(4):
+            for lo, hi in ((0, 2), (0, 3), (-1, 1), (-1, 2), (-2, 1), (-2, 3)):
+                with self.subTest(exit=exit, rows=(lo, hi)):
+                    game = Yard(exit); rows = list(range(lo, hi + 1)); job = st.plan_stage(game, game.plan, 1, shape(lo, hi, 3, kind="ends"), 0); st.build_stage(crew(game), game.plan, job)
+                    plan = game.plan | {"stations": [game.plan["stations"][0], job["after"]]}; new = st.design(game, plan, 1, 7)
+                    self.assertEqual(new["kind"], "through"); self.assertEqual(new["stages"][0], rows); self.assertEqual(st.next_stage(job["after"], new), 0)
+                    job = st.plan_stage(game, plan, 1, new, 0); place = st.Place(job["after"]); real, seen = game.apply, []
+                    def look():
+                        for v in rows_reached(game, place, rows): seen.append(v); self.assertTrue(can_leave(game, place, v), (exit, lo, hi, v))
+                    game.apply = lambda *a: (real(*a), look()); st.build_stage(crew(game), plan, job); game.apply = real
+                    self.assertGreater(len(seen), 20); self.assertEqual(rows_reached(game, place, rows), set(rows)); self.assertEqual(st.cut_off(game, job["after"]), [])
+                    for v in rows: self.assertNotIn((place.at(6, 1), exit, exit), follow(game, place.at(-1, v), exit), "no train may leave over the way in")
+
     def lines(self, game):
         (config.DATA / "line_1.json").write_text(json.dumps(game.plan))
         (config.DATA / "mainline_1.json").write_text(json.dumps({"stations": game.plan["stations"]}))

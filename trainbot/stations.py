@@ -177,7 +177,7 @@ def price(c, steps, unit):
 
 def candidates(c, info, land, sid, spread, longest):
     """Largest shapes that fit, best first: (kind, length, lowest row, highest row, corners to level)."""
-    place, h = Place(info), land[tuple(info['tile'])][8]; own = {place.at(u, v) for u in range(0, 7) for v in (0, 1)} | set(place.platform_tiles()) | {place.at(4, 2)}
+    place, h = Place(info), land[tuple(info['tile'])][8]; own = {place.at(u, v) for u in range(0, 7) for v in (0, 1)} | set(place.platform_tiles()) | {place.at(4, 2)} | dead_ends(info, place)
     st = next(s for s in c.stations() if s['id'] == sid); out = []
     def fits(kind, L, lo, hi):
         new = footprint(kind, place, L, range(lo, hi + 1), hi) - own
@@ -186,8 +186,8 @@ def candidates(c, info, land, sid, spread, longest):
         t = [place.at(u, v) for u in (-L, -1) for v in (lo, hi)] + [tuple(st['tile']), (st['tile'][0] + st['w'] - 1, st['tile'][1] + st['h'] - 1), *map(tuple, st.get('feet', []))]
         if any(max(p[k] for p in t) - min(p[k] for p in t) >= spread for k in (0, 1)): raise NoRoom('larger than the server allows a station to spread')
         return levelling(land, new, h)[1]
-    why = None
-    for kind, shapes in (('through', [(lo, hi) for n in range(MOST, 1, -1) for hi in range(1, n) for lo in [hi + 1 - n]]), ('ends', [(-2, 3), (-2, 2), (-1, 3), (-1, 2), (-2, 1), (0, 3), (-1, 1), (0, 2)])):
+    why = None; through = [(lo, hi) for n in range(MOST, len(place.rows) - 1, -1) for hi in range(1, n) for lo in [hi + 1 - n] if lo <= min(place.rows) and hi >= max(place.rows)]
+    for kind, shapes in (('through', through), ('ends', [] if info.get('kind') else [(-2, 3), (-2, 2), (-1, 3), (-1, 2), (-2, 1), (0, 3), (-1, 1), (0, 2)])):  # dead ends may become a way through, never other dead ends
         for L in range(min(longest, spread), info['length'] - 1, -1):
             for lo, hi in shapes:
                 try: out.append((kind, L, lo, hi, fits(kind, L, lo, hi)))
@@ -196,18 +196,38 @@ def candidates(c, info, land, sid, spread, longest):
     raise why or NoRoom('no shape fits')
 
 
+def dead_ends(info, place):
+    """Tiles of the points before dead-end platforms that stand already."""
+    return {place.at(*q[0]) for q in pieces_ends(place.rows)['way in']} if info.get('kind') == 'ends' else set()
+
+
+def next_stage(info, shape):
+    """The first stage that is not there yet. Dead ends that get a way through start with its first stage."""
+    return info['stage'] + 1 if info.get('kind') == shape['kind'] else 0
+
+
+def old_way(place, info, parts):
+    """What only a train that leaves backwards needs, as (tile, in, out); what comes first, up to the count, cuts every way back."""
+    if info.get('kind') != 'ends': return OLD_WAY, 2
+    keep = {(t, place.track(a, b)) for p in parts.values() for t, a, b, _ in p} | {(t, place.track(a, b)) for t, a, b, _ in THROAT}; cut = OLD_WAY[:2]
+    mine = [(t, a, b) for t, a, b, _ in pieces_ends(place.rows)['way in'] if (t, place.track(a, b)) not in keep]
+    first = [q for q in mine if q[0] == (2, 1)]  # the outer row goes around the two pieces that cut the others
+    return [*cut, *first, *OLD_WAY[2:], *(q for q in mine if q not in first)], 2 + len(first)
+
+
 def design(c, plan, which, longest=None, land=None):
     """The largest station that fits here, with its stages. Changes nothing. Raises NoRoom with the reason."""
     info, s = plan['stations'][which], c.status(); limits = s['limits']; longest = longest or limits['train_length']
     place = Place(info); land = land or Land(c, place); t = land[tuple(info['tile'])]
     if t[0] >> 4 != planner.STATION or t[2] not in {q['id'] for q in c.stations()}: raise NoRoom('our station is not there')
     if info.get('front'): raise NoRoom('its points were moved, see front.py')
-    if info.get('kind'):  # built earlier: the shape is fixed
+    if info.get('kind') and (info['kind'] == 'through' or info['stage'] + 1 < len(info['stages'])):  # built earlier: the shape is fixed
         return {k: info[k] for k in ('kind', 'full_length', 'low', 'high', 'stages')}
     best = candidates(c, info, land, t[2], limits['station_spread'], longest)
     # Every platform less is worth it only when it saves a lot of levelling.
     kind, L, lo, hi, _ = min(best, key=lambda q: q[4] - 25 * (q[3] - q[2]))
-    order = order_of_rows(lo, hi); stages = [order[:n] for n in range(2 if kind == 'through' else 3, len(order) + 1) if n % 2 == 0 or n == len(order)]
+    order = place.rows + [v for v in order_of_rows(lo, hi) if v not in place.rows]; first = max(len(place.rows), 2 if kind == 'through' else 3)
+    stages = [order[:n] for n in range(first, len(order) + 1) if n % 2 == 0 or n in (first, len(order))]
     return {'kind': kind, 'full_length': L, 'low': lo, 'high': hi, 'stages': [sorted(q) for q in stages]}
 
 
@@ -218,7 +238,8 @@ def plan_stage(c, plan, which, shape, stage, land=None):
     line = f"station_{'ab'[which]}"; have = {place.at(u, v) for u in range(-place.length, 0) for v in place.rows}; phases = []
     parts = pieces_through(L, rows, end) if shape['kind'] == 'through' else pieces_ends(rows)
     old = {t for t in (place.at(u, v) for u in range(0, 7) for v in (0, 1))} | {place.at(4, 2)} | have
-    if place.rows != [0, 1] or info.get('kind'): old |= footprint(shape['kind'], place, L, place.rows, end)
+    if info.get('kind') not in (None, shape['kind']): old |= dead_ends(info, place)
+    elif place.rows != [0, 1] or info.get('kind'): old |= footprint(shape['kind'], place, L, place.rows, end)
     new = footprint(shape['kind'], place, L, rows, end) - old
     for t in new:
         if not land.free(t): raise NoRoom(f'{t} is not free')
@@ -231,7 +252,8 @@ def plan_stage(c, plan, which, shape, stage, land=None):
     phases.append(('platforms', blocks))
     phases += [(k, place.steps(v, rt, line)) for k, v in parts.items()]
     if shape['kind'] == 'through':
-        phases.append(('old way out', [{'name': 'remove_track', 'args': {'tile': list(place.at(*t)), 'track': place.track(a, b)}, 'line': line} for t, a, b in OLD_WAY]))
+        away, cut = old_way(place, info, parts)
+        phases.append(('old way out', [{'name': 'remove_track', 'args': {'tile': list(place.at(*t)), 'track': place.track(a, b)}, 'line': line, 'cut': n < cut} for n, (t, a, b) in enumerate(away)]))
     gate, known, after = entry_depot(c, plan, which, info | {'kind': shape['kind'], 'full_length': L, 'high': end, 'stages': shape['stages'], 'rows': place.rows}, land) if shape['kind'] == 'through' else ([], [], info)
     phases.insert(-1, ('entry depot', gate))
     phases.append(('close signals', close_signals(c, plan, which, {tuple(q['args']['tile']) for q in gate})))
@@ -358,7 +380,7 @@ def close_old_way(b, place, steps, patience=240):
     todo = [s for s in steps if not b.exists(s)]
     if not todo: return
     if b.dry_run: raise Halt('refused', 'dry run')
-    cut, rest = steps[:2], steps[2:]; end = time.monotonic() + patience
+    cut = [s for n, s in enumerate(steps) if s.get('cut', n < 2)]; rest = [s for s in steps if s not in cut]; end = time.monotonic() + patience
     while True:
         b._check_stop()
         if time.monotonic() > end: raise Halt('failed', 'the station never had a quiet moment; the next run tries again')
@@ -560,8 +582,9 @@ def status(c, state, more=0, world=None):
         other = 'second destination' if which == 1 else 'second loading station'; need = (use['month'] + more * 30.4 / trip) / WARN
         try:
             shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
-            for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])):
-                if len(shape['stages'][i]) > OFFERED and use['speed'] < FAST: break
+            turns = info.get('kind') == 'ends' and shape['kind'] == 'through'  # trains no longer meet on the points before the platforms
+            for i in range(next_stage(info, shape), len(shape['stages'])):
+                if len(shape['stages'][i]) > OFFERED and use['speed'] < FAST and not (turns and i == 0): break
                 can = capacity(shape['kind'], len(shape['stages'][i]), use['tiles'], use['speed'])
                 if can < use['can'] * 1.1: continue
                 job = plan_stage(c, plan, which, shape, i); room = max(0, int((can * WARN - use['month']) * trip / 30.4))
@@ -574,7 +597,7 @@ def status(c, state, more=0, world=None):
             if best is None and soon < WARN: pass
             elif best is None: row.update(advice=other, reason=why + '. More platforms would not help, the track to the entry is the limit')
             elif soon < WARN and (best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK): row['reason'] += '. A separate way in and out does not pay yet: it makes every trip longer'
-            elif best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK: row.update(advice=other, reason=why + f". Enlarging for {best['price']:,} would take too long to pay back")
+            elif (best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK) and not (turns and best['price'] <= world.spendable / 100): row.update(advice=other, reason=why + f". Enlarging for {best['price']:,} would take too long to pay back")
             else:
                 a = best['job']['after']
                 row.update(best, advice='enlarge', reason=why + f". {a['platforms']} platforms of {a['length']} tiles" + (' with a separate way in and out' if a['kind'] == 'through' else '') + f" handle {best['will']}")
@@ -597,7 +620,7 @@ def room(plan, trip, tiles=3, speed=112):
 def prices(c, plan, which):
     """Every stage of a station with its price from today's situation and the trains a month it handles (3-tile, 7-tile)."""
     shape = design(c, plan, which); info = plan['stations'][which]; out = []
-    for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])):
+    for i in range(next_stage(info, shape), len(shape['stages'])):
         job = plan_stage(c, plan, which, shape, i); n = len(shape['stages'][i])
         out.append({'stage': i, 'platforms': n, 'length': shape['full_length'], 'kind': shape['kind'], 'price': job['price'], 'month': [round(capacity(shape['kind'], n, t), 1) for t in (3, 7)]})
     return out
