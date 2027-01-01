@@ -175,10 +175,34 @@ class Reopen(unittest.TestCase):
 class Month(unittest.TestCase):
     def test_once_a_month_and_each_fault_is_told_once(self):
         faults.STATE.unlink(missing_ok=True); s = {'year': 2100, 'month': 1, 'map': [60, 60]}; told = []; now = {'a': 'one', 'b': 'two'}
-        with mock.patch.object(faults, 'World', lambda c: None), mock.patch.object(strategy, 'renews', lambda s: False), mock.patch.object(faults, 'room', lambda *a: []), mock.patch.object(faults, 'reopen', lambda *a: None), mock.patch.object(faults, 'find', lambda *a: dict(now)), mock.patch.object(faults.w, 'log', lambda *a: told.append(' '.join(map(str, a)))):
-            c = NS(status=lambda: s); self.assertTrue(faults.step(c, {'lines': []})); self.assertFalse(faults.step(c, {'lines': []})); self.assertEqual(sorted(told), ['fault: one', 'fault: two'])
+        with mock.patch.object(faults, 'World', lambda c: None), mock.patch.object(strategy, 'renews', lambda s: False), mock.patch.object(faults, 'room', lambda *a: []), mock.patch.object(faults, 'idle_mines', lambda *a: {}), mock.patch.object(faults, 'corners', lambda *a: {}), mock.patch.object(planner, 'grid_from_bridge', lambda *a: None), mock.patch.object(faults, 'reopen', lambda *a: None), mock.patch.object(faults, 'find', lambda *a: dict(now)), mock.patch.object(faults.w, 'log', lambda *a: told.append(' '.join(map(str, a)))):
+            c = NS(status=lambda: s, _exchange=None); self.assertTrue(faults.step(c, {'lines': []})); self.assertFalse(faults.step(c, {'lines': []})); self.assertEqual(sorted(told), ['fault: one', 'fault: two'])
             s['month'] = 2; now.pop('a'); faults.step(c, {'lines': []}); self.assertEqual(told[2:], ['fault solved: one']); self.assertEqual(faults.load()['list']['b']['since'], [2100, 1])
         faults.STATE.unlink()
+
+
+class Waiting(unittest.TestCase):
+    LINE = {'id': 1, 'a': 'Mine', 'b': 'Plant', 'state': 'running', 'stations': [2, 3], 'src': 9, 'cargo': 1}
+    def look(self, seen, **industry):
+        import ratings
+        w = NS(trains=[{'stops': [2, 3]}], industries=[{'id': 9, **industry}])
+        with mock.patch.object(ratings, 'notes', lambda: {'seen': {'2': seen}}): return faults.idle_mines(w, {'lines': [self.LINE]})
+
+    def test_a_mine_without_a_waiting_train_is_a_fault(self):
+        m = {'days': 90, 'loading': .2, 'rating': 64}; self.assertIn('20%', self.look(m)['no train waits 1']); self.assertEqual(self.look(m | {'loading': .9}), {})
+        self.assertEqual(self.look(m | {'days': 20}), {}); self.assertEqual(self.look(m | {'rating': 84}), {}); self.assertEqual(self.look(m, turns=True), {})
+
+
+class Corners(unittest.TestCase):
+    def test_the_speed_in_bends_is_that_of_the_game(self):
+        import tracks
+        v = tracks.curve_speed; self.assertIsNone(v([2] * 9)); self.assertIsNone(v([2, 2, 3, 3, 3, 3])); self.assertIsNone(v([2, 2, 3, 3, 2, 2]))  # one bend, or one to each side
+        self.assertEqual(v([2, 2, 3, 4, 4]), 88); self.assertEqual(v([2, 2, 4, 4]), 61); self.assertEqual(v([2, 3, 3, 3, 3, 4]), 232 - 81); self.assertLess(v([2, 3, 3, 4]), v([2, 3, 3, 3, 4]))
+
+    def test_a_tight_place_is_found_once_and_only_when_the_train_is_faster(self):
+        import tracks
+        t = lambda x, y, d, e: {'kind': 'track', 'tile': (x, y), 'd': d, 'e': e}
+        P = [t(x, 5, 2, 2) for x in range(10)] + [t(10, 5, 2, 1)] + [t(10, y, 1, 1) for y in range(6, 16)]; self.assertEqual([v for _, v in tracks.tight(P, 7, 112)], [88]); self.assertEqual(tracks.tight(P, 7, 64), [])
 
 
 class Queues(unittest.TestCase):

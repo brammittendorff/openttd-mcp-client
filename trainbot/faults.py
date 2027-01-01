@@ -7,6 +7,7 @@ step(c, state)  makes the list (data/faults.json, also shown on the live map), a
   - where a product gets no line because no land is flat, land beside the industry is levelled, one place a month;
   - the most trains a branch may have was worked out when it was built, with the trains of that time: it grows while nobody waits;
   - when a main line is full and a heap stays, the old line that moved to it runs again beside it, to its own destination;
+  - bends that slow trains down and mines where no train waits to load are listed; ratings.py buys the trains;
   - stations where trains wait because they leave the way they came in are listed; stations.py gives them a separate way in and out;
   - trains that lost the depot visit in their orders get it back, because new rails need it.
 Every new fault and every one that is over is logged once.
@@ -320,6 +321,32 @@ def dead_ends(c, state, world):
     return out
 
 
+def idle_mines(world, state):
+    """{key: text} of the mines, farms and forests where too often no train stands and loads: a waiting train keeps the rating up, and then the production grows."""
+    import ratings
+    out, seen, real = {}, ratings.notes().get('seen', {}), {i['id'] for i in world.industries if not i.get('turns') and not i.get('processing')}
+    for q in state['lines']:
+        if q['state'] != 'running' or q['src'] not in real or not q.get('stations') or not strategy.trains_of(world, q): continue
+        m = seen.get(ratings.spot(q, q['stations'][0]))
+        if m and m['days'] >= ratings.KNOWN and m['loading'] < .5 and m['rating'] < ratings.AIM: out[f"no train waits {q['id']}"] = f"{q['a']}: a train stands there only {m['loading']:.0%} of the time, so the rating is {m['rating']:.0f}% and the production hardly grows"
+    return out
+
+
+def corners(c, world, state, grid):
+    """{key: text} of the bends outside the stations that slow down the trains that drive there."""
+    import tracks
+    out, R, fast = {}, tracks.Railway(grid, world.status['company'], world.stations), {e['id']: e['speed'] for e in world.engines if e.get('speed')}; ways = {}
+    for q in state['lines']:
+        mine = strategy.trains_of(world, q)
+        if q['state'] != 'running' or not mine or len(q.get('stations') or []) != 2 or not (speed := fast.get(q['train']['engine'])): continue
+        spots, n = {}, q['train']['wagons'] + 1
+        for a, b in (q['stations'], q['stations'][::-1]):
+            if a not in ways: ways[a] = R.routes(a)
+            P = ways[a].get(b) or []; spots |= {t: v for t, v in tracks.tight(P[10:-10], n, speed)}
+        if spots: t, v = min(spots.items(), key=lambda r: r[1]); out[f"bends {q['id']}"] = f"{q['a']} - {q['b']}: {len(spots)} tight bend{'s' * (len(spots) > 1)}, the worst at {t}: {v} km/h for trains of {speed} km/h"
+    return out
+
+
 def find(world, state, rails):
     """{key: text} of everything that is wrong now."""
     out, lines = {}, {q['id']: q for q in state['lines']}; real = {i: len(strategy.trains_of(world, q)) for i, q in lines.items() if q['state'] == 'running' and q.get('stations')}
@@ -347,7 +374,9 @@ def step(c, state):
     if memory['looked'] == now: return False
     world = World(c); rails = None
     if strategy.renews(state) and (strategy.swims(world) or strategy.flush(world)): rails = old_rails(c, world, state, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])))
-    found, before = find(world, state, rails or {}) | queues(c, state, world) | dead_ends(c, state, world), memory['list']
+    found, before = find(world, state, rails or {}) | queues(c, state, world) | dead_ends(c, state, world) | idle_mines(world, state), memory['list']
+    if now[1] % 3 == 1: found |= corners(c, world, state, planner.grid_from_bridge(c._exchange, tuple(s['map'])))  # four times a year: it reads the whole map
+    else: found |= {k: v['text'] for k, v in before.items() if k.startswith('bends ')}
     for k in found.keys() - before.keys(): w.log('fault:', found[k])
     for k in before.keys() - found.keys(): w.log('fault solved:', before[k]['text'])
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)

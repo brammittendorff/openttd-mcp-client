@@ -29,6 +29,31 @@ def heading(d, e):
 
 def turn8(a, b): return min((a - b) % 8, (b - a) % 8)
 def length(p): return p['span'] + 2 if p['kind'] != 'track' else 1 if p['d'] == p['e'] else 2 / 3
+def halves(pieces):
+    """A way in steps of half a tile, the length of one wagon: [(heading, tile)]."""
+    return [(heading(p['d'], p['e']), tuple(p['tile'])) for p in pieces for _ in range(units(p) // 8)]
+
+
+def curve_speed(H):
+    """km/h that the game allows a train that lies over these half tiles, or None without a limit (train_cmd.cpp, GetCurveSpeedLimit, on plain rails)."""
+    turns = [(i, (H[i + 1] - H[i] + 4) % 8 - 4) for i in range(len(H) - 1) if H[i] != H[i + 1]]; gaps = [b - a for (a, _), (b, _) in zip(turns, turns[1:])]
+    if any(abs(k) > 1 for _, k in turns): return 61
+    if gaps and min(gaps) <= 1: return 88
+    if not gaps or len(turns) == 2 and turns[0][1] != turns[1][1]: return None
+    return 232 - (13 - max(1, min(12, sum(gaps) // len(gaps)))) ** 2
+
+
+def tight(pieces, wagons, speed):
+    """Places where a train of so many vehicles has to go slower than `speed` in the bends: [(tile, km/h)], one for each slow stretch."""
+    U, out, slow = halves(pieces), [], None
+    for i in range(len(U)):
+        v = curve_speed([h for h, _ in U[i:i + wagons]])
+        if v is None or v >= speed: slow = None
+        elif slow is None: slow = [U[i][1], v]; out.append(slow)
+        else: slow[1] = min(slow[1], v)
+    return [tuple(s) for s in out]
+
+
 def total(pieces): return float(sum(length(p) for p in pieces))
 def units(p): return 16 * (p['span'] + 2) if p['kind'] != 'track' else 16 if p['d'] == p['e'] else 8
 
