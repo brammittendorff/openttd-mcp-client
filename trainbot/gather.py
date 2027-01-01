@@ -180,6 +180,7 @@ def grow(c, state):
     for m in shared(state):
         n = sources(state, m); f = config.DATA / f"line_{m['id']}.json"
         if n < 2 or m['id'] in new_rails() or m['id'] in move.busy() or not f.exists(): continue
+        if any(q['job'].get('line') == m['id'] for q in stations.notes().values() if 'job' in q): continue  # strategy.grow finishes that stage first
         info = json.loads(f.read_text(encoding='utf-8'))['stations'][1]; have, want = info['platforms'], min(stations.MOST, n + 1); world = World(c); day = strategy.day_of(world.status)
         if have >= want or day - m.get('grew', -AGAIN) < (30 if m.get('wanted') != want else REFUSED): continue
         m.update(grew=day, wanted=want); strategy.save(state); said = []; widen(c, state, m, said.append, want, GROW * world.spendable)

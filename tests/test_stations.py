@@ -211,6 +211,57 @@ class Bridge(unittest.TestCase):
         rows[3] = end(d); self.assertNotIn(((9, 5), d, d), st.reached(land, (5, 5), d))
 
 
+def slowest(pieces, start, goal, parts=14):
+    """The lowest speed limit a train of this many half tiles gets between two tiles, by the rule of the game (GetCurveSpeedLimit)."""
+    way, seen = {}, [(start, st.B, ())]
+    for t, a, b, _ in pieces: way.setdefault((t, a), []).append(b)
+    step = {st.F: (1, 0), st.R: (0, 1), st.B: (-1, 0), st.M: (0, -1)}
+    while seen:
+        t, a, path = seen.pop(0)
+        if t == goal: break
+        for b in way.get((t, a), []):
+            if len(path) < 400: seen.append(((t[0] + step[b][0], t[1] + step[b][1]), b, path + ((a, b),)))
+    turn = {st.F: 0, st.R: 2, st.B: 4, st.M: 6}; heads = []
+    for a, b in path: p, q = turn[a], turn[b]; heads += [p, p] if p == q else [(p + (1 if (q - p) % 8 == 2 else 7)) % 8]
+    low = 999
+    for i in range(len(heads) - parts + 1):
+        h = heads[i:i + parts]; bends = [(k, (h[k + 1] - h[k]) % 8) for k in range(parts - 1) if h[k] != h[k + 1]]; gaps = [b[0] - a[0] for a, b in zip(bends, bends[1:])]
+        if any(d not in (1, 7) for _, d in bends): return 61
+        if not gaps: continue
+        if min(gaps) <= 1: low = min(low, 88)
+        elif sorted(d for _, d in bends) != [1, 7]: low = min(low, 232 - (13 - min(12, sum(gaps) // len(gaps))) ** 2)
+    return low
+
+
+class Wide(unittest.TestCase):
+    """Corners on one tile slow a long train down, so where there is room they are wider."""
+    def test_a_long_train_drives_faster_through_wide_corners(self):
+        for lo, hi in ((0, 1), (-1, 2), (-2, 4)):
+            rows = list(range(lo, hi + 1)); every = lambda p: [q for part in p.values() for q in part]
+            for v in rows:
+                start, goal = (-8, v), (4, 1); speeds = [slowest(every(p), start, goal) for p in (st.pieces_through(7, rows, hi), st.pieces_wide(7, rows, hi, 1, lo), st.pieces_wide(7, rows, hi, 2, lo))]
+                self.assertEqual(speeds[0], 88); self.assertGreaterEqual(speeds[1], 110, (lo, hi, v)); self.assertGreaterEqual(speeds[2], 130, (lo, hi, v))
+
+    def test_it_grows_without_trapping_a_train(self):
+        for exit in range(4):
+            for k in (1, 2):
+                for lo, hi in ((0, 3), (-2, 1), (-1, 3)):
+                    with self.subTest(exit=exit, k=k, rows=(lo, hi)):
+                        order = st.order_of_rows(lo, hi); stages = [sorted(order[:n]) for n in range(2, len(order) + 1)]; game = Yard(exit); plan = game.plan; seen = []
+                        for i in range(len(stages)):
+                            job = st.plan_stage(game, plan, 1, shape(lo, hi, 7, stages) | {"wide": [k, lo]}, i); place = st.Place(job["after"]); real = game.apply
+                            def look():
+                                for v in rows_reached(game, place, range(lo, hi + 1)): seen.append(v); self.assertTrue(can_leave(game, place, v), (i, v))
+                            game.apply = lambda *a: (real(*a), look()); st.build_stage(crew(game), plan, job); game.apply = real; plan = plan | {"stations": [plan["stations"][0], job["after"]]}
+                            self.assertEqual(job["after"]["wide"], [k, lo]); self.assertEqual(st.cut_off(game, job["after"]), []); self.assertEqual(rows_reached(game, place, range(lo, hi + 1)), set(stages[i]))
+                        self.assertGreater(len(seen), 20)
+
+    def test_wide_only_where_there_is_room(self):
+        game = Yard(0); new = st.design(game, game.plan, 1, 7); self.assertEqual(new["wide"], [st.WIDE, new["low"]])
+        far = max(st.footprint("through", game.place, 7, range(new["low"], new["high"] + 1), new["high"], wide=new["wide"]), key=lambda t: sum(abs(a - b) for a, b in zip(t, game.place.at(0, 0))))
+        game.row(*far)[0] = 0x30; less = st.design(game, game.plan, 1, 7); self.assertNotEqual(less.get("wide"), new["wide"]); self.assertEqual(less["kind"], "through")
+
+
 class Rebuild(unittest.TestCase):
     def setUp(self):
         for f in Path(BOX.name).glob("*.json"):
@@ -290,6 +341,16 @@ class Rebuild(unittest.TestCase):
         from options import Option
         job = st.plan_stage(game, game.plan, 1, shape(-2, 1, 7, [[0, 1], [-2, -1, 0, 1]]), 1)
         return Option("station", "", job["price"], 1000, data={"job": job, "line": 1})
+
+    def test_it_grows_on_when_a_source_shares_the_corner_of_the_way_out(self):
+        """What lies there is not built again, so it is no reason to refuse; new track beside another line still is."""
+        for exit in range(4):
+            game = Yard(exit); stages = [[0, 1], [0, 1, 2], [0, 1, 2, 3]]; job = st.plan_stage(game, game.plan, 1, shape(0, 3, 7, stages), 0); st.build_stage(crew(game), game.plan, job)
+            plan = game.plan | {"stations": [game.plan["stations"][0], job["after"]]}; place = st.Place(job["after"]); corner = next(q for q in dict(job["phases"])["way out"] if q["name"] == "track" and q["args"]["track"] > 1 and bin(game.row(*q["args"]["tile"])[6] & 63).count("1") == 1)["args"]
+            game.row(*corner["tile"])[6] |= 1  # the side line of a source that joined
+            self.assertFalse(crew(game)._forbidden({"name": "track", "args": corner})); self.assertTrue(crew(game)._forbidden({"name": "track", "args": corner | {"track": next(k for k in range(1, 6) if not game.row(*corner["tile"])[6] >> k & 1)}}))
+            for i in (1, 2): job = st.plan_stage(game, plan, 1, shape(0, 3, 7, stages), i); st.build_stage(crew(game), plan, job); plan = plan | {"stations": [plan["stations"][0], job["after"]]}
+            self.assertEqual(rows_reached(game, place, range(4)), {0, 1, 2, 3})
 
     def test_an_interrupted_rebuild_is_finished(self):
         game = Yard()
