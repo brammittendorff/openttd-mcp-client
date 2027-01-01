@@ -644,7 +644,7 @@ def set_goal(state, cargo, place):
     if place not in known: known.append(place)
 
 
-SAVE = 120        # days: how long the bot saves at most for a better line
+SAVE = 60         # days: how long the bot saves at most for a better line. With 120 it kept 200,000 for months while mines that pay back almost as fast were waiting
 
 
 def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
@@ -674,6 +674,7 @@ def choose(c, world, say=print, most=3, memory=None, versus=math.inf):
         if not d: memory.pop('goal')
         elif fits and (world.spendable >= goal['need'] or max(o.capital for o in fits) >= .97 * goal['price']):
             if min(o.payback for o in fits) < versus: d.offer = max(fits, key=lambda o: o.worth); return [d], f"The money saved for {d.src['name']} - {d.dst['name']} is there."
+        elif picks and income > 0 and goal['payback'] + (goal['need'] - world.spendable) / income / 365 >= .9 * picks[0].offer.payback: memory.pop('goal')  # what can be built today is nearly as good by now
         elif goal['payback'] < versus and income > 0 and world.spendable < goal['need']:
             memory['short'] = max(1_000, goal['need'] - world.spendable)
             return [], f"Saving about {(goal['need'] - world.spendable) / income:.0f} more days for {d.src['name']} - {d.dst['name']}: {goal['price']:,.0f}, the goal since {today - goal['day']:.0f} days."
@@ -710,6 +711,11 @@ class Crew(lines.Pipe):
 def crew(c, budget, reserve):
     return Crew(c, int(budget), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=int(reserve),
                 log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
+
+
+def unneeded(world):
+    """What the bank may have back when nothing is worth building now. Half of the largest loan stays at hand: the interest is small, and the next line comes within months."""
+    return world.spendable - .5 * world.most_loan
 
 
 def bank(b, amount):
@@ -1409,7 +1415,7 @@ def grow(c, state, memory):
         world = rest_until(c, memory)
         if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
         if day_of(world.status) - memory.get('told', -999) > 180: memory['told'] = day_of(world.status); idle(world, quiet, found)
-        if world.loan and world.steady and (flush(world) or world.spendable > .5 * world.most_loan): bank(crew(c, 0, world.reserve), world.reserve - world.money)
+        if world.loan and world.steady and (back := unneeded(world)) > 0: bank(crew(c, 0, world.reserve), -back)
         return
     pick, later, wait = options.rank(found, world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
@@ -1432,7 +1438,7 @@ def grow(c, state, memory):
     world = rest_until(c, memory)
     if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
     # With this much cash any line could be built, so nothing is worth it: the bank gets its money back.
-    if world.loan and world.steady and world.spendable > .5 * world.most_loan: bank(crew(c, 0, world.reserve), world.reserve - world.money)
+    if world.loan and world.steady and (back := unneeded(world)) > 0: bank(crew(c, 0, world.reserve), -back)
 
 
 def w_cheapest(world): return min((e['cost'] for t in world.railtypes() for e in world.locomotives(t)), default=10 ** 12)
@@ -1475,7 +1481,7 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
         if memory is not None: memory['unseen'] = getattr(world, 'unseen', 0)
         picks = [d for d in picks if d.offer.net * patience(world) > d.offer.capital]
         if act:  # a source that can join a main line does so when nothing on offer pays back faster
-            quickest = min([versus, *(d.offer.payback for d in picks), *([memory['goal']['payback']] if not picks and (memory or {}).get('goal') else [])])
+            quickest = min([versus, *(d.offer.payback for d in picks), *([options.SEPARATE * memory['goal']['payback']] if not picks and (memory or {}).get('goal') else [])])
             if options.ask('gather', 'join', c, state, quickest): built += 1; say('A source has joined a main line.'); continue
         goal = options.ask('gather', 'saving', state, world) if act and versus == math.inf and memory is not None else None; day = day_of(world.status)
         if not goal or memory.get('joining', {}).get('a') != goal[2]['a']: (memory if memory is not None else {}).pop('joining', None)

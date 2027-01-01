@@ -805,6 +805,22 @@ class FirstLine(unittest.TestCase):
         self.assertEqual(len(strategy.load()["lines"]), 1); self.assertGreater(memory["short"], 0)
         g.money = 300_000; strategy.expand(g, True, strategy.load(), self.said.append, 1, memory); self.assertEqual(strategy.load()["lines"][-1]["a"], "Good mine")
 
+    def test_the_bank_leaves_working_money(self):
+        at = lambda n: types.SimpleNamespace(spendable=n, most_loan=300_000)
+        self.assertEqual([strategy.unneeded(at(n)) for n in (100_000, 150_000, 200_000)], [-50_000, 0, 50_000])
+
+    def test_saving_ends_when_something_as_good_can_be_built_now(self):
+        self.apart(); g = self.two_mines(); g.works += [industry(4, "Good mine", (20, 120), [(1, 200, 0)])]; g.works[1]["produces"] = []; g.works[0]["produces"] = [[1, 160, 160]]
+        g.years = [{"train_income": 200_000}, {"train_income": 300_000}]; g.money = 400_000; w_ = world.World(g); day = strategy.day_of(w_.status)
+        goal = {"key": (0, 99, 1), "price": 900_000, "need": 900_000, "payback": .1, "day": day}; real = strategy.survey; self.addCleanup(setattr, strategy, "survey", real)
+        def with_goal(*a):
+            found = real(*a); goal["key"] = found[0].src["id"], found[0].dst["id"], found[0].cargo
+            return found
+        strategy.survey = with_goal
+        for payback, builds in ((9, True), (-9, False)):
+            memory = {"goal": goal | {"payback": payback}}; memory["goal"]["key"] = (4, 2, 1); picks, why = strategy.choose(g, world.World(g), self.said.append, 1, memory)
+            self.assertEqual(bool(picks), builds or "is there" in why, why)
+
     def test_a_source_is_not_used_up_by_a_tiny_line(self):
         works = [industry(0, "Mine", (10, 10), [(1, 160, 0)]), industry(1, "Near", (32, 20), takes=[1]), industry(2, "Far", (140, 130), takes=[1])]
         w_ = world.World(Island(industries=works, money=400_000)); near, far = (w_.places()[i] for i in (1, 2)); mine = w_.places()[0]
