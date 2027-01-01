@@ -922,6 +922,13 @@ class Lanes(unittest.TestCase):
         self.assertRaises(planner.PlanError, planner.bridge_type, 70, rows, 50)
 
 
+class InHand(unittest.TestCase):
+    def test_several_things_a_round_long_before_the_company_is_rich(self):
+        from types import SimpleNamespace as NS
+        for cash, steady, several, rich in ((20_000, True, False, False), (120_000, True, True, False), (120_000, False, False, False), (400_000, True, True, True)):
+            w = NS(spendable=cash, most_loan=300_000, steady=steady); self.assertEqual((strategy.in_hand(w), strategy.flush(w)), (several, rich), cash)
+
+
 class Crowded(unittest.TestCase):
     """A second line for a source whose heap stays."""
     def ask(self, waiting=5000, rating=42, swims=True, lines=1, made=1800, **kw):

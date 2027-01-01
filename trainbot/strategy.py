@@ -1240,6 +1240,14 @@ def more_trains(c, state, memory):
         attempt(c, o, state, memory)
 
 
+AT_HAND = .35  # of the largest loan: with so much in hand one purchase a round leaves the rest lying for months, because a round takes weeks of the game
+
+
+def in_hand(world):
+    """Is there money for several things in one round? Much earlier than flush(), which also changes what is worth building."""
+    return flush(world) or bool(world.steady and world.most_loan and world.spendable >= AT_HAND * world.most_loan)
+
+
 def grow(c, state, memory):
     """Put spare cash to work: finish what is open, then extra trains where cargo waits, then the next line; repay only when nothing is worth building."""
     s = c.status()
@@ -1286,7 +1294,7 @@ def grow(c, state, memory):
         save(state)
     closed = shut(c, state)
     options.ask(None, rooms, c, world, state, memory)
-    rich, most = flush(world), 3 if flush(world) else 1; more = [o for o in options.ask(None, train_options, world, state, closed, default=()) if not turned_down(world, memory, o)]
+    rich, most = in_hand(world), 3 if in_hand(world) else 1; more = [o for o in options.ask(None, train_options, world, state, closed, default=()) if not turned_down(world, memory, o)]
     if rich:  # nothing has to wait for anything else, so all that is good and at hand goes first
         done = [o for o in sorted(more, key=lambda o: o.payback) if o.payback < patience(world) and o.price * 1.03 + 1_000 <= World(c).spendable and attempt(c, o, state, memory)]
         world = World(c)
@@ -1306,7 +1314,7 @@ def grow(c, state, memory):
         world = rest_until(c, memory)
         if len(quiet) > 1: w.log('Nothing to build now:', quiet[-2].strip())
         if day_of(world.status) - memory.get('told', -999) > 180: memory['told'] = day_of(world.status); idle(world, quiet, found)
-        if world.loan and world.steady: bank(crew(c, 0, world.reserve), world.reserve - world.money)
+        if world.loan and world.steady and (flush(world) or world.spendable > .5 * world.most_loan): bank(crew(c, 0, world.reserve), world.reserve - world.money)
         return
     pick, later, wait = options.rank(found, world.spendable, daily(world))
     if later: w.log(f'Saving about {wait:.0f} days for: {later.text}, about {later.price:,.0f}, earns about {later.gain:,.0f} a year.')
