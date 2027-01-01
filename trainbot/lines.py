@@ -45,7 +45,7 @@ def tiles_of(plan):
     out = set()
     for q in plan['steps']:
         if q['name'] == 'signal': continue
-        if q['name'] == 'bridge':
+        if q['name'] in ('bridge', 'tunnel'):
             (x, y), (u, v) = q['args']['tile'], q['args']['end']; out |= {(i, j) for i in range(min(x, u), max(x, u) + 1) for j in range(min(y, v), max(y, v) + 1)}
         else: out |= {tuple(t) for t in builder.step_tiles(q)}
     return out
@@ -99,8 +99,8 @@ def scrap(b):
     """Clear what this worker itself built for a line that was given up, so the site and the houses stay usable."""
     own = {}
     for s in b.log_built: own[(s['name'], tuple(s['args']['tile']), s['args'].get('track'))] = s
-    left = [s for s in own.values() if s['name'] in ('track', 'bridge', 'station', 'depot')]
-    b.undo_batch([s for s in left if s['name'] in ('track', 'bridge')]); n = 0
+    left = [s for s in own.values() if s['name'] in ('track', 'bridge', 'tunnel', 'station', 'depot')]
+    b.undo_batch([s for s in left if s['name'] in ('track', 'bridge', 'tunnel')]); n = 0
     for s in left:
         if s['name'] not in ('station', 'depot') or not b.exists(s): continue
         for t in builder.step_tiles(s): b.c.cmd('clear', {'tile': list(t)}, test=False); n += 1; time.sleep(.05)

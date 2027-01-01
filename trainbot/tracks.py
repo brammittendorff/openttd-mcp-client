@@ -13,7 +13,7 @@ from numba import njit
 
 import planner
 from builder import SIGNAL_BIT, SIGNAL_MASK
-from planner import DX, DY, HEAD, MAX_SPAN, RUN, SLOPE_OK, TRACK, TREES
+from planner import DEEP, DX, DY, HEAD, MAX_SPAN, RUN, SIDES, SLOPE_OK, TRACK, TREES
 
 RAIL, ROAD, STATION, BRIDGE = 1, 2, 5, 9
 NEVER = 1e9
@@ -252,6 +252,27 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, starts
             if g + c < best[ns]:
                 best[ns], parent[ns], span[ns] = g + c, s, 0
                 heapq.heappush(heap, (int(g + c + est(nx, ny)), int(ns)))
+        # tunnel: this tile slopes up ahead and the way comes out where the land is as low again; what stands on top does not matter
+        if slope[y, x] == SIDES[d] and True:
+            for n in range(1, DEEP + 2):
+                ex, ey = x + ddx[d] * n, y + ddy[d] * n
+                nx, ny = ex + ddx[d], ey + ddy[d]
+                if not (0 <= nx < w and 0 <= ny < h):
+                    break
+                if z[ey, ex] != z[y, x]:
+                    continue
+                if n == 1 or slope[ey, ex] != SIDES[(d + 2) % 4] or not free[ey, ex]:
+                    break
+                bend = abs(rel)
+                c = 25 + 11 * (n + 1) + 30 * max(0, n - 7)
+                nrun = min((0 if bend else run) + n + 1, RUN - 1)
+                if bend:
+                    c += 3 + 8 * (RUN - 1 - run)
+                ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
+                if g + c < best[ns]:
+                    best[ns], parent[ns], span[ns] = g + c, s, 1 - n
+                    heapq.heappush(heap, (int(g + c + est(nx, ny)), int(ns)))
+                break
         base = head[slope[y, x], (d + 2) % 4]
         if base < 0:
             continue
@@ -339,7 +360,7 @@ class Net:
             t, r = divmod(q, per); chain.append((t % cw + x0, t // cw + y0, r // RUN // 3, r // RUN % 3, int(span[q]))); q = int(parent[q])
         chain.reverse(); P = []
         for (x, y, d, _, _), (_, _, e, _, n) in zip(chain, chain[1:]):
-            if n: P.append({'kind': 'bridge', 'tile': (x, y), 'end': (int(x + DX[d] * (n + 1)), int(y + DY[d] * (n + 1))), 'span': n, 'd': d, 'e': d})
+            if n: m = abs(n); P.append({'kind': 'bridge' if n > 0 else 'tunnel', 'tile': (x, y), 'end': (int(x + DX[d] * (m + 1)), int(y + DY[d] * (m + 1))), 'span': m, 'd': d, 'e': d})
             else: P.append({'kind': 'track', 'tile': (x, y), 'track': int(TRACK[d, e]), 'd': d, 'e': e})
         return (P, next(q[5] for q in starts if q[:4] == chain[0][:4]), goals[chain[-1][:4]][1]) if P else None
 

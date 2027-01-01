@@ -171,7 +171,7 @@ def layout(kind, length, rows, end, loop=None, wide=None):
 
 def loop_tiles(loop):
     """Tiles on the ground of a way back that the planner laid."""
-    return {tuple(t) for p in loop['way'] for t in ([p['tile'], p['end']] if p['kind'] == 'bridge' else [p['tile']])} if loop else set()
+    return {tuple(t) for p in loop['way'] for t in ([p['tile'], p['end']] if p['kind'] != 'track' else [p['tile']])} if loop else set()
 
 
 def footprint(kind, place, length, rows, end, loop=None, wide=None):
@@ -192,7 +192,7 @@ def unit_prices(c, land, rt):
     spot = [(land.x0 + i % land.w, land.y0 + i // land.w) for i, r in enumerate(land.rows) if r[0] >> 4 == planner.CLEAR and not r[7] and not r[0] & 0x0C]
     ask = lambda name, args: next((r['cost'] for t in spot[:: max(1, len(spot) // 12)][:12] if (r := c.cmd(name, {'tile': list(t), 'railtype': rt, **args}, test=True)).get('ok')), None)
     track = ask('track', {'track': 0}) or 700
-    return {'track': track, 'station': ask('station', {'axis': 0, 'platforms': 1, 'length': 1}) or 2 * track, 'signal': track, 'level': track, 'remove_track': 300, 'bridge': 40 * track, 'depot': 4 * track}
+    return {'track': track, 'station': ask('station', {'axis': 0, 'platforms': 1, 'length': 1}) or 2 * track, 'signal': track, 'level': track, 'remove_track': 300, 'bridge': 40 * track, 'tunnel': 60 * track, 'depot': 4 * track}
 
 
 def price(c, steps, unit):

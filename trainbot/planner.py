@@ -203,6 +203,8 @@ for _s in range(15):
         elif _s == _SIDE[(_o + 2) % 4]: pass
         elif _s in (1, 2, 4, 8): HEAD[_s, _o] = 0 if _s & _SIDE[_o] else -1
         else: HEAD[_s, _o] = 1
+SIDES = np.array(_SIDE)
+DEEP = 12  # tiles under ground at most: each costs an eighth more than the one before
 RUN = 8  # tiles since the last curve, capped; a 7 tile train then never bends twice
 WHOLE = 64  # bit in the allowed tracks: nothing else is on the tile, so a bridge may start here
 APART = 150  # price of every tile where the two lanes would not lie next to each other: only an obstacle is worth that
@@ -280,9 +282,30 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                 parent[ns] = s
                 span[ns] = 0
                 heapq.heappush(heap, (g + c + est(nx, ny), ns))
-        # bridge: this tile is the first head
         if not allow[y, x] & WHOLE:
             continue
+        # tunnel: this tile slopes up ahead and the way comes out where the land is as low again; what stands on top does not matter
+        if slope[y, x] == SIDES[d] and True:
+            for n in range(1, DEEP + 2):
+                ex, ey = x + ddx[d] * n, y + ddy[d] * n
+                nx, ny = ex + ddx[d], ey + ddy[d]
+                if not (0 <= nx < w and 0 <= ny < h):
+                    break
+                if z[ey, ex] != z[y, x]:
+                    continue
+                if n == 1 or slope[ey, ex] != SIDES[(d + 2) % 4] or not allow[ey, ex] & WHOLE:
+                    break
+                bend = abs(rel)
+                c = 50 + 14 * (n + 1) + 40 * max(0, n - 7) + extra[ey, ex] + (apart if apart and not partner(x, y, d, 6) else 0) + (apart if apart and not partner(ex, ey, d, 6) else 0)
+                nrun = min((0 if bend else run) + n + 1, RUN - 1)
+                if bend:
+                    c += 5 + 12 * (RUN - 1 - run)
+                ns = (ny * w + nx) * per + (d * 3 + 1) * RUN + nrun
+                if g + c < best[ns]:
+                    best[ns], parent[ns], span[ns] = g + c, s, 1 - n
+                    heapq.heappush(heap, (g + c + est(nx, ny), ns))
+                break
+        # bridge: this tile is the first head
         base = head[slope[y, x], (d + 2) % 4]
         if base < 0:
             continue
@@ -393,7 +416,8 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None
     pieces = []
     for (x, y, d, _), (nx, ny, e, n) in zip(chain, chain[1:]):
         if n:
-            pieces.append({"kind": "bridge", "tile": (x, y), "end": (int(x + DX[d] * (n + 1)), int(y + DY[d] * (n + 1))),
+            kind_, n = "bridge" if n > 0 else "tunnel", abs(n)
+            pieces.append({"kind": kind_, "tile": (x, y), "end": (int(x + DX[d] * (n + 1)), int(y + DY[d] * (n + 1))),
                            "span": n, "d": d, "e": d})
         else:
             pieces.append({"kind": "track", "tile": (x, y), "track": int(TRACK[d, e]), "d": d, "e": e})
@@ -406,7 +430,7 @@ def step(t, d, n=1):
 
 
 def piece_tiles(p):
-    return [step(p["tile"], p["d"], k) for k in range(p["span"] + 2)] if p["kind"] == "bridge" else [tuple(int(v) for v in p["tile"])]
+    return [step(p["tile"], p["d"], k) for k in range(p["span"] + 2)] if p["kind"] != "track" else [tuple(int(v) for v in p["tile"])]
 
 
 def beside(pieces):
@@ -515,6 +539,8 @@ def _line_steps(pieces, rt, line, bridges=None, speed=0):
     for p in pieces:
         if p["kind"] == "track":
             out.append(_track(p["tile"], p["track"], rt, line))
+        elif p["kind"] == "tunnel":
+            out.append({"name": "tunnel", "args": {"tile": list(p["tile"]), "end": list(p["end"]), "railtype": rt}, "line": line})
         else:
             out.append({"name": "bridge", "args": {"tile": list(p["tile"]), "end": list(p["end"]),
                                                    "bridge": bridge_type(p["span"], bridges, speed), "railtype": rt}, "line": line})
@@ -527,7 +553,7 @@ def _line_signals(pieces, line, length, slots=()):
     A slot gets a signal right before it and none until a whole train fits behind it, so nothing ever waits on a junction.
     """
     gap = 16 * (length + 1)
-    size = [16 * (p["span"] + 2) if p["kind"] == "bridge" else 16 if p["d"] == p["e"] else 8 for p in pieces]
+    size = [16 * (p["span"] + 2) if p["kind"] != "track" else 16 if p["d"] == p["e"] else 8 for p in pieces]
     left = sum(size)
     since, out, total = 16, [], left
     first, clear = {a - 1 for a, _ in slots}, {i for a, b in slots for i in range(a, b + 1)}
@@ -550,7 +576,7 @@ def second_lane(grid, plan, sites, blocked=(), bridges=None, speed=0):
     n, (kind, free, over) = main["train_length"], masks(grid, blocked)
     out = [{"kind": "bridge", "tile": (x, y), "end": step((x, y), d, k + 1), "span": k, "d": d, "e": d} if k else
            {"kind": "track", "tile": (x, y), "track": int(TRACK[d, e]), "d": d, "e": e} for x, y, d, e, k in main["lanes"]["out"]]
-    for x, y in a.footprint() + b.footprint() + [t for p in out if p["kind"] == "bridge" for t in piece_tiles(p)]:
+    for x, y in a.footprint() + b.footprint() + [t for p in out if p["kind"] != "track" for t in piece_tiles(p)]:
         free[y, x] = over[y, x] = False
     allow, half = allowed(grid, free), {UPPER: LOWER, LOWER: UPPER, LEFT: RIGHT, RIGHT: LEFT}
     for p in out:
@@ -568,7 +594,7 @@ def second_lane(grid, plan, sites, blocked=(), bridges=None, speed=0):
     keep = [s for s in plan["steps"] if s["line"] != "back" and not (s["line"] == "out" and s["name"] == "signal")]
     steps = [s for s in keep if s["name"] != "signal"] + _line_steps(back, rt, "back", bridges, speed) + [s for s in keep if s["name"] == "signal"]
     steps += _line_signals(out, "out", n, [s["out"] for s in slots]) + _line_signals(back, "back", n, [s["back"] for s in slots])
-    lane = [[*map(int, p["tile"]), int(p["d"]), int(p["e"]), p["span"] if p["kind"] == "bridge" else 0] for p in back]
+    lane = [[*map(int, p["tile"]), int(p["d"]), int(p["e"]), p["span"] if p["kind"] != "track" else 0] for p in back]
     return plan | {"steps": steps, "mainline": main | {"lanes": main["lanes"] | {"back": lane}, "slots": slots}}
 
 
@@ -612,7 +638,7 @@ def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), nam
         if out is None:
             continue
         for p in out:
-            if p["kind"] == "bridge":
+            if p["kind"] != "track":
                 close(piece_tiles(p))  # flat rail may still be bridged over
         far = np.full(f.shape, APART, np.int64)
         for x, y in beside(out):
@@ -636,11 +662,11 @@ def plan_route(grid, town_a, town_b, railtype=2, platform_len=7, blocked=(), nam
     steps = st_a + st_b + th_a + th_b + _line_steps(out, railtype, "out", bridges, speed) + _line_steps(back, railtype, "back", bridges, speed) + dep_a + dep_b
     steps += sig_a + sig_b + _line_signals(out, "out", platform_len, [s["out"] for s in slots])
     steps += _line_signals(back, "back", platform_len, [s["back"] for s in slots])
-    lane = lambda pieces: [[*map(int, p["tile"]), int(p["d"]), int(p["e"]), p["span"] if p["kind"] == "bridge" else 0] for p in pieces]
+    lane = lambda pieces: [[*map(int, p["tile"]), int(p["d"]), int(p["e"]), p["span"] if p["kind"] != "track" else 0] for p in pieces]
 
     def stats(pieces):
-        br = [p["span"] for p in pieces if p["kind"] == "bridge"]
-        return {"tiles": sum(p["span"] + 2 if p["kind"] == "bridge" else 1 for p in pieces), "bridges": len(br),
+        br = [p["span"] for p in pieces if p["kind"] != "track"]
+        return {"tiles": sum(p["span"] + 2 if p["kind"] != "track" else 1 for p in pieces), "bridges": len(br),
                 "longest_span": max(br, default=0),
                 "curves": sum((p["d"] != p["e"]) != (q["d"] != q["e"]) for p, q in zip(pieces, pieces[1:])),
                 "sloped_tiles": sum(p["kind"] == "track" and bool(grid["slope"][p["tile"][1], p["tile"][0]]) for p in pieces)}

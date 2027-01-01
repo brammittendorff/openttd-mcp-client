@@ -430,7 +430,7 @@ class Worker:
             if {l.a, l.b} != set(S['stations']): others += [q for w in l.ways.values() for q in as_steps(w, l.name)]
         T = self._tiles(steps); on = [q for q in others if tiles_of([q]) & set(T.row)]; tracks_ = {tuple(key(q)) for q in on if q['name'] == 'track'}; rest = tiles_of([q for q in on if q['name'] not in ('track', 'signal')])
         rails = {tuple(q['args']['tile']) for q in on if q['name'] == 'track'}
-        return lambda s: tuple(key(s)) in tracks_ if s['name'] in ('track', 'signal') else bool(tiles_of([s]) & (rest if s['name'] == 'bridge' else rest | rails))
+        return lambda s: tuple(key(s)) in tracks_ if s['name'] in ('track', 'signal') else bool(tiles_of([s]) & (rest if s['name'] in ('bridge', 'tunnel') else rest | rails))
 
     def _take_out(self, s, others, tries=300):
         """Remove one track piece, only when it is exactly the piece we know. others: track bits that stay on the tile."""

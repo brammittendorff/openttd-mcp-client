@@ -122,9 +122,9 @@ class PipeMixin:
             if not self.dry_run:
                 self._guard(); i = 0
                 while i < len(steps):
-                    kind = 'signal' if steps[i]['name'] == 'signal' else 'rail' if steps[i]['name'] in ('track', 'bridge') else None
+                    kind = 'signal' if steps[i]['name'] == 'signal' else 'rail' if steps[i]['name'] in ('track', 'bridge', 'tunnel') else None
                     if kind is None: self.count[self._build_step(i, steps[i])] += 1; i += 1; continue
-                    names = ('signal',) if kind == 'signal' else ('track', 'bridge'); j = i
+                    names = ('signal',) if kind == 'signal' else ('track', 'bridge', 'tunnel'); j = i
                     while j < len(steps) and steps[j]['name'] in names: j += 1
                     batch, used, at = [], set(), i
                     for g in runs(steps[i:j]):

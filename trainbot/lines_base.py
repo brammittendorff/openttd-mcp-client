@@ -71,9 +71,9 @@ def make_plan(c, job, blocked, fixed):
 
 def undo(b, steps):
     """Remove only the open-line pieces this worker built for this plan."""
-    if hasattr(b, 'undo_batch'): return b.undo_batch([s for s in steps if s.get('line') in ('out', 'back') and s['name'] in ('track', 'bridge')])
+    if hasattr(b, 'undo_batch'): return b.undo_batch([s for s in steps if s.get('line') in ('out', 'back') and s['name'] in ('track', 'bridge', 'tunnel')])
     for s in reversed(steps):
-        if s.get('line') not in ('out', 'back') or s['name'] not in ('track', 'bridge') or not b.exists(s): continue
+        if s.get('line') not in ('out', 'back') or s['name'] not in ('track', 'bridge', 'tunnel') or not b.exists(s): continue
         a = s['args']
         cmd = {'name': 'remove_track', 'args': {'tile': a['tile'], 'track': a['track']}} if s['name'] == 'track' else {'name': 'clear', 'args': {'tile': a['tile']}}
         b._post(cmd); b._wait(lambda: not b.exists(s))

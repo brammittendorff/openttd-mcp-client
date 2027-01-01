@@ -101,9 +101,9 @@ def spot(grid, main, n, share, blocked, away=AWAY):
             for b in range(4):
                 if b in (d1, (e1 + 2) % 4): continue
                 got = planner.find_line(grid, kind, allow, over, planner.step((x, y), a), a, (u, v), b, margin=12, retries=2)
-                if not got or sum(p['kind'] == 'bridge' for p in got) > 2: continue
+                if not got or sum(p['kind'] != 'track' for p in got) > 2: continue
                 if not smooth([lane[i - 1][2:4], (d, a), *((p['d'], p['e']) for p in got), (b, e1), lane[j + 1][2:4]]): continue
-                units = [16 * (p['span'] + 2) if p['kind'] == 'bridge' else 16 if p['d'] == p['e'] else 8 for p in got]; k = next((k for k, p in enumerate(got) if p['kind'] == 'track' and k), None)
+                units = [16 * (p['span'] + 2) if p['kind'] != 'track' else 16 if p['d'] == p['e'] else 8 for p in got]; k = next((k for k, p in enumerate(got) if p['kind'] == 'track' and k), None)
                 if k is not None and room <= sum(units[k:]) and sum(units) <= 2 * (long[j] - long[i]) + 96: return i, j, [(d, a), got, (b, e1), k], s
 
 
@@ -182,7 +182,7 @@ def lay(c, q, state, where, todo, more):
     for g, at in zip(parts_, where):
         r = work(g[-1:])
         if r['status'] == 'done' or b.exists(g[-1]): done.append((g, at)); continue
-        b.undo_batch([s for s in g if s['name'] in ('track', 'bridge')]); strategy.w.log(f"{q['a']} - {q['b']}: a passing place is taken away again: {r.get('reason')}")
+        b.undo_batch([s for s in g if s['name'] in ('track', 'bridge', 'tunnel')]); strategy.w.log(f"{q['a']} - {q['b']}: a passing place is taken away again: {r.get('reason')}")
     q.pop('at_work', None); more = more if len(done) == len(parts_) else min(more, max(0, most(len(q.get('loops', [])) + len(done)) - len(here())))
     if len(done) < len(parts_): q['no_loops'] = strategy.day_of(world.status)
     if not done: strategy.save(state); return False

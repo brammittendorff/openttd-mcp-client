@@ -14,7 +14,7 @@ from live_control import Control, Refused
 HERE = Path(__file__).resolve().parent
 LIVE, SERVER, ME = config.DATA, config.SERVER, config.COMPANY
 PORT = int(config.get("LIVE_VIEW_PORT", "8765"))
-LABEL = {"track": "Laid track", "signal": "Placed signals", "bridge": "Built bridges", "station": "Built station parts", "depot": "Built a depot",
+LABEL = {"track": "Laid track", "signal": "Placed signals", "bridge": "Built bridges", "tunnel": "Dug tunnels", "station": "Built station parts", "depot": "Built a depot",
          "clear": "Cleared tiles", "buy": "Bought engines and wagons", "attach": "Coupled wagons", "clone": "Bought trains", "start_stop": "Started trains",
          "order_station": "Set orders", "remove_track": "Removed track", "statue": "Built a statue", "depot_order": "Sent trains to depot", "to_depot": "Sent trains to depot", "convert": "Converted track to maglev", "sell": "Sold old trains", "level": "Levelled land", "tree": "Planted trees"}
 state = {"ok": False, "error": "Starting"}

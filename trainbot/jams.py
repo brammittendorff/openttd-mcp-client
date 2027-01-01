@@ -233,7 +233,7 @@ def missing(c, line, state):
         if not (merge.FOLDER / f"{line['hook']}.json").exists(): return None, None, []
         if merge.State.load(line['hook'])['state'] != 'on_trunk': return None, None, []
     plan = json.loads(f.read_text(encoding='utf-8')); steps = plan['steps'] if line['double'] else strategy.single(plan)
-    steps = [s for s in steps if s['name'] in ('track', 'bridge', 'signal', 'depot')]
+    steps = [s for s in steps if s['name'] in ('track', 'bridge', 'tunnel', 'signal', 'depot')]
     near = rebuilt(plan); steps = [s for s in steps if all(abs(s['args']['tile'][0] - x) + abs(s['args']['tile'][1] - y) > 30 for x, y in near)]
     # Where another line joins, hook.py has moved the signals on purpose.
     if any(q.get('main') in (line['id'], '-'.join(map(str, line.get('stations', ())))) for q in state['lines']): steps = [s for s in steps if s['name'] != 'signal']
