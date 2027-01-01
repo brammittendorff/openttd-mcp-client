@@ -213,11 +213,12 @@ def price(c, steps, unit):
 def candidates(c, info, land, sid, spread, longest):
     """Largest shapes that fit, best first: (kind, length, lowest row, highest row, corners to level)."""
     place, h = Place(info), land[tuple(info['tile'])][8]; own = {place.at(u, v) for u in range(0, 7) for v in (0, 1)} | set(place.platform_tiles()) | {place.at(4, 2)} | dead_ends(info, place)
-    st = next(s for s in c.stations() if s['id'] == sid); out = []
+    st = next(s for s in c.stations() if s['id'] == sid); out = []; kept = kept_land(sid)
     def fits(kind, L, lo, hi):
         new = footprint(kind, place, L, range(lo, hi + 1), hi) - own
         for t in new:
             if not land.free(t): raise NoRoom(f'{t} is not free')
+            if t in kept: raise NoRoom(f'{t} is kept for a station beside it')
         t = [place.at(u, v) for u in (-L, -1) for v in (lo, hi)] + [tuple(st['tile']), (st['tile'][0] + st['w'] - 1, st['tile'][1] + st['h'] - 1), *map(tuple, st.get('feet', []))]
         if any(max(p[k] for p in t) - min(p[k] for p in t) >= spread for k in (0, 1)): raise NoRoom('larger than the server allows a station to spread')
         return levelling(land, new, h)[1]

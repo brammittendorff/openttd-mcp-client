@@ -256,6 +256,11 @@ class Wide(unittest.TestCase):
                             self.assertEqual(job["after"]["wide"], [k, lo]); self.assertEqual(st.cut_off(game, job["after"]), []); self.assertEqual(rows_reached(game, place, range(lo, hi + 1)), set(stages[i]))
                         self.assertGreater(len(seen), 20)
 
+    def test_two_stations_never_count_on_the_same_land(self):
+        game = Yard(0); alone = st.design(game, game.plan, 1, 7); mine = st.reserved(game.plan["stations"][1] | alone); theirs = {game.place.at(u, v) for u in range(-30, 7) for v in range(4, 12)}; self.assertTrue(mine & theirs)
+        st.keep({"99": {"land": sorted(theirs)}}); self.addCleanup(st.NOTES.unlink, missing_ok=True)
+        new = st.design(game, game.plan, 1, 7); self.assertFalse(st.reserved(game.plan["stations"][1] | new) & theirs); self.assertEqual(new["kind"], "through")
+
     def test_wide_only_where_there_is_room(self):
         game = Yard(0); new = st.design(game, game.plan, 1, 7); self.assertEqual(new["wide"], [st.WIDE, new["low"]])
         far = max(st.footprint("through", game.place, 7, range(new["low"], new["high"] + 1), new["high"], wide=new["wide"]), key=lambda t: sum(abs(a - b) for a, b in zip(t, game.place.at(0, 0))))

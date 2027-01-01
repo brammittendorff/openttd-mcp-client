@@ -1252,7 +1252,7 @@ def grow(c, state, memory):
     """Put spare cash to work: finish what is open, then extra trains where cargo waits, then the next line; repay only when nothing is worth building."""
     s = c.status()
     if s.get('paused'): return
-    options.ask('stations', 'look', c, state)
+    options.ask('stations', 'look', c, state); options.ask('stations', 'reserve', c, state)  # before anything is built: the land beside a new station is soon taken
     if options.ask('ratings', 'look', c, state): memory.pop('looked', None)  # a rating falls fast: do not wait for the next look
     if renews(state): options.ask('renewal', 'step', c, state)
     elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
