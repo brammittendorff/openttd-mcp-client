@@ -1,4 +1,5 @@
 """Tests for faults.py: the bot finds what is wrong by itself. No real game is contacted."""
+import json
 import unittest
 from types import SimpleNamespace as NS
 from unittest import mock
@@ -150,10 +151,31 @@ class End(unittest.TestCase):
         faults.STATE.unlink(missing_ok=True)
 
 
+class Reopen(unittest.TestCase):
+    def ask(self, full=True, there=True, rails=(3, 3), takes=True, **kw):
+        old = {'id': 901, 'a': 'Works', 'b': 'East', 'src': 7, 'cargo': 5, 'state': 'moved', 'double': True, 'stations': [1, 2], 'retired': True} | kw
+        new = {'id': 902, 'a': 'Works', 'b': 'West', 'src': 7, 'cargo': 5, 'state': 'running', 'double': True, 'stations': [1, 3], 'train': {'engine': 87}, 'train_cost': 9}; state = {'lines': [old, new]}
+        files = [faults.config.DATA / f'line_{i}.json' for i in (901, 902)]
+        for f, r in zip(files, rails): f.write_text(json.dumps({'railtype': r}), encoding='utf-8')
+        w = NS(status={'year': 2100, 'month': 1, 'day': 1}, trains=[], stations=[{'id': 1, 'tile': [5, 5], 'cargo': []}, {'id': 2, 'tile': [9, 9], 'cargo': [[5, 0, 0, takes]]}, {'id': 3, 'tile': [20, 9], 'cargo': [[5, 0, 0, True]]}])
+        land = NS(heads=lambda t: t, reach=lambda t, **k: ({1: 0, 2: 5} if there else {1: 0}, {})); m = {'tried': {}}
+        try:
+            with mock.patch.object(strategy, 'crowded', lambda *a: {(7, 5)} if full else set()), mock.patch.object(faults.routes, 'look', lambda c: land), mock.patch.object(strategy, 'save', lambda s: None), mock.patch.object(faults, 'save', lambda m: None), mock.patch.object(faults.w, 'log', lambda *a: None):
+                out = faults.reopen(None, state, w, m); return out, old, m
+        finally:
+            for f in files: f.unlink()
+
+    def test_the_old_line_runs_again_with_the_trains_of_now(self):
+        out, old, _ = self.ask(); self.assertIs(out, old); self.assertEqual((old['state'], old['train'], old['train_cost']), ('running', {'engine': 87}, 9)); self.assertNotIn('retired', old); self.assertTrue(old['again'])
+
+    def test_not_without_a_heap_a_way_the_same_rails_or_a_taker(self):
+        for no in ({'full': False}, {'there': False}, {'rails': (1, 3)}, {'takes': False}, {'double': False}, {'state': 'given up'}, {'stations': [1, 3]}, {'stations': [4, 2]}): self.assertIsNone(self.ask(**no)[0], no)
+
+
 class Month(unittest.TestCase):
     def test_once_a_month_and_each_fault_is_told_once(self):
         faults.STATE.unlink(missing_ok=True); s = {'year': 2100, 'month': 1, 'map': [60, 60]}; told = []; now = {'a': 'one', 'b': 'two'}
-        with mock.patch.object(faults, 'World', lambda c: None), mock.patch.object(strategy, 'renews', lambda s: False), mock.patch.object(faults, 'room', lambda *a: []), mock.patch.object(faults, 'find', lambda *a: dict(now)), mock.patch.object(faults.w, 'log', lambda *a: told.append(' '.join(map(str, a)))):
+        with mock.patch.object(faults, 'World', lambda c: None), mock.patch.object(strategy, 'renews', lambda s: False), mock.patch.object(faults, 'room', lambda *a: []), mock.patch.object(faults, 'reopen', lambda *a: None), mock.patch.object(faults, 'find', lambda *a: dict(now)), mock.patch.object(faults.w, 'log', lambda *a: told.append(' '.join(map(str, a)))):
             c = NS(status=lambda: s); self.assertTrue(faults.step(c, {'lines': []})); self.assertFalse(faults.step(c, {'lines': []})); self.assertEqual(sorted(told), ['fault: one', 'fault: two'])
             s['month'] = 2; now.pop('a'); faults.step(c, {'lines': []}); self.assertEqual(told[2:], ['fault solved: one']); self.assertEqual(faults.load()['list']['b']['since'], [2100, 1])
         faults.STATE.unlink()

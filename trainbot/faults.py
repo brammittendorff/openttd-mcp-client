@@ -6,6 +6,7 @@ step(c, state)  makes the list (data/faults.json, also shown on the live map), a
   - a line that earned nothing for two whole years, or whose source has closed, is ended: its trains are sold and its source is free for a new line;
   - where a product gets no line because no land is flat, land beside the industry is levelled, one place a month;
   - the most trains a branch may have was worked out when it was built, with the trains of that time: it grows while nobody waits;
+  - when a main line is full and a heap stays, the old line that moved to it runs again beside it, to its own destination;
   - trains that lost the depot visit in their orders get it back, because new rails need it.
 Every new fault and every one that is over is logged once.
 """
@@ -15,11 +16,13 @@ import time
 
 import numpy as np
 
+import accept
 import config
 import gather
 import lines_base as w
 import planner
 import renewal
+import routes
 import stations
 import strategy
 from builder import Halt
@@ -284,6 +287,26 @@ def queues(c, state, world):
     return out
 
 
+def reopen(c, state, world, memory):
+    """A line that moved to a main line left its own track and end station behind. When the main line is full and a heap stays, the old line runs again
+    beside it: the cargo of one source then goes to two destinations. strategy.train_options buys its trains, as for any line that has none. One a month."""
+    day = strategy.day_of(world.status); more = strategy.crowded(world, state['lines']); here = {s['id']: s for s in world.stations}; land = None
+    for q in state['lines']:
+        if q['state'] != 'moved' or not q['double'] or (q['src'], q['cargo']) not in more or strategy.trains_of(world, q): continue
+        now = next((o for o in state['lines'] if o['state'] == 'running' and o['src'] == q['src'] and o['cargo'] == q['cargo'] and o.get('stations')), None); ids = q.get('stations') or []
+        if now is None or len(ids) != 2 or ids[0] != now['stations'][0] or ids[1] == now['stations'][1] or not all(i in here for i in ids): continue
+        if day - memory['tried'].get(f"reopen {q['id']}", -5 * AGAIN) < AGAIN: continue
+        memory['tried'][f"reopen {q['id']}"] = day; save(memory)
+        files = [config.DATA / f"line_{o['id']}.json" for o in (q, now)]
+        if not all(f.exists() for f in files) or len({json.loads(f.read_text(encoding='utf-8')).get('railtype') for f in files}) > 1: w.log(f"fault: {q['a']} - {q['b']} cannot run again: it has other rails than the main line"); continue
+        if accept.missing(world, q): w.log(f"fault: {q['a']} - {q['b']} cannot run again: {q['b']} does not take its cargo any more"); continue
+        land = land or routes.look(c)
+        if not all(b in land.reach(land.heads([tuple(here[a]['tile'])]))[0] for a, b in (ids, ids[::-1])): w.log(f"fault: {q['a']} - {q['b']} cannot run again: its old track is broken"); continue
+        for k in ('retired', 'trouble', 'stuck', 'adds', 'room'): q.pop(k, None)
+        q.update(state='running', again=day, train=dict(now['train']), train_cost=now['train_cost'], adding=False); strategy.save(state)
+        w.log(f"fault: the line {now['a']} - {now['b']} is full and a heap stays, so the old line to {q['b']} runs again beside it"); return q
+
+
 def find(world, state, rails):
     """{key: text} of everything that is wrong now."""
     out, lines = {}, {q['id']: q for q in state['lines']}; real = {i: len(strategy.trains_of(world, q)) for i, q in lines.items() if q['state'] == 'running' and q.get('stations')}
@@ -316,6 +339,6 @@ def step(c, state):
     for k in before.keys() - found.keys(): w.log('fault solved:', before[k]['text'])
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
     if strategy.renews(state): end(c, state, memory, world)
-    room(state, world, memory)
+    room(state, world, memory); reopen(c, state, world, memory)
     if rails is not None: flatten(c, world, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])), state); lane(c, world, state, memory)
     return True
