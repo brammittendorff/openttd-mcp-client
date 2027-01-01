@@ -462,14 +462,15 @@ def crowded(world, lines):
     return out
 
 
-_heaps = {}  # source: what was logged last about a second line for it
+_heaps = {}  # source: what was logged already about a second line for it, without the amounts
 
 
 def tell_crowded(world, more, rows, say):
     """A say() that also writes in the log what becomes of a second line for a source with a heap: a rich company says little about lines it does not build."""
     here = world.places(); names = {here[s]['name']: world.cargos[g]['name'] for s, g in more}
     def log(name, text):
-        if _heaps.get(name) != text: _heaps[name] = text; w.log(f'Second line for {name}: {text}')
+        known = re.sub(r'\d+', '', text)
+        if known not in _heaps.setdefault(name, set()): _heaps[name].add(known); w.log(f'Second line for {name}: {text}')
     for (s, g) in more:
         n = sum(r[2]['id'] == s and r[1] == g for r, _ in rows); log(here[s]['name'], f'{n} routes to look at') if not n or here[s]['name'] not in _heaps else None
     def both(text):
