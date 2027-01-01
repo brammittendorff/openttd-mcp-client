@@ -367,14 +367,15 @@ def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
     sizes = [*dict.fromkeys(n for n in (full_length(world), *(5, 4, 3)) if n <= full_length(world))]
     # First around the land that is kept for second lanes, and only when that is impossible across it.
     for n, shut, turn in [(n, closed, 0) for n in sizes] + ([(n, loose, 10) for n in sizes] if set(map(tuple, closed)) - set(map(tuple, loose)) else []):
-        blocked = list(shut)
+        blocked, refused = list(shut), ''
         for attempt in range(turn, turn + 5):
             d = detail(c, world, grid, railtype, cargo, i, j, amount, dataclasses.replace(guess, length=n), blocked, attempt)
             if isinstance(d, str) or d.offer or d.needs: break
-            blocked += [tuple(f['tile']) for f in d.plan.get('failures', [])]
+            blocked += [tuple(f['tile']) for f in d.plan.get('failures', [])]; refused = refused or next((f"the game refuses {f['name']} at {tuple(f['tile'])}: {f['error']}" for f in d.plan.get('failures', [])), '')
         if not isinstance(d, str) and d.offer is None and not d.needs: d = d.plan['failures'][0]['error']
         if not isinstance(d, str): break
-        first = first or d
+        d = refused or d  # around refused tiles there is often no land left, but that is not the reason
+        if not first or 'no flat free' in first: first = d
     for k in [k for k in AHEAD if k[:4] == key]: AHEAD.pop(k).cancel()
     if isinstance(d, str): PLANS[key] = today, first; return first
     PLANS[key] = today, d.row; return d.needs or d

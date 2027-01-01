@@ -932,5 +932,20 @@ class Crowded(unittest.TestCase):
             self.assertEqual(self.ask(**no), set(), no)
 
 
+class Refused(unittest.TestCase):
+    """A plan that the game refuses must say so, also when no land is left around the refused tiles."""
+    def reason(self, answers):
+        from types import SimpleNamespace as NS; from unittest import mock
+        rows = iter(answers); w = NS(status={'year': 2100, 'month': 1, 'day': 1}, limits={'train_length': 3}, spendable=0, most_loan=1)
+        plan = lambda: NS(offer=None, needs='', plan={'failures': [{'name': 'track', 'tile': [5, 6], 'error': 'owned by a town'}]})
+        with mock.patch.dict(strategy.PLANS, clear=True), mock.patch.object(strategy, 'later', lambda key: False), mock.patch.object(strategy.dataclasses, 'replace', lambda g, **k: g), \
+             mock.patch.object(strategy, 'detail', lambda *a: plan() if (x := next(rows)) is None else x):
+            return strategy.priced(None, w, None, 3, 1, {'id': 1}, {'id': 2}, 900, None)
+
+    def test_the_first_refusal_is_the_reason(self):
+        self.assertEqual(self.reason([None, 'no flat free land for a 3-tile station at Mine']), 'the game refuses track at (5, 6): owned by a town')
+        self.assertEqual(self.reason(['no flat free land for a 3-tile station at Mine']), 'no flat free land for a 3-tile station at Mine')
+
+
 if __name__ == "__main__":
     unittest.main()
