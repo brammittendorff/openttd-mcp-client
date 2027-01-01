@@ -275,6 +275,7 @@ SAVING = 60        # days: how long the bot saves at most for a source that can 
 SHORT = 30         # tiles between the stations: a shorter line has no room for the switches of a branch
 HOLD = 2           # years: a source whose branch pays back within this gets no line of its own to another place meanwhile
 GROW = .35         # of the money that may go to more platforms at once
+COAL = .5          # coal comes first when it is worth this share of the best first line, and other mines can join it
 PAIRS = 2          # main lines of two tracks to one destination, before the next sources go to another one
 SHARE = True       # False: every source keeps a line of its own, to measure what sharing costs or brings
 EARLY = True       # True: sources join from the first loan on. That costs growth in the first years; else they wait until the loan is repaid or cash lies idle
@@ -300,7 +301,9 @@ def first(c, world, found, say=print):
         for o in sorted(good, key=lambda o: -o.worth)[:8]:
             with_ = economy.combine(groups, world.spendable - o.need, 3) if groups else []; rows.append((o.worth + sum(x.worth for _, x in with_), d, o, [(names[k], x) for k, x in with_]))
     if not rows: return None
-    top = max(r[0] for r in rows); joined = [r for r in rows if r[3] and r[0] >= .7 * top]; best = max(joined or rows, key=lambda r: r[0])
+    top = max(r[0] for r in rows); coal = [r for r in rows if r[3] and world.cargos[r[1].cargo]['name'] == 'Coal' and r[0] >= COAL * top]
+    if coal: rows, top = coal, max(r[0] for r in coal)  # mines that share one power station from the first line on
+    joined = [r for r in rows if r[3] and r[0] >= .7 * top]; best = max(joined or rows, key=lambda r: r[0])
     for r in sorted({id(r[1]): r for r in sorted(rows, key=lambda r: r[0])}.values(), key=lambda r: -r[0])[:5]: say(f"  {r[1].src['name']} - {r[1].dst['name']} as the main line, worth {r[0]:,.0f} a year with " + (', '.join(n for n, _ in r[3]) or 'nothing else for this money'))
     d = best[1]; d.offer = best[2]
     return d, f"{d.src['name']} - {d.dst['name']} is the first line" + (f", because {', '.join(n for n, _ in best[3])} can join it for the same loan." if best[3] else ', and no other source can join it for this money.')
