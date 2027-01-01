@@ -17,3 +17,5 @@ openttd.cfg
 .venv/
 *.zip
 *.tar.gz
+
+trainbot/build_log*.jsonl
