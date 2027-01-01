@@ -84,12 +84,28 @@ def ground(grid):
     return np.where(kind == TREES, 3, 0) + np.where(what == 3, 20, 0) + np.where(what == 2, 7, 0) + np.where(what == 1, 1, 0)
 
 
+def below(grid):
+    """The heights at which tunnels run under every tile, as bits: two at one height may not cross. grid['planned']: those that are not dug yet, [(mouth, mouth, height)]."""
+    out = np.zeros(grid["type"].shape, np.int64); h, w = out.shape; rows = list(grid.get("planned", []))
+    for y, x in np.argwhere((grid["type"] >> 4 == 9) & (grid["m5"] & 0x80 == 0)):
+        d, level = int(grid["m5"][y, x]) & 3, int(grid["z"][y, x])
+        for n in range(1, max(h, w)):
+            u, v = int(x + DX[d] * n), int(y + DY[d] * n)
+            if not (0 <= u < w and 0 <= v < h): break
+            if int(grid["z"][v, u]) == level: rows.append(((int(x), int(y)), (u, v), level)); break
+    for a, b, level in rows: out[min(a[1], b[1]):max(a[1], b[1]) + 1, min(a[0], b[0]):max(a[0], b[0]) + 1] |= 1 << level
+    return out
+
+
 def dry(grid):
-    """Land that may sink one step: no sea near enough to flood it."""
+    """Land that may sink one step: no sea near enough to flood it, and no tunnel below it."""
     sea = np.pad((grid["type"] >> 4 == WATER) & (grid["z"] == 0), 3); near = np.zeros_like(sea)
     for dy in range(-3, 4):
         for dx in range(-3, 4): near |= np.roll(sea, (dy, dx), (0, 1))
-    return (grid["z"] >= 2) | (grid["z"] == 1) & ~near[3:-3, 3:-3]
+    dug = np.pad(below(grid) != 0, 2); beside = np.zeros_like(dug)
+    for dy in range(-2, 3):
+        for dx in range(-2, 3): beside |= np.roll(dug, (dy, dx), (0, 1))
+    return ((grid["z"] >= 2) | (grid["z"] == 1) & ~near[3:-3, 3:-3]) & ~beside[2:-2, 2:-2]
 
 
 def masks(grid, blocked=()):
@@ -239,8 +255,8 @@ DOUBLE_OK = np.array([s < 16 and SLOPE_OK[s] == 63 for s in range(256)])
 
 
 @njit(cache=True, nogil=True)  # so strategy.py can plan in the background
-def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_span, apart, dry, sx, sy, sd, gx, gy, gd, limit):
-    """dry: land that may sink a step without the sea coming in. trees: added price per tile of open land. allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
+def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_span, apart, dry, under, sx, sy, sd, gx, gy, gd, limit):
+    """dry: land that may sink a step without the sea coming in. under: heights of the tunnels below, as bits. trees: added price per tile of open land. allow and pair: tracks this lane and its partner on the left may lay per tile, as bits. extra: added price per tile."""
     ddx = (-1, 0, 1, 0)
     ddy = (0, 1, 0, -1)
     h, w = allow.shape
@@ -317,6 +333,8 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                 nx, ny = ex + ddx[d], ey + ddy[d]
                 if not (0 <= nx < w and 0 <= ny < h):
                     break
+                if under[ey, ex] >> z[y, x] & 1:
+                    break
                 if z[ey, ex] != z[y, x]:
                     continue
                 if n == 1 or slope[ey, ex] != SIDES[(d + 2) % 4] or not allow[ey, ex] & WHOLE:
@@ -344,7 +362,9 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                 for n in range(2, DEEP + 2):
                     ex, ey = x + ddx[d] * (n + 1), y + ddy[d] * (n + 1)
                     nx, ny = ex + 2 * ddx[d], ey + 2 * ddy[d]
-                    if not (0 <= nx < w and 0 <= ny < h) or z[ey - ddy[d], ex - ddx[d]] < z[y, x] or z[ey - ddy[d] + ly, ex - ddx[d] + lx] < z[y, x]:
+                    if not (0 <= nx < w and 0 <= ny < h) or (under[ey - ddy[d], ex - ddx[d]] | under[ey - ddy[d] + ly, ex - ddx[d] + lx]) >> (z[y, x] - 1) & 1:
+                        break
+                    if z[ey - ddy[d], ex - ddx[d]] < z[y, x] or z[ey - ddy[d] + ly, ex - ddx[d] + lx] < z[y, x]:
                         break
                     past |= not allow[ey - ddy[d], ex - ddx[d]] or not allow[ey - ddy[d] + ly, ex - ddx[d] + lx]
                     if not past or not dry[ey, ex] or not _mouth(allow, slope, z, ex, ey, d, z[y, x]):
@@ -454,7 +474,7 @@ def _find_line(grid, kind, free, over, start, sd, goal, gd, margin=70, pair=None
             np.ascontiguousarray(allow[cut].astype(np.int64)), np.ascontiguousarray(over[cut]), np.ascontiguousarray(grid["slope"][cut].astype(np.int64)),
             np.ascontiguousarray(grid["z"][cut].astype(np.int64)), np.ascontiguousarray(ground(grid)[cut].astype(np.int64)),
             np.ascontiguousarray(extra[cut].astype(np.int64)), np.ascontiguousarray(pair[cut].astype(np.int64)),
-            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, grid.get("max_span", MAX_SPAN), apart, np.ascontiguousarray(dry(grid)[cut]),
+            np.ascontiguousarray(DOUBLE_OK[grid["slope"][cut].astype(np.int64)]), TRACK, HEAD, grid.get("max_span", MAX_SPAN), apart, np.ascontiguousarray(dry(grid)[cut]), np.ascontiguousarray(below(grid)[cut]),
             start[0] - x0, start[1] - y0, sd, goal[0] - x0, goal[1] - y0, gd, 40_000_000)
         if cost >= 0:
             break
@@ -502,6 +522,8 @@ def sink(grid, near, mouth, d, lanes=2):
 def sunk(grid, pieces):
     """The land as it will lie once the tunnel mouths of these pieces are dug."""
     low = {(x, y): to for p in pieces for (x0, y0), (x1, y1), to in p.get("dig", []) for x in range(x0, x1 + 1) for y in range(y0, y1 + 1)}
+    dug = [(tuple(p["tile"]), tuple(p["end"]), p["dig"][0][2] if p.get("dig") else int(grid["z"][p["tile"][1], p["tile"][0]])) for p in pieces if p.get("kind") == "tunnel"]
+    if dug: grid = grid | {"planned": [*grid.get("planned", []), *dug]}
     if not low: return grid
     grid = grid | {"z": grid["z"].copy(), "slope": grid["slope"].copy()}
     for x, y in {(x - i, y - j) for x, y in low for i in (0, 1) for j in (0, 1)}:

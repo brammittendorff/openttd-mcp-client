@@ -59,6 +59,26 @@ class Tunnels(unittest.TestCase):
         self.assertNotIn("lower", {s["name"] for s in route(g, 2)["steps"]})
 
 
+class Crossing(unittest.TestCase):
+    def dug(self, level, up=0):
+        """A strip of houses with a tunnel of ours that runs below it lengthwise, its mouths at this height."""
+        g = land(level=3, what=0x30); g["z"][:, 44:48] = 3 + up
+        for y, d in ((0, 1), (W - 1, 3)): g["type"][y, 45], g["m5"][y, 45], g["z"][y, 45], g["slope"][y, 45] = 0x90, d, level, int(planner.SIDES[d])
+        return g
+
+    def test_two_tunnels_at_one_height_never_cross(self):
+        g = self.dug(2); self.assertEqual(int(planner.below(g)[40, 45]), 1 << 2); self.assertEqual(int(planner.below(g)[40, 50]), 0)
+        with self.assertRaises(planner.PlanError): route(g, 2)  # over houses there is no bridge either
+        net = tracks.Net(g, 0); self.assertIsNone(net.link("x", [(20, 40, 2, 1, 0, None)], {(70, 40, 2, 1): (0, None)}))
+
+    def test_a_deeper_one_is_no_obstacle(self):
+        g = self.dug(1); self.assertIn("tunnel", {s["name"] for s in route(g, 2)["steps"]}); self.assertIsNotNone(tracks.Net(g, 0).link("x", [(20, 40, 2, 1, 0, None)], {(70, 40, 2, 1): (0, None)}))
+
+    def test_a_link_remembers_the_tunnel_it_planned(self):
+        g = land(what=0x30); net = tracks.Net(g, 0); k = net.snapshot(); self.assertIsNotNone(net.link("x", [(20, 40, 2, 1, 0, None)], {(70, 40, 2, 1): (0, None)})); self.assertTrue(net.under.any())
+        net.restore(k); self.assertFalse(net.under.any())
+
+
 class Branches(unittest.TestCase):
     def test_a_branch_goes_under_what_stands_in_its_way(self):
         for d in range(4):

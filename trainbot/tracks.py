@@ -198,7 +198,7 @@ def _mouth(free, slope, z, x, y, d, level):
 
 
 @njit(cache=True)
-def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, starts, goal, box, limit):
+def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, under, starts, goal, box, limit):
     """As planner._search, but from many starts (x, y, d, rel, cost) to many goals; goal[y, x, d*3+rel] >= 0 is the cost of ending there."""
     ddx = (-1, 0, 1, 0)
     ddy = (0, 1, 0, -1)
@@ -272,6 +272,8 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, s
                 nx, ny = ex + ddx[d], ey + ddy[d]
                 if not (0 <= nx < w and 0 <= ny < h):
                     break
+                if under[ey, ex] >> z[y, x] & 1:
+                    break
                 if z[ey, ex] != z[y, x]:
                     continue
                 if n == 1 or slope[ey, ex] != SIDES[(d + 2) % 4] or not free[ey, ex]:
@@ -296,7 +298,7 @@ def _search(free, over, slope, z, trees, track, slope_ok, head, max_span, dry, s
             for n in range(2, DEEP + 2):
                 ex, ey = x + ddx[d] * (n + 1), y + ddy[d] * (n + 1)
                 nx, ny = ex + 2 * ddx[d], ey + 2 * ddy[d]
-                if not (0 <= nx < w and 0 <= ny < h) or z[ey - ddy[d], ex - ddx[d]] < z[y, x]:
+                if not (0 <= nx < w and 0 <= ny < h) or z[ey - ddy[d], ex - ddx[d]] < z[y, x] or under[ey - ddy[d], ex - ddx[d]] >> (z[y, x] - 1) & 1:
                     break
                 past |= not free[ey - ddy[d], ex - ddx[d]]
                 if not past or not dry[ey, ex] or not _mouth(free, slope, z, ex, ey, d, z[y, x]):
@@ -357,12 +359,12 @@ class Net:
         self.kind, self.free, self.over = planner.masks(grid, blocked)
         road = (self.kind == ROAD) & (grid['m5'] >> 6 != 1); foreign = (self.kind == RAIL) & (grid['m1'] & 31 != company)
         if keep: self.free &= ~near(road | foreign | (self.kind == planner.HOUSE), keep)
-        self.trees = self.kind == TREES; self.dry = planner.dry(grid)
+        self.trees = self.kind == TREES; self.dry = planner.dry(grid); self.under = planner.below(grid)
         self.town = near(road | (self.kind == planner.HOUSE), 2)  # a gap here could be built over by a town
         self.lines, self.busy, self.links = {}, {}, []
 
-    def snapshot(self): return self.free.copy(), self.over.copy(), dict(self.lines), dict(self.busy), list(self.links)
-    def restore(self, k): self.free, self.over, self.lines, self.busy, self.links = k[0].copy(), k[1].copy(), dict(k[2]), dict(k[3]), list(k[4])
+    def snapshot(self): return self.free.copy(), self.over.copy(), dict(self.lines), dict(self.busy), list(self.links), self.dry.copy(), self.under.copy()
+    def restore(self, k): self.free, self.over, self.lines, self.busy, self.links = k[0].copy(), k[1].copy(), dict(k[2]), dict(k[3]), list(k[4]); self.dry, self.under = k[5].copy(), k[6].copy()
 
     def add_line(self, name, pieces):
         """An existing track. Its ends (station throats, depots) and every tile with a signal or a second track are no place for a switch."""
@@ -391,7 +393,7 @@ class Net:
         S = np.array([[x - x0, y - y0, d, r, c - low] for x, y, d, r, c, _ in starts], np.int64); a = np.array([g[:2] for g in goals])
         C = lambda m: np.ascontiguousarray(m[cut])
         st, parent, span = _search(C(self.free), C(self.over), C(self.grid['slope']).astype(np.int64), C(self.grid['z']).astype(np.int64), C(self.trees), TRACK, SLOPE_OK, HEAD,
-                                   self.max_span, C(self.dry), S, G, (int(a[:, 0].min() - x0), int(a[:, 1].min() - y0), int(a[:, 0].max() - x0), int(a[:, 1].max() - y0)), limit)
+                                   self.max_span, C(self.dry), C(self.under), S, G, (int(a[:, 0].min() - x0), int(a[:, 1].min() - y0), int(a[:, 0].max() - x0), int(a[:, 1].max() - y0)), limit)
         if st < 0: return None
         per, cw, chain, q = 12 * RUN, x1 - x0, [], int(st)
         while q >= 0:
@@ -457,6 +459,9 @@ class Net:
         if not got: return None
         P, a, z = got
         for p in P:
+            if p['kind'] == 'tunnel':
+                (x0, x1), (y0, y1) = (sorted((p['tile'][k], p['end'][k])) for k in (0, 1)); level = p['dig'][0][2] if p.get('dig') else int(self.grid['z'][p['tile'][1], p['tile'][0]])
+                self.under[y0:y1 + 1, x0:x1 + 1] |= 1 << level; self.dry[max(0, y0 - 2):y1 + 3, max(0, x0 - 2):x1 + 3] = False
             (x, y), d = p['tile'], p['d']; self.free[y, x] = False
             for k in range(p.get('span', -2) + 2): u, v = int(x + DX[d] * k), int(y + DY[d] * k); self.free[v, u] = self.over[v, u] = False
             for (x0, y0), (x1, y1), _ in p.get('dig', []):  # nothing flat comes beside the mouth of a tunnel any more, and no switch on the slope before it
