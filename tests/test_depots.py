@@ -51,6 +51,9 @@ class Depots(unittest.TestCase):
         f = config.DATA / "line_1.json"; plan = json.loads(f.read_text()); plan["stations"] = [{"length": 12}, {"length": 15}]; f.write_text(json.dumps(plan)); self.assertEqual(self.go(), 1)
         (a, b), = depots.load()["done"]["1"]; self.assertLessEqual(abs(a[0] - 80), 2); self.assertEqual(sum(self.game.row(x, 79)[0] >> 4 == planner.RAIL for x in range(12, 148)), 29)
 
+    def test_a_few_places_a_month_and_never_the_same_one_twice(self):
+        with mock.patch.object(depots, "EVERY", 45): self.assertEqual(self.go(), 3); self.assertEqual(len({tuple(p[0]) for p in depots.load()["done"]["1"]}), 3); self.assertEqual(self.go(), 0)
+
     def test_not_without_money_and_not_on_taken_land(self):
         self.world.spendable = 1000; self.assertEqual(self.go(), 0); self.assertFalse(depots.load()["done"])
 

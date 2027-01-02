@@ -14,6 +14,7 @@ A whole train fits before the depot and after it. So whoever waits there stands 
 main track itself come from signals.py: one before every switch, none closely behind it. When the main track is busy trains may also pass over the side track.
 """
 import json
+import time
 from types import SimpleNamespace
 
 import builder, config, planner, stations
@@ -25,7 +26,8 @@ EVERY = 150    # tiles of line for each pair of depots; the first pair always co
 AWAY = 30      # tiles between a station and the nearest switch: the queue before a station must not reach it
 AGAIN = 360    # days before a place without room is looked at again
 LAND = 60      # steps of height that may be moved for one side track
-SHARE = .03    # part of the free money that one pair may cost
+MONTH, SECONDS = 3, 20  # places that get depots in one month, and how long the bot may look for them: meanwhile nothing else is built
+SHARE = .1     # part of the free money that one pair may cost: in the first years trains come first, but a pair costs only a quarter of a train
 DX, DY, TRACK = planner.DX, planner.DY, planner.TRACK
 
 
@@ -89,7 +91,14 @@ def finish(c, world):
 
 
 def step(c, world, state):
-    """One pair of depots a month, for the line with the most trains that needs one. Returns how many pairs were built."""
+    """Every month a few places with depots, the line with the most trains first. Returns how many places got them."""
+    n, end = 0, time.monotonic() + SECONDS
+    while n < MONTH and time.monotonic() < end and one(c, world, state): n += 1
+    return n
+
+
+def one(c, world, state):
+    """Depots at the next place that needs them. 1 when they were built."""
     import merge, options, strategy
     if not finish(c, world): return 0
     memory, day = load(), strategy.day_of(world.status); busy = {*options.ask('move', 'busy', default=()), *world.renewing}; shut = None
