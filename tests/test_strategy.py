@@ -690,7 +690,12 @@ class FirstLine(unittest.TestCase):
         now = g.status()["tick"]; self.assertEqual(look(), now); self.assertEqual(look(shut=5), 5); no[0] = False; self.assertIsNone(look()); no[0] = True
         self.assertEqual(look(trouble="Plant does not accept Coal any more", paid=strategy.day_of(g.status()) - 100), now - 100 * accept.DAY)  # noticed by an older version
 
+    def test_a_rich_company_without_a_line_plans_its_first_one_at_once(self):
+        g = Island(); g.money = 5_000_000; strategy.PLANS.clear(); strategy.POOL = threads = Threads(False)
+        self.assertTrue(strategy.survey(g, world.World(g), 1, self.said.append)); self.assertEqual(threads.todo, [])
+
     def test_a_rich_company_plans_its_routes_in_the_background(self):
+        p = unittest.mock.patch.object(strategy, 'fresh', lambda state: False); p.start(); self.addCleanup(p.stop)  # it has a line that runs
         g = Island(); w_ = world.World(g); now = strategy._survey(g, w_, 9, self.said.append); self.assertTrue(now); strategy.PLANS.clear()
         g.money = 5_000_000; w_ = world.World(g); strategy.POOL = threads = Threads(False); found, looks, most = [], 0, 0
         while not found and looks < 20:
@@ -912,6 +917,7 @@ class FirstLine(unittest.TestCase):
         strategy.PLANS[0, 0, 1, 3] = (0, 'no flat free land'); self.assertEqual([r[0][3]['id'] for r in strategy.one_goal(None, rows, lambda t: None)], [3, 2])
 
     def test_a_rich_company_goes_on_to_the_next_destination_when_the_best_ones_are_impossible(self):
+        p = unittest.mock.patch.object(strategy, 'fresh', lambda state: False); p.start(); self.addCleanup(p.stop)  # it has a line that runs
         import gather; self.addCleanup(setattr, gather, 'EARLY', gather.EARLY); gather.EARLY = False  # with it, sources look at the shared place first, one at a time
         g = Island(); g.money = 5_000_000; w_ = world.World(g); mine = {'id': 1, 'name': 'Mine'}; ends = [{'id': n, 'name': f'Place {n}'} for n in range(2, 7)]; offer = lambda net: argparse.Namespace(net=net)
         rows = [(1000 - 200 * n, 0, mine, j, 100, offer(1000 - 200 * n)) for n, j in enumerate(ends)]; asked = []; old = strategy.rough, strategy.priced, strategy.PLACES; self.addCleanup(strategy.PLANS.clear); strategy.PLANS.clear()
