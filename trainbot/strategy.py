@@ -11,7 +11,7 @@ data/play.json keeps what was decided, so an interrupted build is finished inste
 """
 import collections, concurrent.futures, copy, dataclasses, json, math, re, time, traceback
 import numpy as np
-import accept, builder, config, economy, lines, link, options, planner, workless
+import accept, builder, config, economy, lines, link, options, planner, stations, workless
 import lines_base as w
 import bridge_client
 from bridge_client import BridgeError, Slow
@@ -205,7 +205,7 @@ class Choice:
     def __init__(self, cargo, src, dst, plan, offers):
         self.cargo, self.src, self.dst, self.plan, self.offers, self.offer = cargo, src, dst, plan, economy.ladder(offers), economy.best(offers)
         self.row, self.needs = None, ''
-        self.doubles = economy.ladder(o for o in offers if o.double)
+        self.doubles = economy.ladder(o for o in offers if o.double); self.all = [o for o in offers if o.double]
     @property
     def rate(self): return self.offer.net / self.offer.capital
 
@@ -450,6 +450,17 @@ def taken(c, plan):
 def supply(world, d): return next((a for g, i, j, a in [*world.routes(), *world.town_routes(())] if g == d.cargo and i['id'] == d.src['id'] and j['id'] == d.dst['id']), 0)
 
 
+ALIKE = .9  # a company with money enough takes the longest train that earns at least this part of the best one
+
+
+def roomy(world, d):
+    """The offer to build. Many short trains keep a rating a little higher, and on paper that wins by a few percent. But the track and the platforms
+    are shared with the next sources, and every train takes the same place on them, so of trains that earn about the same the longest is the best."""
+    if not flush(world) or not d.offer.double or is_town(d.src): return d.offer
+    good = [o for o in d.all if o.need <= world.spendable and o.net >= ALIKE * d.offer.net and o.payback < patience(world) and o.wagons >= d.offer.wagons]
+    return max(good, key=lambda o: (o.wagons, o.net), default=d.offer)
+
+
 def other_way(c, world, d):
     """The same line along another way, around what was built since: two lines chosen together often cross. None when there is none."""
     PLANS.pop((d.plan['railtype'], d.cargo, d.src['id'], d.dst['id']), None); grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map']))
@@ -474,7 +485,7 @@ def again(c, world, d, retry=True):
     new.offer = max(fits, key=lambda o: o.worth); return new if welcome(c, world, plan) else None
 
 
-def full_length(world): return min(world.limits['train_length'], 7)
+def full_length(world): return min(world.limits["train_length"], stations.LENGTH)
 
 
 MEANWHILE = lambda: None  # what else needs doing while routes are planned: that takes up to a minute, and a game day only two seconds
@@ -631,6 +642,19 @@ def tell_crowded(world, more, rows, say):
     return both
 
 
+def modern(world, rows):
+    """For a company that can pay for it: of every route only the fastest rail type that earns about as much as the best one. By return on its price old track always wins,
+    because one source gives the same cargo to both; but the line has to be converted later, for more money and while its trains stand still."""
+    if not flush(world): return rows
+    groups = collections.defaultdict(list)
+    for q in rows: groups[q[0][1], q[0][2]['id'], q[0][3]['id']].append(q)
+    out = []
+    for g in groups.values():
+        most = max(r[5].net for r, _ in g); good = [q for q in g if q[0][5].net >= ALIKE * most and q[0][5].need <= world.spendable / 2]
+        out.append(max(good, key=lambda q: (q[0][5].engine['speed'], q[1])) if good else max(g, key=lambda q: q[0][0]))
+    return out
+
+
 def _survey(c, world, count, say):
     grid = planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); _, free, _ = planner.masks(grid)
     state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] not in GONE and not q.get('empty') and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
@@ -640,6 +664,7 @@ def _survey(c, world, count, say):
     left = {(i['id'], g) for g, i, _, made in world.routes() if made >= LEFT} - served if flush(world) else set()  # nobody collects it: the log must say why
     say = tell_crowded(world, more | left, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked, first = time.time(), 6 if flush(world) else 20, 0, fresh(state_now)
+    if first: rows = modern(world, rows)
     rows = sorted(rows, key=lambda q: (first and is_town(q[0][2]), -q[0][0])); world.unseen, waits, full = 0, set(), set()  # the first line carries freight: a large town seldom has room
     if background:  # the best few destinations of every source: planning them all would take hours. One that could not be built does not take the place of the next best
         many, few = collections.Counter(), []
@@ -1566,12 +1591,12 @@ def expand(c, act, state, say, most=3, memory=None, versus=math.inf):
             if versus < math.inf and why.startswith('Saving'): return True
             break
         for d in picks:
-            o = d.offer; (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
+            o = d.offer = roomy(world, d); (say if most > 1 or not act else w.log)(f"Choice: {d.src['name']} - {d.dst['name']}, {o.words()}. Price about {o.capital:,.0f}, profit about {o.net:,.0f} a year.")
         if not act: say('Dry run: nothing was changed. Use bot.cmd play --build to do it.'); return False
         for d in picks:
             world = World(c)
             if not (new := again(c, world, d)): refused(memory, d, day_of(world.status)); continue  # the plan may be older than what we built since; the next one may still fit
-            d = new
+            d = new; d.offer = roomy(world, d)
             line = open_line(world, d, state)
             if d.offer.double and 'main' in state: state.setdefault('mains', []).append(line['id'])  # others can join this one too
             elif d.offer.double:

@@ -52,6 +52,7 @@
 #include "house.h"
 #include "industry.h"
 #include "industrytype.h"
+#include "industry_cmd.h"
 #include "cargotype.h"
 #include "economy_func.h"
 #include "misc_cmd.h"
@@ -297,6 +298,12 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	/* The only town action offered on purpose: no bribes, no exclusive rights. */
 	if (name == "fund") return Run<Commands::TownAction>(test, TownID{a.at("town").get<uint16_t>()}, TownAction::FundBuildings);
 	if (name == "statue") return Run<Commands::TownAction>(test, TownID{a.at("town").get<uint16_t>()}, TownAction::BuildStatue);
+	/* Fund an industry at a place, as in the window "Fund new industry". */
+	if (name == "fund_industry") {
+		const uint type = a.at("type").get<uint>();
+		if (type >= NUM_INDUSTRYTYPES) throw std::runtime_error("bad industry type");
+		return Run<Commands::BuildIndustry>(test, ArgTile(a), static_cast<IndustryType>(type), a.value("layout", 0U), true, a.value("seed", 1U));
+	}
 	/* The bank, with the buttons of the finance window. */
 	if (name == "borrow") return Run<Commands::IncreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
 	if (name == "repay") return Run<Commands::DecreaseLoan>(test, LoanCommand::Amount, Money{a.at("amount").get<int64_t>()});
@@ -544,6 +551,28 @@ static json BridgeIndustries()
 				{"processing", GetIndustrySpec(i->type)->life_type.Test(IndustryLifeType::Processing)}, {"platform", i->neutral_station != nullptr}});
 	}
 	return {{"ok", true}, {"industries", std::move(rows)}};
+}
+
+/** Industry types that a company can place itself, with their price: what the window "Fund new industry" shows. */
+static json BridgeIndustryTypes()
+{
+	json rows = json::array();
+	for (IndustryType it = 0; it < NUM_INDUSTRYTYPES; it++) {
+		const IndustrySpec *spec = GetIndustrySpec(it);
+		if (!spec->enabled || spec->layouts.empty()) continue;
+		if (spec->IsRawIndustry() && _settings_game.construction.raw_industry_construction != 1) continue;
+		json takes = json::array(), makes = json::array(), sizes = json::array();
+		for (CargoType c : spec->accepts_cargo) if (IsValidCargoType(c)) takes.push_back(c);
+		for (size_t n = 0; n < spec->produced_cargo.size(); n++) if (IsValidCargoType(spec->produced_cargo[n])) makes.push_back({spec->produced_cargo[n], spec->production_rate[n]});
+		for (const auto &layout : spec->layouts) {
+			int w = 0, h = 0;
+			for (const auto &t : layout) { w = std::max<int>(w, t.ti.x + 1); h = std::max<int>(h, t.ti.y + 1); }
+			sizes.push_back({w, h});
+		}
+		rows.push_back({{"type", it}, {"name", GetString(spec->name)}, {"cost", static_cast<int64_t>(spec->GetConstructionCost())}, {"raw", spec->IsRawIndustry()},
+				{"accepts", std::move(takes)}, {"produces", std::move(makes)}, {"layouts", std::move(sizes)}});
+	}
+	return {{"ok", true}, {"types", std::move(rows)}};
 }
 
 /** Cargo types with their payment: the numbers behind the cargo payment graph. */
@@ -810,6 +839,7 @@ static json BridgeHandle(const json &req, bool viewer)
 	if (op == "houses") return BridgeHouses(req);
 	if (op == "towns") return BridgeTowns();
 	if (op == "industries") return BridgeIndustries();
+	if (op == "industry_types") return BridgeIndustryTypes();
 	if (op == "cargos") return BridgeCargos();
 	if (op == "catchment") return BridgeCatchment(req);
 	if (op == "bridges") return BridgeBridges();

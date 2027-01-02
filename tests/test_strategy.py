@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import types
+import unittest.mock
 import unittest
 from pathlib import Path
 
@@ -405,6 +406,20 @@ class FirstLine(unittest.TestCase):
     def test_long_lines_are_judged_on_profit_and_not_on_length(self):
         w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
         self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))
+
+    def test_a_company_with_money_takes_the_longest_of_trains_that_earn_the_same(self):
+        import types
+        offer = lambda wagons, net, double=True: types.SimpleNamespace(wagons=wagons, net=net, double=double, need=100, payback=1)
+        d = types.SimpleNamespace(src={"id": 0}, offer=offer(4, 1000), all=[offer(4, 1000), offer(7, 980), offer(9, 910), offer(12, 700)]); W = types.SimpleNamespace(spendable=10 ** 7, most_loan=300_000)
+        with unittest.mock.patch.object(strategy, "patience", lambda w_: 4):
+            self.assertEqual(strategy.roomy(W, d).wagons, 9); W.spendable = 200_000; self.assertEqual(strategy.roomy(W, d).wagons, 4)  # short of money: the best return
+
+    def test_a_rich_company_starts_with_the_fastest_rail_type(self):
+        import types
+        row = lambda rt, speed, net, score: ((score, 1, {"id": 0}, {"id": 1}, 100, types.SimpleNamespace(net=net, need=400_000, engine={"speed": speed})), rt)
+        rows = [row(0, 200, 640_000, 9), row(2, 336, 650_000, 5), row(3, 640, 620_000, 3)]; W = types.SimpleNamespace(spendable=5_000_000, most_loan=300_000)
+        self.assertEqual([t for _, t in strategy.modern(W, rows)], [3]); self.assertEqual([t for _, t in strategy.modern(W, [*rows[:2], row(3, 640, 300_000, 3)])], [2])
+        W.spendable = 200_000; self.assertEqual(strategy.modern(W, rows), rows)  # a small company takes the best return
 
     def test_of_many_routes_the_promising_ones_are_worked_out(self):
         import types

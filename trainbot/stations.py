@@ -14,6 +14,8 @@ import builder, config, economy, planner
 import lines, lines_base as w
 from builder import Halt
 
+LENGTH = 7  # tiles: no platform is longer than the longest train that is planned, see strategy.full_length. A server may allow 25, and nothing would ever fill that
+
 F, R, B, M = 0, 1, 2, 3            # added to the exit direction this gives the direction on the map
 CLOSE = 2                          # tiles between signals near a station: a queue moves off faster, see docs/stations.md
 REACH = 45                         # tiles of the line on which trains still gather speed or slow down
@@ -341,7 +343,7 @@ def further(c, place, land, sid, shape, spread):
 
 def design(c, plan, which, longest=None, land=None):
     """The largest station that fits here, with its stages. Changes nothing. Raises NoRoom with the reason."""
-    info, s = plan['stations'][which], c.status(); limits = s['limits']; longest = longest or limits['train_length']
+    info, s = plan['stations'][which], c.status(); limits = s['limits']; longest = longest or min(limits['train_length'], LENGTH)
     place = Place(info); land = land or Land(c, place); t = land[tuple(info['tile'])]
     if t[0] >> 4 != planner.STATION or t[2] not in {q['id'] for q in c.stations()}: raise NoRoom('our station is not there')
     if info.get('part') is not None: raise NoRoom('it is a part of a larger station')
@@ -758,6 +760,20 @@ def jammed(info, tick):
     return any(j['kind'] == 'station' and j['count'] > 1 and tick - j['last'] < 730 * DAY and tuple(j['tile']) in own for j in jams.load().get('jams', []))
 
 
+CARRIED = .75      # part of the production that trains collect at a good rating
+
+
+def coming(world, state, sid):
+    """Trains a month that an end station gets when the trains of every source on it carry what that source makes. Trains are bought after the cargo, and a
+    station takes long to build: so it must grow with the production and the number of sources, not with the trains that come already."""
+    made = {(i['id'], g): a for i in world.industries for g, a, _ in i['produces']}; size = {e['id']: e.get('capacity', 0) for e in world.engines}; out = 0
+    for q in state['lines']:
+        if q['state'] != 'running' or not q.get('stations') or q['stations'][-1] != sid or not q.get('train'): continue
+        load = size.get(q['train'].get('wagon'), 0) * q['train'].get('wagons', 0)
+        if load: out += made.get((q.get('src'), q.get('cargo')), 0) * CARRIED / load
+    return out
+
+
 # -- what the growth loop calls -----------------------------------------------
 def status(c, state, more=0, world=None):
     """How full every station of a double line is and what to do about it, the fullest first.
@@ -771,11 +787,12 @@ def status(c, state, more=0, world=None):
         info, q = plan['stations'][which], n.get(str(sid), {}); use = fullness(world, sid, line, which, plan, q.get('meter'))
         if which == 1 and use['full'] < 1 and use['month'] and jammed(info, world.status['tick']): use.update(can=min(use['can'], use['month']), full=1.0)
         trains, trip = use['trains'], use['trip']
-        soon = round(use['full'] + more * 30.4 / trip / use['can'], 2); third = which == 1 and shared[sid] >= SHARED and info.get('kind') != 'through'
+        ahead = coming(world, state, sid) if which == 1 else 0; extra = max(more, math.ceil((ahead - use['month']) * trip / 30.4)) if ahead > use['month'] else more  # trains still to come
+        soon = round(max(use['full'] + more * 30.4 / trip / use['can'], ahead / use['can']), 2); third = which == 1 and shared[sid] >= SHARED and info.get('kind') != 'through'
         row = {'station': sid, 'name': info['town'], 'line': line['id'], 'which': which, 'soon': soon, **use, 'advice': 'fine', 'reason': f"{info['town']} uses {soon:.0%} of what it can handle"}; out.append(row)
         if soon < WARN and not third: continue
-        why = f"{info['town']} gets {use['month']} trains a month of at most {use['can']}, they wait {use['waits']} days before the entry" + (f'; {shared[sid]} sources share it' if third else '')
-        other = 'second destination' if which == 1 else 'second loading station'; need = (use['month'] + more * 30.4 / trip) / WARN
+        why = f"{info['town']} gets {use['month']} trains a month of at most {use['can']}, they wait {use['waits']} days before the entry" + (f'; its sources make enough for {ahead:.0f}' if ahead > use['month'] else '') + (f'; {shared[sid]} sources share it' if third else '')
+        other = 'second destination' if which == 1 else 'second loading station'; need = max(use['month'] + more * 30.4 / trip, ahead) / WARN
         try:
             if (no := q.get('refused')) and world.status['tick'] - no['tick'] < REFUSED * DAY: raise NoRoom(no['why'])
             shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
@@ -788,7 +805,7 @@ def status(c, state, more=0, world=None):
                 # Trains no longer wait, and there is room for trains the present station cannot take: at most a quarter more. But every trip gets longer.
                 now = max(0, int((use['can'] * WARN - use['month']) * trip / 30.4)); a = job['after']
                 detour = 0 if a['kind'] != 'through' or info.get('kind') == 'through' else (len(a['loop']['way']) + 2 * a['length'] if a.get('loop') else 2 * a['length'] + 2 * a['high'] + 10) / (2.4 * plan['stats']['distance'])
-                gain = each * (trains * (wait - detour) + max(0, min(room, max(more, math.ceil(trains / 4))) - now)) - job['price'] * world.limits['interest'] / 100
+                gain = each * (trains * (wait - detour) + max(0, min(room, max(extra, math.ceil(trains / 4))) - now)) - job['price'] * world.limits['interest'] / 100
                 best = {'price': job['price'], 'trains': room, 'gain': round(gain), 'job': job, 'will': round(can, 1)}
                 if can >= need: break
             if best is None and soon < WARN: pass
