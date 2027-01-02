@@ -38,6 +38,8 @@ class Status(unittest.TestCase):
         self.assertEqual(self.state(True, "busy", {}, "", 5, building=True), "busy")
 
     def test_not_allowed_gives_the_exact_command(self):
+        with mock.patch.object(lc.config, "get", lambda k, d="": "yes" if k == "LIVE_VIEW_ONLY" else d):
+            self.assertEqual(lc.classify(True, "ok", IN | {"company": 255}, "", 99)["state"], "watching")
         r = lc.classify(True, "ok", IN | {"company": 255}, "", 99)
         self.assertEqual((r["state"], r["command"]), ("refused", f"authorized_key add company:3 {KEY}"))
         self.assertEqual(lc.classify(True, "ok", IN | {"company": 255, "public_key": "x\nquit"}, "", 99)["command"], "")

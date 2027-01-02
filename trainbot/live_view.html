@@ -78,7 +78,7 @@ function findTown(x){x=x.trim();if(town.has(x))return x;const l=x.toLowerCase();
 async function act(name,body={}){let r,d;try{r=await fetch('/do/'+name,{method:'POST',headers:{'Content-Type':'application/json','X-Page-Key':KEY},body:JSON.stringify(body)});d=await r.json()}catch(e){return'Live view program is not running'}
  if(d.control)controls(d.control);return r.ok?'':d.error}
 async function loadTowns(){try{const L=await(await fetch('/towns')).json();town=new Map(L.map(t=>[t[0],t]));$('towns').replaceChildren(...L.map(t=>{const o=el('option');o.value=t[0];o.label=t[3].toLocaleString('en-GB')+' people';return o}));buttons()}catch(e){townKey=''}}
-const STATE={unknown:'… Looking for the bot',off:'○ Not started',joining:'… Joining the server',in:'✓ In company ',busy:'… Busy',refused:'⚠ Refused'};
+const STATE={unknown:'… Looking for the bot',off:'○ Not started',joining:'… Joining the server',in:'✓ In company ',busy:'… Busy',refused:'⚠ Refused',watching:'● Watching'};
 function controls(c){if(runId&&c.run!==runId)return location.reload();runId=c.run;C=c;for(const i of['halt','bot','plan'])$(i).hidden=i!=='bot'&&!c.configured;$('bot').hidden=false;
  if(!c.configured){text('botstate','○ Not set up');text('botwhy','This page only shows the game. To use the bot, copy .env.example to .env, fill it in and start this program again.');for(const i of['start','stop'])$(i).hidden=true;$('lines').hidden=true;return}
  const s=c.bot.state,k=c.towns+' '+(s==='in');if(k!==townKey){townKey=k;loadTowns()}

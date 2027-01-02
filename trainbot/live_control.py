@@ -47,6 +47,8 @@ def classify(alive, link, status, log, age, building=False):
     """Bot status for the page. link: 'ok', 'busy' (another program holds it), 'none' or 'bad'."""
     company = config.COMPANY + 1
     out = lambda state, reason="", command="": {"state": state, "reason": reason, "command": command}
+    if config.get("LIVE_VIEW_ONLY").lower() in ("yes", "1", "true"):
+        return out("watching", "This page only watches. The bot plays from another program, so it cannot be started or stopped here.")
     if not alive:
         return out("off", log)
     if link == "ok" and status.get("in_game"):
