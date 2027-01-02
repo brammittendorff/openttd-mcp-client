@@ -43,8 +43,16 @@ def log_reason(log):
     return ""
 
 
-def classify(alive, link, status, log, age, building=False):
-    """Bot status for the page. link: 'ok', 'busy' (another program holds it), 'none' or 'bad'."""
+def playing(now=None):
+    """True while `bot.py play` works in any window: it then keeps writing its log or its list of lines. A round can be silent for some minutes."""
+    def at(f):
+        try: return f.stat().st_mtime
+        except OSError: return 0
+    return (now or time.time()) - max(at(DATA / "play.log"), at(DATA / "play.json")) < 300
+
+
+def classify(alive, link, status, log, age, building=False, plays=False):
+    """Bot status for the page. link: 'ok', 'busy' (another program holds it), 'none' or 'bad'. plays: see playing()."""
     company = config.COMPANY + 1
     out = lambda state, reason="", command="": {"state": state, "reason": reason, "command": command}
     if config.get("LIVE_VIEW_ONLY").lower() in ("yes", "1", "true"):
@@ -64,6 +72,8 @@ def classify(alive, link, status, log, age, building=False):
                    f"authorized_key add company:{company} {key}" if re.fullmatch(r"[0-9A-Fa-f]{64}", key) else "")
     if link == "busy" and building:
         return out("busy", "The bot is building.")
+    if link == "busy" and plays:                           # before the log: an old message there must not offer a restart
+        return out("busy", "The bot is playing by itself and uses its link to the game. Planning a line here has to wait.")
     if log:
         return out("refused", log)
     if age < JOIN_TIME:
@@ -192,7 +202,7 @@ class Control:
         except psutil.Error:
             p, age = None, 0
         link, s = self.ask() if p else ("none", {})
-        self.bot = classify(bool(p), link, s, log, age, self.building())
+        self.bot = classify(bool(p), link, s, log, age, self.building(), playing())
         if self.bot["state"] in ("off", "refused"):
             self.towns, self.towns_at = {}, 0
 
@@ -223,7 +233,7 @@ class Control:
             except (KeyError, TypeError):
                 pass
         job = self.job
-        return {"configured": True, "run": self.run_id, "company": config.COMPANY + 1, "bot": self.bot, "stopped": config.STOP.exists(), "note": self.note,
+        return {"configured": True, "run": self.run_id, "company": config.COMPANY + 1, "bot": self.bot, "playing": playing(), "stopped": config.STOP.exists(), "note": self.note,
                 "job": {"kind": job["kind"], "text": job["text"], "seconds": round(time.time() - job["at"])} if job else None,
                 "offer": self.offer, "queue": rows[::-1], "towns": len(self.towns), "max_trains": MAX_TRAINS}
 
@@ -285,6 +295,8 @@ class Control:
         state = self.bot["state"]
         if not self.job and state not in ("off", "refused") and self.process():
             raise Refused("The bot is already running.")
+        if not self.job and playing() and self.process():
+            raise Refused("The bot is playing. Stop it first if you want to start it again.")
 
         def go():
             if self.process():

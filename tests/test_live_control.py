@@ -17,6 +17,7 @@ os.environ.update(BOT_DATA=TMP.name, OTTD_SERVER="127.0.0.1:3999", OTTD_COMPANY=
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "trainbot"))
 import config
 import live_control as lc
+import live_panel
 import live_view
 
 KEY = "AB" * 32
@@ -36,6 +37,17 @@ class Status(unittest.TestCase):
         self.assertEqual(self.state(True, "ok", {"in_game": False}, "", 99), "refused")
         self.assertEqual(self.state(True, "busy", {}, "", 99), "busy")
         self.assertEqual(self.state(True, "busy", {}, "", 5, building=True), "busy")
+
+    def test_a_bot_that_plays_by_itself_is_not_another_program(self):
+        r = lc.classify(True, "busy", {}, "The server said: an old message", 99, plays=True)
+        self.assertEqual(r["state"], "busy"); self.assertIn("playing by itself", r["reason"])
+        self.assertIn("Another program", lc.classify(True, "busy", {}, "", 99)["reason"])
+        log = config.DATA / "play.log"; log.write_text("12:00:00 x"); self.addCleanup(log.unlink); self.addCleanup((config.DATA / "play.json").unlink, missing_ok=True)
+        self.assertTrue(lc.playing()); os.utime(log, (1, 1)); self.assertFalse(lc.playing())
+        (config.DATA / "play.json").write_text("{}"); self.assertTrue(lc.playing())
+        c = lc.Control(); c.bot = {"state": "refused", "reason": "", "command": ""}
+        with mock.patch.object(c, "process", lambda: object()), mock.patch.object(c, "script", lambda what: self.fail(what)), self.assertRaises(lc.Refused):
+            c.start()
 
     def test_not_allowed_gives_the_exact_command(self):
         with mock.patch.object(lc.config, "get", lambda k, d="": "yes" if k == "LIVE_VIEW_ONLY" else d):
@@ -173,6 +185,79 @@ class Actions(unittest.TestCase):
         self.assertEqual(self.ran, [])
 
 
+def train(id, **more):
+    return {"id": id, "number": id, "name": None, "location": {"x": 10, "y": id}, "speed_kmh": 90, "stopped": False, "crashed": False, "lost": False, "hidden_in_depot_or_tunnel": False,
+            "order": {"type": "go to station", "station": "South"}, "profit_this_year": 100, "profit_last_year": 50, "age_years": 1, "max_age_years": 15, "reliability_pct": 80,
+            "cargo": {"WOOD": {"loaded": 5, "capacity": 40}}} | more
+
+
+def station(id, name, **cargo):
+    return {"id": id, "name": name, "owner_id": 2, "location": {"x": id, "y": 1}, "cargo": {k: {"waiting": w, "rating_pct": r} for k, (w, r) in cargo.items()}}
+
+
+class Panel(unittest.TestCase):
+    """What each item of the menu shows, from files as the bot writes them."""
+    def setUp(self):
+        live_panel._files.clear(); self.addCleanup(live_panel._files.clear)
+        line = {"id": 1, "state": "running", "cargo": 7, "src": 4, "dst": 9, "a": "Hill Forest", "b": "Dale Sawmill", "trains": 2, "stations": [1, 2], "earned": {"1": [5, 0], "2": [5, 0]}, "started": [1950, 3]}
+        self.put("play.json", {"lines": [line, line | {"id": 2, "state": "given up", "a": "Old Forest", "earned": {}, "reason": "no room"}]})
+        self.put("line_1.json", {"stats": {"distance": 120}, "stations": [{"platforms": 2, "length": 7}, {"platforms": 3, "length": 25}]})
+        self.put("stations.json", {"2": {"shape": {"stages": [[0, 1], [0, 1, 2, 3]]}}})
+        self.seen = {"trains": [train(1), train(2, lost=True), train(3, stopped=True, hidden_in_depot_or_tunnel=True), train(4, speed_kmh=0)], "cargos": {7: "WOOD"},
+                     "stations": [station(2, "South"), station(1, "North", WOOD=(30, 71), COAL=(5, 40))],
+                     "industries": {4: {"name": "Hill Forest", "town": "Hill", "produces": [{"cargo": "WOOD", "last_month": 521, "transported_pct": 90}]}}}
+
+    def put(self, name, body):
+        f = config.DATA / name; f.write_text(body if isinstance(body, str) else json.dumps(body), encoding="utf-8"); self.addCleanup(f.unlink, missing_ok=True); live_panel._files.clear()
+
+    def test_trains(self):
+        rows = {r[0]: r for r in live_panel.trains(self.seen)["trains"]}
+        self.assertEqual([rows[i][2] for i in (1, 2, 3, 4)], ["Running", "Lost", "In depot", "Waiting"])
+        self.assertEqual(rows[1][3], "Hill Forest - Dale Sawmill"); self.assertEqual(rows[3][3], ""); self.assertEqual(live_panel.trains({}), {"trains": None})
+
+    def test_lines(self):
+        first, second = live_panel.line_rows(self.seen)["lines"]
+        self.assertEqual([first[k] for k in ("profit", "made", "moved", "rating", "waiting", "distance", "cargo", "ends")], [200, 521, 90, 71, 30, 120, "Wood", [[1, 1], [2, 1]]])
+        self.assertTrue(second["over"]); self.assertEqual(second["trouble"], "no room")
+        self.seen["industries"][4]["name"] = "Another Mine"                                # the number of a closed industry, used again
+        self.assertIsNone(live_panel.line_rows(self.seen)["lines"][0]["made"])
+        self.assertEqual(len(live_panel.line_rows({})["lines"]), 2)                         # the game is closed: the files still tell a lot
+
+    def test_stations(self):
+        north, south = live_panel.station_rows(self.seen)["stations"]
+        self.assertEqual(north["cargo"], [["Coal", 5, 40], ["Wood", 30, 71]])
+        self.assertEqual([south[k] for k in ("platforms", "length", "most", "sources", "coming", "trains")], [3, 25, 4, 1, 521, 2])
+
+    def test_problems(self):
+        left = {f"left {i} 7": {"text": f"Nobody collects the Wood of {i}", "since": [1950, 1]} for i in range(200)}
+        self.put("faults.json", {"list": left | {"bends 1": {"text": "1 tight bend, the worst at (71, 17): 88 km/h", "since": [1951, 2]}}})
+        here = f"{config.SERVER} {config.COMPANY} [64, 64]"; at = {"still": True, "since": 1000, "at": [10, 4], "lost": 0}
+        jams = {"game": here, "tick": 1000 + 74 * 9, "trains": {"4": at, "2": {"lost": 1000}}, "jams": [{"place": "North", "kind": "station", "first": 1000, "tile": [1, 1], "cleared": False}, {"place": "x", "cleared": True}]}
+        self.put("jams.json", jams); groups = {g["key"]: g for g in live_panel.problems(self.seen)["groups"]}
+        self.assertEqual([r["text"] for r in groups["trains"]["rows"]], ["Train 2 is lost, for 9 days", "Train 4 has stood still for 9 days"])
+        self.assertEqual([r["text"] for r in groups["jams"]["rows"]], ["North: the station is full"])
+        self.assertEqual(groups["faults"]["rows"], [{"text": "1 tight bend, the worst at (71, 17): 88 km/h", "sub": "Since 1951-02", "xy": [71, 17]}])
+        self.assertEqual((groups["left"]["all"], len(groups["left"]["rows"])), (200, live_panel.SHOWN)); self.assertEqual(live_panel.worries(self.seen), 4)
+        self.put("jams.json", jams | {"game": "203.0.113.5:3979 2 [64, 64]"}); self.assertEqual(live_panel.worries(self.seen), 2)      # the memory of another game
+
+    def test_log_and_latest_action(self):
+        self.put("client.out", "never this one"); self.put("play.log", "".join(f"12:00:{i % 60:02} row {i}\n" for i in range(9000)) +
+                 "12:30:00 extra trains done\n12:30:01 fault: a\n12:30:02 A does not join B\n12:30:03 password hunter-two\n")
+        r = live_panel.log(); self.assertEqual((r["file"], len(r["lines"]), r["lines"][0]), ("play.log", 200, "12:30:03 password ***"))
+        self.put("play.log", "12:30:00 extra trains done\n12:30:01 fault: a\n12:30:02 A does not join B\n"); self.assertEqual(live_panel.doing()[:2], ["12:30:00", "extra trains done"])
+        os.utime(config.DATA / "play.log", (1, 1)); self.assertIsNone(live_panel.doing())
+
+    def test_years(self):
+        row = lambda y, m, income, last: json.dumps({"year": y, "month": m, "income": income, "costs": 10, "result_last_year": last})
+        self.put("history.jsonl", "\n".join([row(1999, 5, 1, 0), row(1950, 11, 100, 0), row(1951, 1, 20, 95), row(1951, 2, 40, 95), '{"year": 19']))
+        self.assertEqual(live_panel.years(), [[1950, 95, True], [1951, 30, False]])
+
+    def test_broken_files_do_no_harm(self):
+        for f in ("play.json", "stations.json", "jams.json", "faults.json", "line_1.json", "history.jsonl"): self.put(f, '{"half')
+        for make in live_panel.TABS.values(): json.dumps(make(self.seen)); json.dumps(make({}))
+        self.assertEqual(live_panel.years(), [])
+
+
 class Http(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -214,6 +299,13 @@ class Http(unittest.TestCase):
         for secret in ("hunter-two", "t" * 64, TMP.name):
             self.assertNotIn(secret, page + state)
         self.assertEqual(self.ask("/", Host="evil.example")[0], 403)
+
+    def test_tabs(self):
+        page = self.ask("/")[1]
+        for t in live_panel.TABS:
+            code, body, headers = self.ask(f"/panel/{t}"); self.assertEqual(code, 200); json.loads(body)
+            self.assertIn("application/json", headers["Content-Type"]); self.assertIn(f'id="p-{t}"', page); self.assertEqual(self.ask(f"/panel/{t}", Host="evil.example")[0], 403)
+        self.assertEqual(self.ask("/panel/queue.json")[0], 404); self.assertEqual(self.ask("/panel/../play.json")[0], 404)
 
     def test_page_never_builds_html_from_text(self):
         page = (lc.HERE / "live_view.html").read_text(encoding="utf-8")

@@ -151,11 +151,13 @@ looks, so the first one cannot tell much. With `--fix` it starts trains that sto
 train per game year: stop it again and it stays stopped. It leaves trains without full orders alone, and starts nothing when a
 large part of the company stands still. Set `BOT_UPKEEP=1` to let `watch` do this by itself. Upkeep never sells, removes or buys.
 
-**Live map:** run `map.cmd`, then open <http://127.0.0.1:8765>. You can start and stop the bot and build town lines on this page:
+**Live map:** run `map.cmd`, then open <http://127.0.0.1:8765>. The menu on the right has **Overview**, **Trains** (click one to follow it), **Lines**,
+**Stations**, **Problems**, **Companies**, **Build** and **Log**. What the bot says is read from `data/play.log` and `data/*.out`, so send the output of
+`bot.cmd play --build` to `data/play.log` to see it there. You can start and stop the bot and build town lines on this page:
 
 1. **Start bot.** The page shows whether the bot is in your company. If the company does not allow it yet, the page shows the
    exact command for the server host. Then press **Restart bot**.
-2. **Plan a line.** Type two towns or pick them on the map, choose the number of trains and press **Check price**. This builds
+2. **Plan a line**, under **Build**. Type two towns or pick them on the map, choose the number of trains and press **Check price**. This builds
    nothing. It shows the cost, the distance and the people near the stations.
 3. **Build for £...** builds that one line. Your lines are listed with their state, and the reason when one fails.
 4. **Emergency stop** halts all building and spending at once (it creates `data\STOP`). Trains keep running.
