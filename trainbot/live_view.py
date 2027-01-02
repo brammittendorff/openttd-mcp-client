@@ -8,8 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import numpy as np
 from PIL import Image
-import config
+import config, live_panel
 from live_control import Control, Refused
+from live_panel import urgent  # noqa: F401  (used by the tests)
 
 HERE = Path(__file__).resolve().parent
 LIVE, SERVER, ME = config.DATA, config.SERVER, config.COMPANY
@@ -21,6 +22,7 @@ state = {"ok": False, "error": "Starting"}
 png = b""
 builds, feed = deque(maxlen=4000), deque(maxlen=60)
 seq, lock = 0, threading.Lock()
+seen, asked = {}, 0          # the game as read last, for the menu; when somebody last opened a tab that needs stations and industries
 control = Control()
 
 
@@ -109,6 +111,7 @@ def current_lines():
 
 
 def draw_map(G):
+    """Make the picture of the map. Returns the corners of our own network, or None."""
     global png
     raw = G.raw_map(); sy, sx = raw.shape[:2]
     t, owner = raw[..., 0] >> 4, raw[..., 4] & 31
@@ -131,53 +134,56 @@ def draw_map(G):
                     break
     img[(t == 5) & (owner == ME)] = (140, 194, 250)
     b = io.BytesIO(); Image.fromarray(img).save(b, "PNG"); png = b.getvalue()
+    ours = np.isin(t, (1, 5, 9)) & (owner == ME); xs, ys = np.flatnonzero(ours.any(0)), np.flatnonzero(ours.any(1))
+    return [int(v) for v in (xs[0], ys[0], xs[-1], ys[-1])] if len(xs) else None
+
+
+def books(c):
+    """What came in and went out of our company: [[what, this year, last year], ...]."""
+    both, out = (c["this_year"], c["last_year"]), []
+    for text, keys in (("Income from trains", ("train_income",)), ("Other income", ("road_income", "aircraft_income", "ship_income")),
+                       ("Running costs", ("train_running", "road_running", "aircraft_running", "ship_running", "property")), ("Loan interest", ("loan_interest",)),
+                       ("Building", ("construction",)), ("New vehicles", ("new_vehicles",)), ("Other", ("other",))):
+        row = [sum(y.get(k) or 0 for k in keys) for y in both]
+        if any(row): out.append([text, *row])
+    return out
 
 
 def read_game():
-    global state
-    G, slow, map_at, extra, ver = None, 0, 0, {}, 0
+    global state, seen
+    G, slow, map_at, near_at, far_at, extra, ver, box, near = None, 0, 0, 0, 0, {}, 0, None, {}
     while True:
         start = time.time()
         try:
             if G is None:
                 from player_game import Game      # skips the bot's own copy of the game
-                G = Game()
+                G = Game(); near, near_at, far_at = {"cargos": G.cargos()}, 0, 0
             if start - slow > 5:
                 comp = []
                 for c in G.companies():
                     y, last, q = c["this_year"], c["last_year"], c["last_quarter"] or {}
-                    comp.append({"id": c["id"], "name": c["name"], "money": c["money"], "trains": c["vehicles"]["train"], "planes": c["vehicles"]["aircraft"],
+                    comp.append({"id": c["id"], "name": c["name"], "money": c["money"], "loan": c["loan"], "trains": c["vehicles"]["train"], "planes": c["vehicles"]["aircraft"],
                                  "profit": sum(y.values()) - (y.get("construction") or 0) - (y.get("new_vehicles") or 0),
                                  "last_profit": sum(last.values()) - (last.get("construction") or 0) - (last.get("new_vehicles") or 0),
                                  "score": q.get("performance")})
                 extra = {"date": G.date(), "companies": comp, "bots": [c["name"] for c in G.clients() if c["company"] == ME and is_bot(c["name"])][:1],
-                         "towns": [[t["name"], t["location"]["x"], t["location"]["y"], t["population"]] for t in sorted(G.towns(), key=lambda t: -t["population"])[:45]]}
+                         "towns": [[t["name"], t["location"]["x"], t["location"]["y"], t["population"]] for t in sorted(G.towns(), key=lambda t: -t["population"])[:45]],
+                         "books": next((books(c) for c in G.companies() if c["id"] == ME), []), "years": live_panel.years(), "problems": live_panel.worries(seen)}
                 slow = start
             if start - map_at > 12:
-                draw_map(G); map_at = start; ver += 1
+                box = draw_map(G); map_at = start; ver += 1
+            if start - asked < 30 and start - near_at > 10:          # only while somebody looks at them: a large map has thousands
+                near["stations"] = [q for q in G.stations() if q["owner_id"] == ME]; near_at = start
+                if start - far_at > 60:
+                    near["industries"] = {i["id"]: i for i in G.industries()}; far_at = start
+            vs = G.vehicles(ME, "train"); seen = {**near, "trains": vs}
             tr = [[v["id"], v["location"]["x"], v["location"]["y"], v["speed_kmh"], sum(c["loaded"] for c in v["cargo"].values()), sum(c["capacity"] for c in v["cargo"].values()),
-                   v["profit_this_year"], v["order"].get("station") or "", v["order"]["type"]] for v in G.vehicles(ME, "train")]
-            state = {"ok": True, "map": ver, "trains": tr, "now": current_lines(), "stopped": (LIVE / "STOP").exists(), **extra}
+                   v["profit_this_year"], v["order"].get("station") or "", v["order"]["type"], live_panel.condition(v), live_panel.name(v), live_panel.goods(v)] for v in vs]
+            state = {"ok": True, "map": ver, "box": box, "trains": tr, "now": current_lines(), "stopped": (LIVE / "STOP").exists(), **extra}
         except Exception as e:                      # game closed or restarted: keep the page up and try again
-            G = None; state = {"ok": False, "retry": True, "error": f"Can't read the game ({type(e).__name__}). " + ("Is the bot started?" if config.VIEW == "bot" else "Is OpenTTD open and in the session?")}
+            G = None; seen = {}; state = {"ok": False, "retry": True, "error": f"Can't read the game ({type(e).__name__}). " + ("Is the bot started?" if config.VIEW == "bot" else "Is OpenTTD open and in the session?")}
             time.sleep(4)
         time.sleep(max(.1, 1 - (time.time() - start)))
-
-
-FIRST = ('trouble', 'queue', 'way out', 'dead end', 'rating', 'no train waits', 'rails', 'bends', 'left')  # what costs most comes first
-
-
-def urgent(rows):
-    """The list of what is wrong, clogged stations first and what nobody collects last; of the same kind the oldest first."""
-    kind = lambda k: next((i for i, f in enumerate(FIRST) if k.startswith(f + ' ')), 0)
-    return [r for _, r in sorted(rows.items(), key=lambda q: (kind(q[0]), q[1]['since']))]
-
-
-def faults():
-    """What the bot itself still finds wrong, from faults.py: [[text, year, month], ...], what costs most first. All of them are counted, and the first 60 are shown."""
-    try: rows = json.loads((config.DATA / "faults.json").read_text(encoding="utf-8"))["list"]
-    except (OSError, ValueError, KeyError): return {"all": 0, "first": []}
-    return {"all": len(rows), "first": [[r["text"], *r["since"]] for r in urgent(rows)[:60]]}
 
 
 class Page(BaseHTTPRequestHandler):
@@ -201,8 +207,13 @@ class Page(BaseHTTPRequestHandler):
             m = re.search(r"since=(\d+)", self.path); since = int(m[1]) if m else 0
             with lock:
                 now = time.time(); new = [[s, x, y, n, round(now - at, 1)] for s, x, y, n, at in builds if s > since][-1500:]
-                body = {**state, "me": ME, "builds": new, "seq": seq, "feed": list(feed), "faults": faults()}
-            return self.json({**body, "control": control.view()})
+                body = {**state, "me": ME, "builds": new, "seq": seq, "feed": list(feed)}
+            return self.json({**body, "doing": live_panel.doing(), "control": control.view()})
+        if path.startswith("/panel/") and (make := live_panel.TABS.get(path[7:])):       # one tab of the menu; the page asks only for the one it shows
+            global asked
+            if path[7:] in ("lines", "stations"):
+                asked = time.time()
+            return self.json(make(seen))
         self.reply(b"", "text/plain", 404)
 
     def do_POST(self):
