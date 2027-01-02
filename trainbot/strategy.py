@@ -1366,7 +1366,7 @@ def grow(c, state, memory):
     if options.ask('ratings', 'look', c, state): memory.pop('looked', None)  # a rating falls fast: do not wait for the next look
     if renews(state): options.ask('renewal', 'step', c, state)
     elif state['lines'] and not memory.get('kept'): memory['kept'] = True; w.log('Old trains are not replaced, because that sells them. Set OTTD_RENEW=1 in .env to allow it.')
-    options.ask('bridges', 'step', c, state); options.ask('faults', 'step', c, state)
+    options.ask('bridges', 'step', c, state); options.ask('checkup', 'step', c, state); options.ask('faults', 'step', c, state)
     options.ask('gather', 'closures', c, state); options.ask('move', 'step', c, state); options.ask('gather', 'step', c, state); moved = options.ask('move', 'busy', default=set())
     for sid in options.ask('stations', 'unfinished', default=()):  # a stage that was interrupted, or a way out of the first kind, which cuts off the depot
         if day_of(s) - memory.setdefault('mended', {}).get(sid, -99) >= 30: memory['mended'][sid] = day_of(s); options.ask('stations', 'finish', c, sid)

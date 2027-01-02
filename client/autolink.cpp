@@ -320,6 +320,10 @@ static json DoCommandRequest(const std::string &name, const json &a, bool test)
 	if (name == "to_depot") {
 		return Run<Commands::SendVehicleToDepot>(test, veh(), DepotCommandFlags{DepotCommandFlag::DontCancel}, VehicleListIdentifier{});
 	}
+	/* A check-up at the nearest depot: the train drives on by itself, with the orders it has. */
+	if (name == "check_up") {
+		return Run<Commands::SendVehicleToDepot>(test, veh(), DepotCommandFlags{DepotCommandFlag::Service, DepotCommandFlag::DontCancel}, VehicleListIdentifier{});
+	}
 	if (name == "buy") {
 		return Run<Commands::BuildVehicle>(test, ArgTile(a), EngineID{a.at("engine").get<uint16_t>()}, false,
 				a.contains("cargo") ? static_cast<CargoType>(a.at("cargo").get<uint8_t>()) : INVALID_CARGO, ClientID::Invalid);

@@ -16,7 +16,7 @@ LIVE, SERVER, ME = config.DATA, config.SERVER, config.COMPANY
 PORT = int(config.get("LIVE_VIEW_PORT", "8765"))
 LABEL = {"track": "Laid track", "signal": "Placed signals", "bridge": "Built bridges", "tunnel": "Dug tunnels", "lower": "Lowered land", "station": "Built station parts", "depot": "Built a depot",
          "clear": "Cleared tiles", "buy": "Bought engines and wagons", "attach": "Coupled wagons", "clone": "Bought trains", "start_stop": "Started trains",
-         "order_station": "Set orders", "remove_track": "Removed track", "statue": "Built a statue", "depot_order": "Sent trains to depot", "to_depot": "Sent trains to depot", "convert": "Converted track to maglev", "sell": "Sold old trains", "level": "Levelled land", "tree": "Planted trees"}
+         "order_station": "Set orders", "remove_track": "Removed track", "statue": "Built a statue", "depot_order": "Sent trains to depot", "to_depot": "Sent trains to depot", "check_up": "Sent trains for a check-up", "convert": "Converted track to maglev", "sell": "Sold old trains", "level": "Levelled land", "tree": "Planted trees"}
 state = {"ok": False, "error": "Starting"}
 png = b""
 builds, feed = deque(maxlen=4000), deque(maxlen=60)
