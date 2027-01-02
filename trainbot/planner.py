@@ -232,7 +232,7 @@ DEEP = 12  # tiles under ground at most: each costs an eighth more than the one 
 DUG = 64  # added to the span of a tunnel under flat land: one tile down before it and one up behind it
 EARLY = 5  # so many tiles before an obstacle a tunnel may begin: beside a diagonal railway there is no room for its mouth
 RUN = 8  # tiles since the last curve, capped; a 7 tile train then never bends twice
-BEND = 26  # price in tenths of a tile for every tile that a bend comes too early after the last one
+BEND = 60  # price in tenths of a tile for every tile that a bend comes too early after the last one
 WHOLE = 64  # bit in the allowed tracks: nothing else is on the tile, so a bridge may start here
 APART = 150  # price of every tile where the two lanes would not lie next to each other: only an obstacle is worth that
 
@@ -329,6 +329,7 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
             continue
         # tunnel: this tile slopes up ahead and the way comes out where the land is as low again; what stands on top does not matter
         if slope[y, x] == SIDES[d] and True:
+            way = 0  # what the tiles in between would cost as track: a bridge or tunnel is no way around that price
             for n in range(1, DEEP + 2):
                 ex, ey = x + ddx[d] * n, y + ddy[d] * n
                 nx, ny = ex + ddx[d], ey + ddy[d]
@@ -337,11 +338,12 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                 if under[ey, ex] >> z[y, x] & 1:
                     break
                 if z[ey, ex] != z[y, x]:
+                    way += extra[ey, ex]
                     continue
                 if n == 1 or slope[ey, ex] != SIDES[(d + 2) % 4] or not allow[ey, ex] & WHOLE:
                     break
                 bend = abs(rel)
-                c = 50 + 14 * (n + 1) + 40 * max(0, n - 7) + extra[ey, ex] + (apart if apart and not partner(x, y, d, 6) else 0) + (apart if apart and not partner(ex, ey, d, 6) else 0)
+                c = 50 + 14 * (n + 1) + 40 * max(0, n - 7) + way + extra[ey, ex] + (apart if apart and not partner(x, y, d, 6) else 0) + (apart if apart and not partner(ex, ey, d, 6) else 0)
                 nrun = min((0 if bend else run) + n + 1, RUN - 1)
                 if bend:
                     c += 5 + BEND * (RUN - 1 - run)
@@ -386,10 +388,12 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
             continue
         base += z[y, x]
         bend = abs(rel)
+        way = 0
         for n in range(1, max_span + 1):
             mx, my = x + ddx[d] * n, y + ddy[d] * n
             if not (0 <= mx < w and 0 <= my < h) or not over[my, mx]:
                 break
+            way += extra[my, mx]
             if z[my, mx] + (0 if slope[my, mx] == 0 else 1 if slope[my, mx] < 16 else 2) > base:
                 break
             ex, ey = mx + ddx[d], my + ddy[d]
@@ -404,7 +408,7 @@ def _search(allow, over, slope, z, trees, extra, pair, double, track, head, max_
                     side = apart
                 if not partner(ex, ey, d, 6):
                     side += apart
-            c = side + extra[ey, ex] + 60 + 14 * (n + 2) + (25 * (n - 9) if n > 9 else 0) + (40 if n == 1 else 0) + (8 if slope[y, x] else 0) + (8 if slope[ey, ex] else 0)
+            c = side + way + extra[ey, ex] + 60 + 14 * (n + 2) + (25 * (n - 9) if n > 9 else 0) + (40 if n == 1 else 0) + (8 if slope[y, x] else 0) + (8 if slope[ey, ex] else 0)
             nrun = min((0 if bend else run) + n + 2, RUN - 1)
             if bend:
                 c += 5 + BEND * (RUN - 1 - run)
