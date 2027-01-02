@@ -1,6 +1,6 @@
 # Working on this project
 
-A train bot, a read-only MCP server and a live map for OpenTTD 16.0 on Windows, Linux and macOS. `README.md` is the user's guide; read it first.
+A standalone train bot with a live map for OpenTTD 16.0 on Windows, Linux and macOS, and an optional read-only MCP server. `README.md` is the user's guide; read it first.
 
 ## Hard rules
 

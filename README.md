@@ -1,14 +1,15 @@
-# openttd-mcp-client
+# OpenTTD train bot
 
-A train-building bot, a read-only MCP server and a live map for **OpenTTD 16.0** on Windows, Linux and macOS.
+A standalone bot that runs a train company in **OpenTTD 16.0** by itself, with a live map in your browser. For Windows, Linux and macOS.
+It needs no AI. If you want, an AI assistant such as Claude can look at your game through the included MCP server.
 
 > **Experimental.** The bot spends your company's money. Try it on a server of your own first, and always look at a dry run
 > before you use `--build`.
 
 - **Bot:** looks at the state of the game, chooses freight and passenger lines that pay, builds them, buys the trains and keeps growing. It joins a multiplayer
   server as its own invisible client, in your company. Every action is a normal game command, checked by the server.
-- **MCP server:** lets an AI assistant such as Claude read the running game. It cannot change anything.
 - **Live map:** a local web page with your trains, companies and what the bot is doing.
+- **MCP server (optional):** lets an AI assistant such as Claude read the running game. It cannot change anything, and the bot does not use it.
 
 Only use the bot on servers where the owner and the other players are fine with it.
 
