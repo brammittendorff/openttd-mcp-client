@@ -50,12 +50,12 @@ def language():
     return locale.getlocale()[0] or ""
 
 
-def player_name(wanted):
-    """A normal name in the language of the game, chosen once and then kept. OTTD_BOT_NAME in .env wins."""
+def player_name(wanted, speaks=""):
+    """A normal name in the language of the game, or in OTTD_BOT_LANGUAGE, chosen once and then kept. OTTD_BOT_NAME in .env wins."""
     kept = find(CLIENT / "private.cfg", "client_name")
     if wanted or kept not in ("", "trainbot"):
         return wanted or kept
-    lang = "nl" if re.match(r"dutch|nl", language(), re.I) else "en"
+    lang = "nl" if re.match(r"dutch|nederlands|nl", speaks or language(), re.I) else "en"
     return f"{random.choice(FIRST[lang])} {random.choice(LAST[lang])}"
 
 
@@ -88,7 +88,7 @@ def start():
         private(key, f"[network]\nclient_secret_key = {secrets.token_hex(32).upper()}\n")
     if not cfg.exists():
         private(cfg, "[gui]\nautosave_interval = 0\n[version]\nversion_string = 16.0\nini_version = 8\n")
-    name = player_name(env.get("OTTD_BOT_NAME"))
+    name = player_name(env.get("OTTD_BOT_NAME"), env.get("OTTD_BOT_LANGUAGE", ""))
     private(CLIENT / "private.cfg", f"[network]\nclient_name = {name}\n")
     if not config.WINDOWS:                           # also files that were copied from somewhere else
         for folder in (DATA, CLIENT):
