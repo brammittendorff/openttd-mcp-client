@@ -199,6 +199,8 @@ class Pairs(unittest.TestCase):
             self.assertTrue(gather.held(state, 99, 1, 5)); self.assertFalse(gather.held(state, 99, 1, 5, W(12)))  # it need not wait for a main line that is full
         state['lines'].append(second := line(6, 16, 3)); state['mains'].append(6); self.assertFalse(gather.loaded(W(12), state, main)); self.assertTrue(gather.loaded(W(64), state, main)); self.assertFalse(gather.loaded(W(64), state, second))
         self.assertEqual([gather.most_pairs(W(n)) for n in (4, 12, 24, 64)], [2, 2, 2, 5])
+        for wide, full in ((2, True), (3, False), (8, False), (None, False)):  # five sources, and no third pair: then the station decides
+            with unittest.mock.patch.object(gather.stations, 'widest', lambda sid: wide): self.assertEqual(gather.loaded(W(12), state, main), full)
 
 
 class Grow(unittest.TestCase):

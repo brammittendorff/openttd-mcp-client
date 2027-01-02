@@ -328,8 +328,11 @@ def most_pairs(world):
 
 
 def loaded(world, state, m):
-    """Whether this main line has sources enough, and the next one should get another pair of tracks to the same place."""
-    return sources(state, m) >= MATES and pairs(state, m['cargo'], m['dst']) < most_pairs(world)
+    """Whether this main line has sources enough, and the next one should get another pair of tracks to the same place, or go to another place. A station that can
+    never get a third platform takes three sources, one that can get three takes six: six mines on two platforms had 47 trains queuing, and the company earned a sixth less."""
+    n, wide = sources(state, m), stations.widest(m['stations'][1])
+    if wide and n >= 3 * max(1, wide - 1): return True
+    return n >= MATES and pairs(state, m['cargo'], m['dst']) < most_pairs(world)
 
 
 def shared(state):

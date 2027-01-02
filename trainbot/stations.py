@@ -629,6 +629,12 @@ def keep(n):
 def plan_file(line): return config.DATA / f"line_{line['id']}.json"
 
 
+def widest(sid):
+    """How many platforms this station can ever get, or None when that is not worked out yet."""
+    shape = notes().get(str(sid), {}).get('shape')
+    return len(shape['stages'][-1]) if shape and shape.get('stages') else None
+
+
 def places(state):
     """{station id: (line, 0 or 1, plan)} of all double lines that run. Lines that share a station count once, the oldest leads."""
     out = {}
