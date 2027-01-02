@@ -142,9 +142,10 @@ class Remedies(Base):
         g.statue_error = ""; found = r.options(g, state, 12); g.statue_error = "no suitable place"
         with self.assertRaises(Halt): r.do(g, found[0], state)
 
-    def test_a_statue_only_with_idle_money_and_when_it_pays_back_soon(self):
+    def test_a_statue_only_with_money_to_spare_and_when_it_pays_back_soon(self):
         g, state = Valley(rating=68), self.line(); g.loads = True; self.watched(g, state); w_ = world.World(g); see = lambda w_, why: r.statues(g, w_, state, r.sources(g, w_, state), why)
-        self.assertEqual(len(see(w_, {})), 1); (g.__setattr__("money", 1_000_000)); self.assertEqual(see(world.World(g), {}), []); g.money = 60_000_000; g.loan = 10_000; self.assertEqual(see(world.World(g), {}), []); g.loan = 0
+        self.assertEqual(len(see(w_, {})), 1); g.money = int(world.World(g).most_loan); self.assertEqual(see(world.World(g), {}), [])  # new lines come first
+        g.money = 60_000_000; g.loan = 10_000; self.assertEqual(len(see(world.World(g), {})), 1); g.loan = 0
         old, r.STATUE_YEARS = r.STATUE_YEARS, .1; why = {}
         try: self.assertEqual(see(world.World(g), why), []); self.assertIn("a statue costs 100,000 for", why[7][0])
         finally: r.STATUE_YEARS = old

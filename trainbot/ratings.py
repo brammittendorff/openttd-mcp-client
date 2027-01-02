@@ -309,7 +309,7 @@ def statues(c, world, state, found, why):
     """One statue helps every station of its town, for good. The game asks for no good name with the town, only for the money and a tile near its middle."""
     import strategy
     from options import Option
-    if world.loan or not strategy.swims(world): return []  # it earns slowly, so everything else comes first
+    if not strategy.flush(world): return []  # while money is short new lines come first; after that it is a purchase like any other, and the one that helps a mine where a train always waits
     out, brought = [], {(i, q['cargo']) for q in state['lines'] for i in (q.get('stations') or [])[0 if isinstance(q['src'], str) else 1:]}
     for town in world.towns:
         mine = [s for s in found if s.town == town['id']]
