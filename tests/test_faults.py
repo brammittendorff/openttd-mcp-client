@@ -135,8 +135,8 @@ class Room(unittest.TestCase):
         import jams, stations
         size = [2]; q = {'id': 5, 'a': 'Mine', 'b': 'Plant', 'state': 'running', 'stations': [1, 2], 'room': 6, 'cargo': 1}; fleet = [{'id': i} for i in range(6)]; m = {'tried': {}}; w_ = NS(status={}, stations=[])
         with mock.patch.object(stations, 'notes', lambda: {}), mock.patch.object(stations, 'places', lambda s: {2: (None, 1, {'stations': [{}, {'platforms': size[0]}]})}), mock.patch.object(jams, 'load', lambda: {}), mock.patch.object(jams, 'advice', lambda *a: {'add_trains': True}), \
-             mock.patch.object(strategy, 'trains_of', lambda w, q: fleet), mock.patch.object(strategy, 'day_of', lambda s: 1000), mock.patch.object(strategy, 'save', lambda s: None), mock.patch.object(faults, 'save', lambda m: None):
-            go = lambda: (faults.room({'lines': [q]}, w_, m), q['room'])[1]
+             mock.patch.object(strategy, 'trains_of', lambda w, q: fleet), mock.patch.object(strategy, 'day_of', lambda s: 1000), mock.patch.object(strategy, 'save', lambda s: None), mock.patch.object(faults, 'save', lambda m: kept.append(json.dumps(m))):
+            go = lambda: (faults.room({'lines': [q]}, w_, json.loads(kept[-1])), q['room'])[1]; kept = [json.dumps(m)]  # every look reads its memory from the file again
             self.assertEqual(go(), 6); size[0] = 6; self.assertEqual(go(), 8); fleet += [{'id': 6}, {'id': 7}]; self.assertEqual(go(), 8)  # once for each time it grows
 
 

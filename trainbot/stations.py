@@ -575,6 +575,7 @@ PAYBACK = 4                        # years
 SHARED = 3                         # sources on one end station: time for a separate way in and out
 WARN = .8                          # from here on there is time to build before the station is really full
 BUSY = .5                          # share of the measured flow from which waiting means that the station is short of room
+AWAY = 120                         # days between two looks in which no train makes a whole round unseen
 GROWS = 1.6                        # a station where trains hardly wait handles at least so many times what was counted: the next count shows whether that is true
 PATIENT = 4                        # days of waiting before the entry that count as this full
 NOTES = config.DATA / 'stations.json'
@@ -633,7 +634,7 @@ def look(c, state, trains=None, tick=None):
     for sid, (_, which, plan) in places(state).items():
         q = n.setdefault(str(sid), {}); m = q.get('meter')
         if not m or tick < m['seen']: m = {'since': tick, 'seen': tick, 'arrived': 0, 'waited': 0, 'last': {}}  # first look, or an older world
-        elif tick - m['seen'] >= DAY * 60: m['since'] += tick - m['seen']; m['seen'], m['last'] = tick, {}  # away for too long: that time does not count, what was counted before stays
+        elif tick - m['seen'] >= DAY * AWAY: m['since'] += tick - m['seen']; m['seen'], m['last'] = tick, {}  # away for too long: that time does not count, what was counted before stays
         last = {}
         for v in trains:
             if sid not in v['stops']: continue

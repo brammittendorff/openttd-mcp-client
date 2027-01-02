@@ -500,7 +500,7 @@ class Load(unittest.TestCase):
             st.look(game, state, [self.train(1, 7 if k % 2 else 6), self.train(2, 6, before, 0), self.train(3, 6, game.place.at(12, 9), 0)], 1000 + k * 74 * 5)
         m = st.notes()["7"]["meter"]
         self.assertEqual((m["arrived"], m["waited"] / 74), (4, 40)); days = (m["seen"] - m["since"]) / 74
-        st.look(game, state, [self.train(1, 7)], m["seen"] + 90 * 74); m = st.notes()["7"]["meter"]  # busy elsewhere for 90 days: that time does not count, the rest stays
+        st.look(game, state, [self.train(1, 7)], m["seen"] + 150 * 74); m = st.notes()["7"]["meter"]  # busy elsewhere for 150 days: that time does not count, the rest stays
         self.assertEqual((m["arrived"], m["waited"] / 74, (m["seen"] - m["since"]) / 74), (4, 40, days))
 
     def test_no_station_is_enlarged_before_a_train_got_through_the_last_one(self):

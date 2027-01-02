@@ -234,7 +234,7 @@ def room(state, world, memory):
     A source where mostly no train stands is no queue, so only the other end counts. And what was calculated for a small station says nothing once it has
     more platforms: then there is room at once. Returns the lines."""
     import jams, ratings
-    seen, wide, ends = ratings.notes().get('seen', {}), memory.setdefault('wide', {}), stations.places(state)
+    seen, wide, ends = ratings.notes().get('seen', {}), memory.setdefault('wide', {}), stations.places(state); known = len(wide)
     today, notes, jammed, out = strategy.day_of(world.status), stations.notes(), jams.load(), []
     at = {s['id']: s for s in world.stations}
     def heaped(q): return any(g[0] == q['cargo'] and g[1] > HEAP and g[2] is not None and g[2] < LOW for g in at.get(q['stations'][0], {}).get('cargo', ()))
@@ -251,7 +251,8 @@ def room(state, world, memory):
         memory['tried'][key] = today; q['room'] = q['grown'] = n + (max(2, n // 3) if heaped(q) or empty or grew else max(1, n // 4)); out.append(q)
         w.log(f"fault: {q['a']} - {q['b']} had room for {n} trains only, but {f'the station has {have} platforms now' if grew else f'they wait less than {most:g} days there'}: now {q['room']}")
         if grew: wide[str(q['id'])] = have
-    if out: strategy.save(state); save(memory)
+    if out: strategy.save(state)
+    if out or len(wide) > known: save(memory)  # the next look reads it from the file, and must know how large the stations were
     return out
 
 
