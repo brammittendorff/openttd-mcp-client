@@ -31,7 +31,7 @@ Releases are early test versions, marked *Pre-release* on the releases page.
 
 ### Windows
 
-1. Download `openttd-trainbot-win64.zip` from the [releases page](https://github.com/brammittendorff/openttd-mcp-client/releases).
+1. Download `openttd-trainbot-win64.zip` from the [releases page](https://github.com/brammittendorff/openttd-trainbot/releases).
 2. Unpack it in a folder of your own, for example `C:\Games`. Do not run it from inside the zip.
 3. Copy `.env.example` to `.env` and fill it in with Notepad.
 4. Go on with [Use](#use).
