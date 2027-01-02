@@ -227,6 +227,11 @@ that much faster ones queue behind goes to rest. A line that jams gets no more t
 and says where somebody has to look. A train that is lost first gets missing track repaired, then goes to the other end of its line when it can
 reach that, and after 60 days to a depot, where it is sold if it is worn out. Only trains on lines the bot built are touched. `data/jams.json` is its memory.
 
+**The bot checks itself** (`trainbot/faults.py`). Once a game month it lists what is wrong in its own company, in the log, on the live map and in
+`data/faults.json`, and repairs what it can: a branch gets room for more trains when its station has grown or nobody waits there, a crowded single track
+gets a second one, a line that earned nothing for two years is ended, land is levelled where no station fits, and trains get a lost depot visit back.
+Stations where trains leave the way they came, tight bends and mines where no train waits are listed too. Tight bends are only listed, not repaired.
+
 **Station ratings** (`trainbot/ratings.py`): the rating is the part of the production a station gets, and above 60% and 80% an industry also grows more
 often than it shrinks. A line where a 112 km/h train always loads stops at 69%: the rest comes from a statue in the town the station is named after (10%),
 a faster engine, or a train of less than three years old. The bot keeps an average of every source, says once a year why one stays under 75%, and buys
@@ -238,8 +243,9 @@ It looks on every round: a rating that falls 8 points within 45 days, or a heap 
 is checked for jams at once. Half a year after a remedy the log says what was expected and what came of it; one that did too little is not repeated there.
 Once a year one line sums up all sources. The aim is 80%, where industries grow most. `data/ratings.json` is its memory.
 
-A statue is bought only without a loan, with idle money, and when it should pay back within six years. A rich company may buy several in one year, and
-that year's result then drops by their price (about 140,000 each in the 1950s). In a test on one map, two games with statues and two without, 8 or 9 of them
+A statue is bought as soon as the company has more spare cash than its largest loan, and when it should pay back within six years, or longer when
+money has been lying idle. A rich company may buy several in one year, and that year's result then drops by their price (about 140,000 each in the 1950s).
+In a test on one map, two games with statues and two without, 8 or 9 of them
 had earned their price back in just under four years.
 
 Double track is laid as one corridor, trains keep to the right. `docs/mainline.md` describes the file that records it, `docs/stations.md` how a busy station is rebuilt.
@@ -260,7 +266,7 @@ python trainbot/merge.py back ID --build         # sends the trains to a depot a
 ```
 
 Without `--build` nothing is changed. All prices and profits are estimates. As much as possible goes to the shared end station; another destination is
-chosen only when it earns clearly more. Branches cross the other lane, roads and rail on bridges, and are laid out for trains of 7 tiles.
+chosen only when it earns clearly more. Branches cross the other lane, roads and rail in tunnels or on bridges, and are laid out for trains of 7 tiles.
 
 `merge.py plan GUEST HOST` lets a finished line use part of another line's track where that way is shorter. Its old track stays, as the way back. In
 our test this ran without trouble, but the shorter way did not bring measurably more income, so do not count on a gain.
@@ -299,7 +305,7 @@ make the whole worse stays apart, and the log says why with the figures. A small
 A young company builds separate lines, because sharing from the first loan on made it grow more slowly in tests. Once the loan is repaid or cash
 lies idle, new sources join the main line of their cargo too, each as soon as nothing else on offer pays back faster.
 
-The shared station gets up to four platforms first. The old line runs on until the first train of the new one is on its way with a load; its trains
+The shared station gets more platforms as more sources join, up to eight where the land allows it. When a council refuses, the bot plants trees and asks again. The old line runs on until the first train of the new one is on its way with a load; its trains
 are sold only with `OTTD_RENEW` on, otherwise they wait in their depot. When a source closes, its trains go to another source on the same main line that
 lacks trains, and its branch is closed. A branch that was not in use yet is taken away.
 
