@@ -443,6 +443,16 @@ def close_signals(c, plan, which, skip=()):
     return steps
 
 
+def to_come(sid):
+    """Corners of all the platforms this station will have when it is as large as planned, or [] when nothing more is planned. Whatever else becomes a part of it
+    must leave room for these within what the server allows a station to spread, or it can never grow again."""
+    f = config.DATA / 'play.json'; now = places(json.loads(f.read_text(encoding='utf-8'))).get(sid) if f.exists() else None; shape = notes().get(str(sid), {}).get('shape')
+    if not now or not shape or not shape.get('stages') or now[2]['stations'][now[1]].get('part') is not None: return []
+    info = now[2]['stations'][now[1]]; rows = shape['stages'][-1]
+    if info.get('kind') and len(info.get('rows', [0, 1])) >= len(rows): return []
+    return [Place(info).at(u, v) for u in (-shape['full_length'], -1) for v in (min(rows), max(rows))]
+
+
 def reserved(info):
     """Tiles that later stages of a station still need: no line may be built there."""
     if not info.get('kind'): return set()

@@ -507,6 +507,23 @@ class FirstLine(unittest.TestCase):
                 t = [q.at(u, v) for u in range(7) for v in (0, 1)] + [tuple(at["tile"]), (at["tile"][0] + at["w"] - 1, at["tile"][1] + at["h"] - 1)]
                 for k in (0, 1): self.assertLess(max(p[k] for p in t) - min(p[k] for p in t), 12)
 
+    def test_a_part_leaves_room_for_the_platforms_that_are_still_to_come(self):
+        import stations
+        g = self.g if hasattr(self, "g") and isinstance(self.g, Island) else Island(industries=[industry(0, "Mine A", (20, 20), [(1, 160, 0)]), industry(1, "Mine B", (20, 120), [(1, 0, 0)]), industry(2, "Plant", (125, 70), takes=[1])]); self.start(g)
+        q = strategy.load()["lines"][0]; w_ = world.World(g); at = strategy.home(w_, 1, w_.places()[2]); grid = planner.grid_from_bridge(g._exchange, tuple(g.status()["map"])); info = json.loads((config.DATA / f"line_{q['id']}.json").read_text())["stations"][1]
+        q["double"] = True; state = strategy.load(); state["lines"] = [q]; strategy.save(state)
+        n = stations.notes(); n[str(at["id"])] = {"land": [[1, 1]], "shape": {"full_length": info["length"], "stages": [[0, 1], [0, 1, 2], [0, 1, 2, 3, 4]]}}; stations.keep(n)
+        far = stations.to_come(at["id"]); self.assertEqual(len(far), 4); self.assertEqual(strategy.own_land(at["id"]), set())
+        old = strategy.spread; strategy.spread = lambda c: 12
+        try: sites = strategy.annex(g, grid, (), at, (20, 120), 7)
+        finally: strategy.spread = old
+        for s in sites:
+            t = [s.at(u, v) for u in range(7) for v in (0, 1)] + far
+            for k in (0, 1): self.assertLess(max(p[k] for p in t) - min(p[k] for p in t), 12)
+        n[str(at["id"])]["shape"]["stages"] = [[0, 1]]; n[str(at["id"])]["land"] = [[1, 1]]; stations.keep(n)
+        info["kind"], info["rows"] = "through", [0, 1]; f = config.DATA / f"line_{q['id']}.json"; plan = json.loads(f.read_text()); plan["stations"][1] = info; f.write_text(json.dumps(plan))
+        self.assertEqual(stations.to_come(at["id"]), []); self.assertEqual(strategy.own_land(at["id"]), {(1, 1)})
+
     def test_a_part_keeps_its_own_corner_and_is_found_again(self):
         plan = {"stations": [{"tile": [5, 5]}, {"tile": [40, 40], "part": 9}]}; w_ = types.SimpleNamespace(stations=[{"id": 1, "tile": [6, 5]}, {"id": 9, "tile": [40, 30]}])
         self.assertTrue(strategy.stands(w_, plan, {"stations": [1, 9]})); self.assertEqual([p["tile"] for p in plan["stations"]], [[6, 5], [40, 40]])
@@ -1052,6 +1069,14 @@ class Room(unittest.TestCase):
         self.assertEqual(strategy.room_for(grid, free, site, 7), strategy.WIDE)
         for v in (-1, 2): x, y = site.at(3, v); free[y, x] = False  # something stands on both sides of the platforms
         self.assertEqual(strategy.room_for(grid, free, site, 7), 0)
+
+
+class Places(unittest.TestCase):
+    def test_the_last_places_for_trains_stay_free_for_replacing(self):
+        import world
+        w_ = world.World.__new__(world.World)
+        for most, have, left in ((500, 400, 100 - world.SPARE), (500, 498, 0), (500, 500, 0), (10, 8, 2)):
+            w_.limits = {"trains": most}; w_.trains = [0] * have; self.assertEqual(w_.slots, left)
 
 
 if __name__ == "__main__":

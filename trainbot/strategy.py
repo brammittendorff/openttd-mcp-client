@@ -300,7 +300,7 @@ def home(world, cargo, j):
 def annex(c, grid, blocked, s, toward, n):
     """Sites for two more platforms with tracks of their own that the game counts as a part of station s."""
     kind, free, _ = planner.masks(grid, blocked); wide = spread(c); (x, y), W = s['tile'], np.zeros(kind.shape, np.int64); W[y:y + s['h'], x:x + s['w']] = 1
-    ends = [(x, y), (x + s['w'] - 1, y + s['h'] - 1), *map(tuple, s.get('feet', []))]; beside = set(map(tuple, stations_ring(kind).tolist()))
+    ends = [(x, y), (x + s['w'] - 1, y + s['h'] - 1), *map(tuple, s.get('feet', [])), *options.ask('stations', 'to_come', s['id'], default=())]; beside = set(map(tuple, stations_ring(kind).tolist()))
     def fit(q):
         p = [q.at(u, v) for u in range(n) for v in (0, 1)]
         return not any(t[::-1] in beside for t in p) and all(max(t[k] for t in p + ends) - min(t[k] for t in p + ends) < wide for k in (0, 1))
@@ -312,9 +312,9 @@ def annex(c, grid, blocked, s, toward, n):
 
 
 def own_land(sid):
-    """What is kept for later stages of this station. Platforms with tracks of their own may stand there: that is the larger station."""
+    """What was kept for later stages of this station and is not needed for them any more. Platforms with tracks of their own may stand there: that is the larger station."""
     import stations
-    return set(map(tuple, stations.notes().get(str(sid), {}).get('land', [])))
+    return set() if stations.to_come(sid) else set(map(tuple, stations.notes().get(str(sid), {}).get('land', [])))
 
 
 def in_the_way(plan, kept):
@@ -833,6 +833,7 @@ def build(c, line, state):
     if line.get('doubling') and ours and line['trains'] > len(ours):  # see settle()
         line['settle'] = {'more': line['trains'] - len(ours), 'since': day_of(now.status), 'at': {str(v['id']): v['tile'] for v in ours}}; line['trains'] = len(ours)
         line.pop('doubling'); line.update(state='running', spent=line.get('spent', 0) + b.spent); save(state); w.log('New trains follow as soon as the old ones run by the new signals.'); return
+    if 0 < (free := now.limits['trains'] - len(now.trains)) < line['trains'] - len(ours): line['trains'] = len(ours) + free; w.log(f"{line['a']} - {line['b']} starts with {line['trains']} trains: the server allows no more")
     if (missing := line['trains'] - len(ours)) > 0:
         # A template is copied and not counted as bought, so ask for exactly what is missing.
         t = b.trains(plan, missing, template=template(now, line, cap), stops=stops); w.log('trains', t['status'], t['trains'], t.get('reason', ''))

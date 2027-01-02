@@ -938,9 +938,11 @@ def _successors(c, b, q, m, park, depot, job, memory):
     while True:
         old = [v for v in fleet() if v['tile'] == park and v['stopped'] and not _is(v, _wish(m), kinds)]; done = new()
         for v in done: b._start(v['id'])
-        for v in old[:max(0, len(old) + len(done) - goal)]:
+        full = World(c); full = len(full.trains) >= full.limits['trains']  # the server allows no train more: then an old one goes first, but never the last with these orders
+        for v in old[:max(0, len(old) + len(done) - goal, int(full and len(old) + len(done) > 1))]:
             _post(b, 'sell', vehicle=v['id']); memory['sent'].pop(str(v['id']), None); job['sold'] = job.get('sold', 0) + v['value']
             if not b._wait(lambda: b._vehicle(v['id']) is None): raise Halt('uncertain', 'an old train was sold but is still there')
+            old = [u for u in old if u['id'] != v['id']]
         if len(done) >= goal: return
         if done: b._buy({'name': 'clone', 'args': {'tile': depot, 'vehicle': done[0]['id'], 'share': True}}, b._arrival(depot, like=done[0]['id'])); continue
         # An unfinished one from before an interruption is used again.

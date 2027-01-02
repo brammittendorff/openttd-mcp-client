@@ -465,6 +465,15 @@ class Renewal(unittest.TestCase):
         self.assertEqual(json.loads((config.DATA / "line_1.json").read_text())["railtype"], MONO)
         self.assertLessEqual(before - self.g.money, o.price); self.assertGreater(before - self.g.money, .8 * o.price)  # the price was known beforehand
 
+    def test_monorail_also_comes_when_the_server_allows_no_train_more(self):
+        o, g = self.rails(MONO), self.g; cmd, status = g.cmd, g.status; cars = {e["id"] for e in g.call("engines", all=True)["engines"] if e["wagon"]}; refused, most = [], self.n
+        def limited(name, a=None, test=True, **k):
+            if (name == "clone" or name == "buy" and a["engine"] not in cars) and len(g.veh) >= most: refused.append(name); return {"ok": False, "error": "too many vehicles in game"}
+            return cmd(name, a, test, **k)
+        g.cmd = limited; g.status = lambda: (s := status()) | {"limits": s["limits"] | {"trains": most}}
+        self.n -= 1  # one place is empty for a moment
+        self.play(o); self.n += 1; self.assertEqual(refused, []); self.assertEqual({v["engine"] for v in self.healthy()}, {11}); self.assertEqual(len(g.veh), self.n)
+
     def test_a_successor_or_its_wagon_may_have_number_0(self):
         def posts(first, at):  # at: the bot dies at this command
             self.setUp(); o = self.rails(MONO); self.g.next = first if first is not None else self.g.next

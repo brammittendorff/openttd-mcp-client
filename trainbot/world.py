@@ -64,6 +64,9 @@ def stranded(lines):
     return {(q['src'], q['cargo']) for q in lines if q['state'] == 'running' and dead(q)} - live
 
 
+SPARE = 3  # trains fewer than the server allows, on one that allows many
+
+
 class World:
     """One look at the game. Take a new one before every decision."""
 
@@ -168,8 +171,8 @@ class World:
 
     @property
     def slots(self):
-        """How many more trains the server allows."""
-        return max(0, self.limits['trains'] - len(self.trains))
+        """How many more trains may be bought. The last few the server allows stay free: a new train is bought before the old one is sold."""
+        most = self.limits['trains']; return max(0, most - (SPARE if most >= 100 else 0) - len(self.trains))
 
     def year(self, n=0):
         """Our books of n years ago."""
