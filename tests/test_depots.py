@@ -54,6 +54,15 @@ class Depots(unittest.TestCase):
     def test_a_few_places_a_month_and_never_the_same_one_twice(self):
         with mock.patch.object(depots, "EVERY", 45): self.assertEqual(self.go(), 3); self.assertEqual(len({tuple(p[0]) for p in depots.load()["done"]["1"]}), 3); self.assertEqual(self.go(), 0)
 
+    def test_around_a_hillside_and_bends_where_nothing_straight_fits(self):
+        for x in range(12, 148): self.game.row(x, 79)[8] = self.game.row(x, 79)[8]  # the same land, but every straight place is refused
+        with mock.patch.object(depots, "place", lambda *a: None): self.assertEqual(self.go(), 1)
+        (a, b), = depots.load()["done"]["1"]
+        for t, start, d, end in ((a, (12, 80), 2, (147, 80)), (b, (147, 81), 0, (12, 81))):
+            r = self.game.row(*t); self.assertEqual((r[0] >> 4, r[6] >> 6), (planner.RAIL, 3)); way = self.reach(start, d); self.assertIn((end, d, d), way)
+            face = r[6] & 3; out = depots.go(t, face); self.assertIn((out, d, (face + 2) % 4), way); self.assertIn((end, d, d), self.reach(out, face))  # into the depot, and back onto the line
+        for x in range(12, 148): self.assertTrue(self.game.row(x, 80)[6] & 1 and self.game.row(x, 81)[6] & 1)
+
     def test_not_without_money_and_not_on_taken_land(self):
         self.world.spendable = 1000; self.assertEqual(self.go(), 0); self.assertFalse(depots.load()["done"])
 
