@@ -18,6 +18,25 @@ config.DATA = Path(TMP.name); strategy.STATE = config.DATA / 'play.json'
 line = lambda n, src, dst, earns, **k: {'id': n, 'state': 'running', 'double': True, 'src': src, 'dst': dst, 'cargo': 1, 'stations': [2 * n, 2 * n + 1], 'a': f'Mine {n}', 'b': f'Plant {dst}', 'expected': earns} | k
 
 
+WIDEN = gather.widen
+
+
+class Council(unittest.TestCase):
+    def test_an_angry_council_gets_trees_before_a_station_stays_small(self):
+        from unittest import mock
+        import accept
+        (config.DATA / 'line_1.json').write_text(json.dumps({'stations': [{}, {'town': 'Plant', 'tile': [50, 50], 'kind': 'through', 'stage': 0, 'platforms': 2, 'length': 7}]}))
+        town = {'name': 'Ham', 'tile': [52, 52], 'rating': -200}; far = {'name': 'Far', 'tile': [5, 5], 'rating': -900}; refuses, planted, built, said = 2, [], [], []
+        def plan(*a):
+            if len(planted) < refuses: raise stations.NoRoom('local authority refuses to allow this')
+            return {'price': 10}
+        def plant(c, world, t, crew): planted.append(t['name']); return 5 if len(planted) < 4 else 0
+        with mock.patch.object(stations, 'design', lambda *a: {'stages': [[0, 1], [0, 1, 2]]}), mock.patch.object(stations, 'plan_stage', plan), mock.patch.object(accept, 'plant', plant), \
+                mock.patch.object(stations, 'do', lambda *a: built.append(1)), mock.patch.object(gather, 'World', lambda c: N(towns=[far, town])), mock.patch.object(gather.w, 'log', lambda *a: None):
+            WIDEN(None, {}, {'id': 1}, said.append, 3); self.assertEqual((planted, built, said), (['Ham', 'Ham'], [1], []))
+            planted.clear(); built.clear(); refuses = 99; WIDEN(None, {}, {'id': 1}, said.append, 3); self.assertEqual((len(planted), built), (3, [])); self.assertIn('authority', said[0])
+
+
 class Gather(unittest.TestCase):
     """Three mines with a line each. Line 1 is the best main line; what a branch brings is set by each test in self.at[(main, line)] = (profit, capital)."""
 

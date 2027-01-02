@@ -195,6 +195,14 @@ def pairs(state, cargo, dst):
     return sum(m['cargo'] == cargo and m['dst'] == dst for m in shared(state))
 
 
+def calm(c, info):
+    """Trees for the town whose council refuses a larger station. Returns how many were planted."""
+    import accept, strategy
+    world = World(c); town = min(world.towns, key=lambda t: strategy.apart(t, {'tile': info['tile']})); n = accept.plant(c, world, town, strategy.crew)
+    if n: w.log(f"{info['town']}: the council of {town['name']} refuses a larger station ({town['rating']}), so {n} trees were planted there")
+    return n
+
+
 def widen(c, state, main, say, platforms=PLATFORMS, most=math.inf):
     """Give the shared station its platforms before the new traffic comes."""
     import stations
@@ -202,8 +210,10 @@ def widen(c, state, main, say, platforms=PLATFORMS, most=math.inf):
     try: shape = stations.design(c, p, 1); todo = [i for i in range(info['stage'] + 1 if info.get('kind') else 0, len(shape['stages'])) if len(shape['stages'][i]) <= max(PLATFORMS, platforms)]; todo = [i for i in todo if len(shape['stages'][i]) <= platforms] or todo[:1]
     except stations.NoRoom as e: say(f"{info['town']} cannot grow: {e}"); return
     if not todo: say(f"{info['town']} keeps {info['platforms']} platforms of {info['length']} tiles"); return
-    try: job = stations.plan_stage(c, p, 1, shape, todo[-1])
-    except stations.NoRoom as e: say(f"{info['town']} cannot grow: {e}"); return
+    for last in (False, False, False, True):  # an angry council gets trees, as for a new line
+        try: job = stations.plan_stage(c, p, 1, shape, todo[-1]); break
+        except stations.NoRoom as e:
+            if last or 'authority' not in str(e).lower() or not calm(c, info): say(f"{info['town']} cannot grow: {e}"); return
     if job['price'] > most: say(f"{info['town']} gets a separate way in and out later: {job['price']:,.0f} is too much now"); return
     stations.do(c, Option('station', '', job['price'], 0, 0, 'stations', {'job': job, 'line': main['id']}), state)
 
