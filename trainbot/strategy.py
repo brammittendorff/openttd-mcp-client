@@ -1032,7 +1032,7 @@ def swims(world):
 
 def limit_for(world, o):
     """The years in which this option must earn its price back. What makes existing lines better may take as long as it lasts when money lies idle."""
-    if o.maker == 'renewal' and o.data.get('kind') == 'rail' and o.data['railtype'] > 1 and swims(world): return math.inf  # renewal.rails() has counted wear and price already
+    if o.maker == 'renewal' and o.data.get('kind') == 'rail' and o.data['railtype'] > 1 and (swims(world) or flush(world)): return math.inf  # renewal.rails() has counted wear and price already
     if o.kind == 'statue': import ratings; return max(ratings.STATUE_YEARS, patience(world))  # it stays for good, and a better rating makes the mine grow
     return LASTS if o.maker in ('renewal', 'stations', 'longer', 'ratings') and swims(world) else patience(world)
 
@@ -1146,7 +1146,7 @@ def train_options(world, state, closed=()):
         trip = 2.4 * far / (economy.TILES_A_DAY * quick * .85) + 10
         today = day_of(world.status); q['adds'] = [d for d in q.get('adds', []) if today - d < trip]
         # A few at most in one round trip, and spread over it: trains that are added together stay together and queue at both ends.
-        if today - q.get('added', 0) < trip / (len(mine) + 1) or len(q['adds']) >= max(3, len(mine) // 3): continue
+        if today - q.get('added', 0) < trip / (len(mine) + 1) or len(q['adds']) >= max(3, len(mine) // 3) + 3 * bool(q.get('heap')): continue
         both = isinstance(q['src'], str)
         waiting = min(next((g[1] for g in goods.get(s, []) if g[0] == q['cargo']), 0) for s in (q['stations'] if both else q['stations'][:1]))
         made = plan.get('supply') or next((p[1] for p in here[q['src']]['produces'] if p[0] == q['cargo']), 0)
@@ -1154,8 +1154,10 @@ def train_options(world, state, closed=()):
         pairs = min(p.get('platforms', 2) for p in plan['stations'][:2]) / 2  # a larger station handles more trains
         # A mine that seldom sees a train gives little of its output, and then little waits too: what counts is how much is lost.
         rated = next((g[2] for g in goods.get(q['stations'][0], []) if g[0] == q['cargo']), None)
-        apart = 2 if swims(world) and q['double'] and rated is not None and rated < 70 and waiting >= HEAP else 5  # days between two trains. Where a heap stays they may follow closer: stuck() sees it when that is too close
-        room = min(int(min(12 * pairs, trip / apart * pairs, q.get('room', 99))) - len(mine), world.slots, 3); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
+        weak = rated is not None and rated < WEAK and waiting >= HEAP
+        apart = (2 if swims(world) else 3) if q['double'] and weak else 5  # days between two trains. Where a heap stays they may follow closer: stuck() sees it when that is too close
+        # On a long way many trains fit behind each other, so the length of the round trip decides and not a fixed number. What was calculated for a branch stays the most.
+        room = min(int(min(trip / apart * pairs if q['double'] else min(12 * pairs, trip / apart * pairs), q.get('room', 999))) - len(mine), world.slots, 6 if weak else 3); lost = 0 if both or rated is None else made * 12 * max(0, .7 - rated / 100)
         if room < 1 or waiting < cap and lost < 2 * cap: continue
         if waiting < cap and q['adds']: continue  # the rating follows slowly: without cargo in sight the last train must have made its round first
         if workless.queued(q, world.trains, world.stations): continue  # the last one brought nothing more
@@ -1178,7 +1180,7 @@ def train_options(world, state, closed=()):
                 and 2 * o.wagons * o.wagon['capacity'] >= max(v.get('room') or cap for v in mine)]  # a tiny train takes as much of the track as a full one
         if wish: good = [o for o in good if (o.engine['id'], o.wagon['id']) == (wish['engine'], wish['wagon']) and o.wagons >= wish['wagons']]
         elif q['id'] in world.renewing: continue  # other rails: every train more would have to be replaced
-        weak = rated is not None and not both and rated < WEAK and waiting >= cap; near = [o for o in good if o.need <= world.spendable]
+        q['heap'] = bool(weak); weak = rated is not None and not both and rated < WEAK and waiting >= cap; near = [o for o in good if o.need <= world.spendable]
         if not near and not weak: continue
         o = max(near, key=lambda o: o.worth) if near else min(good, key=lambda o: o.need, default=None)  # a weak station is worth saving for; leaving it out would give the money to something else
         if not o: continue

@@ -462,7 +462,7 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
     With far more money than can be used, monorail and maglev need no quick payback: a network goes there when all its lines together still gain by it
     after wear and a fifteenth of the price a year. Faster trains also keep the ratings up."""
     import strategy
-    good = {}; rich = strategy.swims(world); long = lambda t: 10 ** 9 if rich and t != ELECTRIC else years
+    good = {}; rich = strategy.swims(world) or strategy.flush(world); long = lambda t: 10 ** 9 if rich and t != ELECTRIC else years
     for a, t, real in wanted:  # cheap test first: would better trains alone pay, without the track?
         best = a.fresh(t, real, long(t), rebuild=t != ELECTRIC)
         if not best and rich and t != ELECTRIC: best = a.along(t, real)  # nobody keeps old rails when the new ones cost next to nothing

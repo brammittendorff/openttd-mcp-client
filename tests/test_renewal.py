@@ -386,7 +386,7 @@ class Renewal(unittest.TestCase):
     def test_with_idle_money_rails_need_no_quick_payback_but_still_a_gain(self):
         g = self.g; g.modern = True; g.gone = {3, 12}; g.money = 30_000_000; old = strategy.swims; self.addCleanup(setattr, strategy, "swims", old)
         rails = lambda: [o for o in renewal.options(g, strategy.load(), .01) if o.kind == "better rails"]
-        strategy.swims = lambda w: False; self.assertFalse(rails())
+        strategy.swims = lambda w: False; self.enterContext(mock.patch.object(strategy, 'flush', lambda w: False)); self.assertFalse(rails())
         strategy.swims = lambda w: True; o, = rails(); self.assertEqual(o.data["railtype"], MONO); self.assertGreater(o.gain, 0); o.maker = "renewal"; self.assertEqual(strategy.limit_for(world.World(g), o), float("inf"))
         net = renewal.Line.net; self.addCleanup(setattr, renewal.Line, "net", net); renewal.Line.net = lambda self, *a: 0; self.assertFalse(rails())  # nothing gained: the old rails stay
         g.money = 30_000_000_000; o, = rails(); self.assertLessEqual(o.gain, 0); self.assertTrue(o.must); self.assertEqual(o.payback, 0)  # unless it costs next to nothing: no line stays behind on old rails

@@ -440,6 +440,9 @@ def join(c, state, limit=math.inf):
         main = json.loads(f.read_text(encoding='utf-8')); key = lambda i: f"{i},{m['cargo']},{m['id']}"
         if set(main['built']) != {'out', 'back'}: continue
         near = {i['id']: (i, a) for cargo, i, j, a in world.routes() if cargo == m['cargo'] and j['id'] == m['dst'] and (i['id'], cargo) not in taken and key(i['id']) not in refused}
+        ways = np.array([p[:2] for l in main.get('lanes', {}).values() for p in l])
+        for i in [i for i, (x, _) in near.items() if len(ways) and np.abs(ways - (np.array(x['tile']) + (x['w'] // 2, x['h'] // 2))).sum(1).min() > hook.FAR]:  # a large map has hundreds of them, and planning takes seconds
+            refused[key(i)] = {'day': day, 'how': 'no way', 'why': 'too far from the main line'}; g.setdefault('times', {})[key(i)] = 6; del near[i]
         if not near: continue
         if not m.get('wide') and world.spendable > 5_000: m['wide'] = True; strategy.save(state); widen(c, state, m, w.log, 2, .15 * world.spendable); world = World(c)
         end = spot(world, m['stations'][1]); worth = lambda i: model(world, main['railtype'], {'src': i, 'cargo': m['cargo']}, abs(near[i][0]['tile'][0] - end[0]) + abs(near[i][0]['tile'][1] - end[1]))

@@ -364,6 +364,14 @@ def corners(c, world, state, grid):
     return out
 
 
+def behind(c, world, state):
+    """{line: why it keeps its old rails}, while there are faster ones and nothing can be done about it yet."""
+    best = renewal.best_rail(world, [t for t in range(64) if world.status['railtypes'] >> t & 1])
+    if best in (renewal.RAIL, renewal.ELECTRIC): return {}
+    why = 'the money is not there yet' if strategy.renews(state) else 'replacing trains is switched off (OTTD_RENEW=0)'
+    return {a.q['id']: why for a in renewal.look(c, world, state) if a.railtype != best}
+
+
 def find(world, state, rails):
     """{key: text} of everything that is wrong now."""
     out, lines = {}, {q['id']: q for q in state['lines']}; real = {i: len(strategy.trains_of(world, q)) for i, q in lines.items() if q['state'] == 'running' and q.get('stations')}
@@ -391,7 +399,7 @@ def step(c, state):
     if memory['looked'] == now: return False
     world = World(c); rails = None
     if strategy.renews(state) and (strategy.swims(world) or strategy.flush(world)): rails = old_rails(c, world, state, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])))
-    found, before = find(world, state, rails or {}) | queues(c, state, world) | exits(state) | dead_ends(c, state, world) | idle_mines(world, state), memory['list']
+    found, before = find(world, state, behind(c, world, state) if rails is None else rails) | queues(c, state, world) | exits(state) | dead_ends(c, state, world) | idle_mines(world, state), memory['list']
     if now[1] % 3 == 1: found |= corners(c, world, state, planner.grid_from_bridge(c._exchange, tuple(s['map'])))  # four times a year: it reads the whole map
     else: found |= {k: v['text'] for k, v in before.items() if k.startswith('bends ')}
     for k in found.keys() - before.keys(): w.log('fault:', found[k])
@@ -399,5 +407,7 @@ def step(c, state):
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
     if strategy.renews(state): end(c, state, memory, world)
     room(state, world, memory); reopen(c, state, world, memory)
+    import bends, options
+    if (n := options.ask(None, bends.step, c, world, state, default=0)): memory = load(); w.log(f'faults: {n} short corners laid again')
     if rails is not None: flatten(c, world, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])), state); lane(c, world, state, memory)
     return True

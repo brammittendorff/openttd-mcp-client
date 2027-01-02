@@ -73,6 +73,7 @@ class Yard(Island):
                     self.row(t[0] + i, t[1] + j)[:3] = [0x50, 1, a["join"]]
         elif name == "remove_track":
             self.row(*t)[6] &= ~(1 << a["track"])
+            if not self.row(*t)[6]: self.row(*t)[0] = 0  # the last piece of track leaves bare land
         elif name == "level":
             self.level(a)
         else:
