@@ -218,20 +218,44 @@ def quick(world, cargo, amount, far):
     return .5 * economy.income(world.cargos[cargo], amount * 12 * .65, far, far / (economy.TILES_A_DAY * max((e['speed'] for e in world.engines if not e['wagon']), default=60) * .75))
 
 
+def goals_of(world):
+    """The shared destinations, read once for each picture of the world."""
+    if '_goals' not in world.__dict__: world._goals = load().get('goals', {})
+    return world._goals
+
+
+def product(world, j, made):
+    """What 100 a month of this product of a factory earns at the best place for it."""
+    known = world.__dict__.setdefault('_product', {}); key = j['id'], made
+    if key not in known:
+        goal = goals_of(world).get(str(made))
+        known[key] = max((quick(world, made, 100, far) for p in world.places().values() if made in p['accepts'] and p is not j and (not goal or p['id'] in goal) and sensible(world, far := apart(j, p))), default=0)
+    return known[key]
+
+
 def beyond(world, cargo, i, j, amount):
     """What a line makes possible after it: the products that the factory makes of its cargo, and while the cargo has no shared destination yet, the other sources.
 
     Counted for a part only, because it comes later and needs its own money.
     """
     if (key := (cargo, i['id'], j['id'])) in (known := world.__dict__.setdefault('_beyond', {})): return known[key]
-    more, goals = 0, load().get('goals', {}); places = world.places()
+    more, goals = 0, goals_of(world)
     for got, made, share in j.get('turns', ()):
-        if got != cargo: continue
-        ends = [p for p in places.values() if made in p['accepts'] and p is not j and sensible(world, apart(j, p)) and (not goals.get(str(made)) or p['id'] in goals[str(made)])]
-        more += .5 * max((quick(world, made, amount * share / 256, apart(j, p)) for p in ends), default=0)
+        if got == cargo: more += .5 * product(world, j, made) * amount * share / 256 / 100
     if not goals.get(str(cargo)) and not is_town(i):
-        more += .15 * sum(quick(world, g, a, apart(k, j)) for g, k, p, a in world.routes() if p['id'] == j['id'] and (g, k['id']) != (cargo, i['id']) and sensible(world, apart(k, j)))
+        total, each = arriving(world).get(j['id'], (0, {})); more += .15 * max(0, total - each.get((cargo, i['id']), 0))
     known[key] = more; return more
+
+
+def arriving(world):
+    """{place: (rough worth a year of all routes to it, {(cargo, source): of this one})}. Made once for each picture of the world: on a large map there are tens of thousands of routes,
+    and going through all of them again for every route never came to an end."""
+    if '_arriving' not in world.__dict__:
+        out = {}
+        for g, k, p, a in world.routes():
+            if sensible(world, far := apart(k, p)): out.setdefault(p['id'], {})[g, k['id']] = quick(world, g, a, far)
+        world._arriving = {p: (sum(each.values()), each) for p, each in out.items()}
+    return world._arriving
 
 
 def sensible(world, far):
@@ -245,16 +269,37 @@ WASTE = .25  # a source has one line for each cargo: one that earns less than th
 
 def wasted(world, cargo, i, j, amount):
     """Whether this place lies so near that the source is worth far more elsewhere. Money for the longer line comes later; until then other sources go first."""
-    if is_town(i) or j['id'] in load().get('goals', {}).get(str(cargo), []): return False
+    if is_town(i) or j['id'] in goals_of(world).get(str(cargo), []): return False
     best = world.__dict__.setdefault('_best', {}); key = cargo, i['id']
     if key not in best: best[key] = max((quick(world, cargo, 100, d) for p in world.places().values() if p is not i and cargo in p['accepts'] and sensible(world, d := apart(i, p))), default=0)
     return quick(world, cargo, 100, apart(i, j)) < WASTE * best[key]
 
 
+MANY = 16         # places for one cargo of one source that are worked out in detail
+ROUTES = 800      # routes that are worked out in detail; of more than that a guess chooses them
+
+
+def shortlist(world, rows, price=300):
+    """The routes worth working out. At most MANY destinations of every source, of all distances, and those that make most possible afterwards; and of more than ROUTES
+    in all, those that a guess finds the best for their price and the best of all. Small maps have fewer, and there nothing is left out."""
+    groups, out = {}, []
+    for r in rows:
+        if sensible(world, apart(r[1], r[2])): groups.setdefault((r[0], r[1]['id']), []).append(r)
+    for g in groups.values():
+        if len(g) > MANY:
+            g.sort(key=lambda r: apart(r[1], r[2])); best = sorted(range(len(g)), key=lambda n: -beyond(world, *g[n]))[:MANY // 4]; n = MANY - len(best)
+            g = [g[k] for k in sorted({*best, *(round(k * (len(g) - 1) / (n - 1)) for k in range(n))})]
+        out += g
+    if len(out) <= ROUTES: return out
+    def guess(r): far = apart(r[1], r[2]); earns = quick(world, r[0], r[3] * (.5 if r[1]['other_stations'] else 1), far) + beyond(world, *r); return earns / (price * (far * 1.5 + 90)), earns
+    worth = [guess(r) for r in out]; keep = {n for k in (0, 1) for n in sorted(range(len(out)), key=lambda n: -worth[n][k])[:ROUTES // 2]}
+    return [r for n, r in enumerate(out) if n in keep]
+
+
 def rough(world, price, railtype, platforms, served=()):
     """Every freight route with the best offer on estimated costs, best first."""
     out, near = [], []
-    for cargo, i, j, amount in [*world.routes(), *world.town_routes(served)]:
+    for cargo, i, j, amount in shortlist(world, [*world.routes(), *world.town_routes(served)], price):
         far = apart(i, j)
         if not sensible(world, far): continue
         if i['other_stations']: amount *= .5  # shared with somebody else's station

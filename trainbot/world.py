@@ -132,10 +132,11 @@ class World:
         return max(w, key=lambda e: (e['cargo'] == cargo, e['capacity'] / e['length'], -e['weight']), default=None)
 
     def places(self):
-        """Every industry and town a line can serve, by the id used in play.json (a town's has a t in front)."""
+        """Every industry and town a line can serve, by the id used in play.json (a town's has a t in front). Made once: a large map has thousands."""
+        if (kept := self.__dict__.get('_places')) and kept[0] is self.industries and kept[1] is self.towns: return dict(kept[2])
         towns = {f"t{t['id']}": {'id': f"t{t['id']}", 'name': t['name'], 'tile': t['tile'], 'w': 1, 'h': 1, 'population': t['population'], 'other_stations': 0, 'own_stations': 0,
                                  'produces': t.get('supply', []), 'accepts': sorted(self.town_takes.get(t['id'], ()))} for t in self.towns if 'id' in t}
-        return {i['id']: i for i in self.industries} | towns
+        out = {i['id']: i for i in self.industries} | towns; self._places = self.industries, self.towns, out; return dict(out)
 
     def usual(self, industry, cargo): return usual(industry, cargo)
 

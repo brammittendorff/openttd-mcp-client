@@ -406,6 +406,16 @@ class FirstLine(unittest.TestCase):
         w_ = world.World(self.two_mines()); fast = max(e["speed"] for e in w_.engines if e["power"])
         self.assertTrue(strategy.sensible(w_, 400)); self.assertFalse(strategy.sensible(w_, 15)); self.assertFalse(strategy.sensible(w_, 11 * fast))
 
+    def test_of_many_routes_the_promising_ones_are_worked_out(self):
+        import types
+        cargo = {"days": [7, 255], "payment": 5916}; place = lambda n, x: {"id": n, "tile": [x, 0], "w": 1, "h": 1, "accepts": [1], "other_stations": 0, "produces": []}
+        W = types.SimpleNamespace(cargos={1: cargo}, engines=[{"wagon": False, "speed": 112}], limits={"train_length": 7, "station_spread": 12}, routes=lambda: [], places=lambda: {}, full=7)
+        with unittest.mock.patch.object(strategy, "full_length", lambda w_: 7), unittest.mock.patch.object(strategy, "beyond", lambda *a: 0):
+            one = [(1, place(0, 0), place(100 + n, 30 + 5 * n), 100) for n in range(40)]; few = strategy.shortlist(W, one)
+            self.assertLessEqual(len(few), strategy.MANY); self.assertEqual((few[0][2]["id"], few[-1][2]["id"]), (100, 139)); self.assertEqual(strategy.shortlist(W, one[:10]), one[:10])
+            rows = [(1, place(n, 0), place(5000, 60), 10 + n) for n in range(2000)]; best = strategy.shortlist(W, rows)
+            self.assertLessEqual(len(best), strategy.ROUTES); self.assertIn(rows[-1], best); self.assertNotIn(rows[0], best)
+
     def test_money_that_stays_idle_may_take_longer_to_come_back(self):
         world_ = lambda money, day=0: types.SimpleNamespace(spendable=money, most_loan=300_000, status={'year': 1953, 'month': 1, 'day': day})
         start = strategy.day_of(world_(0).status); self.addCleanup(setattr, strategy, 'EMPTY', None)
