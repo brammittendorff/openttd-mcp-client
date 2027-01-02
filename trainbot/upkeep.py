@@ -90,9 +90,11 @@ def look(state, status, vehicles, stopped_days=config.STOPPED_DAYS, low_profit=c
 
 
 def aside():
-    """Stations of lines whose trains wait in a depot on purpose, because move.py gave their work to another line."""
-    f = config.DATA / 'play.json'
-    return [q['stations'] for q in json.loads(f.read_text(encoding='utf-8')).get('lines', []) if q['state'] in ('moving', 'moved', 'parked') and q.get('stations')] if f.exists() else []
+    """Stations of lines whose trains wait in a depot on purpose: move.py gave their work to another line, or renewal.py is changing the rails outside. Started then,
+    a train gets stuck half out of its depot, on rails it cannot use, and the change can never be finished."""
+    read = lambda name: json.loads(f.read_text(encoding='utf-8')) if (f := config.DATA / name).exists() else {}
+    rails = {i for j in read('renewal.json').get('jobs', []) if j['kind'] == 'rail' and j.get('stage') != 'engines' for i in j['lines']}
+    return [q['stations'] for q in read('play.json').get('lines', []) if (q['state'] in ('moving', 'moved', 'parked') or q.get('id') in rails) and q.get('stations')]
 
 
 def run(client, fix, log=print):

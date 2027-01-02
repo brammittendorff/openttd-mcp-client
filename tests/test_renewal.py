@@ -1,6 +1,7 @@
 """Tests for renewal.py: new trains for old, better trains, other rails. No real game is contacted."""
 import json
 import unittest
+from unittest import mock
 
 import test_strategy as base  # sets the settings for a throwaway data folder
 from test_strategy import Island, engine, industry, wagon
@@ -508,6 +509,26 @@ class Renewal(unittest.TestCase):
             r = random.Random(seed); tiles = {(r.randrange(9), r.randrange(9)) for _ in range(35)}; got = []
             for (x, y), (u, v) in renewal.strips(tiles): got += [(i, j) for i in range(x, u + 1) for j in range(y, v + 1)]
             self.assertEqual(sorted(got), sorted(tiles))
+
+
+class Waiting(unittest.TestCase):
+    """Trains that wait in a depot while the rails outside are changed stay there, and the branch of a line that is given up holds nothing up."""
+    def test_nobody_starts_them(self):
+        import tempfile, upkeep
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(upkeep.config, 'DATA', Path(d)):
+            self.assertEqual(upkeep.aside(), [])
+            (Path(d) / 'play.json').write_text(json.dumps({'lines': [{'id': i, 'state': 'running', 'stations': [i, 9]} for i in (1, 2, 3)]}))
+            (Path(d) / 'renewal.json').write_text(json.dumps({'jobs': [{'kind': 'rail', 'stage': 'convert', 'lines': [1]}, {'kind': 'rail', 'stage': 'engines', 'lines': [2]}, {'kind': 'trains', 'lines': [3]}]}))
+            self.assertEqual(upkeep.aside(), [[1, 9]])
+
+    def test_a_branch_of_a_line_given_up_is_no_hindrance(self):
+        from types import SimpleNamespace as NS
+        world, net, mine = NS(trains=[], stations={}), NS(stations=[5], tiles={(1, 1): 0}, depots=[]), [NS(q={'id': 1, 'stations': [5, 6]}, trains=[], plan={})]
+        S = [{'id': 'hook_1_1', 'state': 'switching', 'route': [[1, 1]]}]
+        with mock.patch.object(renewal, '_merges', lambda: S), mock.patch.object(renewal, '_tracks', lambda q: []), mock.patch.object(renewal.stations, 'notes', lambda: {}):
+            at = lambda state: renewal.hindrance(world, net, mine, renewal.ELECTRIC, {'lines': [{'id': 2, 'hook': 'hook_1_1', 'state': state}]})
+            self.assertEqual(at('running'), 'a branch on them is being built'); self.assertIsNone(at('given up'))
 
 
 class Length(unittest.TestCase):

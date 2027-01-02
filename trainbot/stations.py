@@ -577,6 +577,8 @@ WARN = .8                          # from here on there is time to build before 
 BUSY = .5                          # share of the measured flow from which waiting means that the station is short of room
 AWAY = 120                         # days between two looks in which no train makes a whole round unseen
 GROWS = 1.6                        # a station where trains hardly wait handles at least so many times what was counted: the next count shows whether that is true
+REFUSED = 2 * 365                  # days in which an enlargement that the game refused is not planned again
+TRIES = 24                         # times an enlargement that stops half-way is tried, once a month
 PATIENT = 4                        # days of waiting before the entry that count as this full
 NOTES = config.DATA / 'stations.json'
 
@@ -728,6 +730,7 @@ def status(c, state, more=0, world=None):
         why = f"{info['town']} gets {use['month']} trains a month of at most {use['can']}, they wait {use['waits']} days before the entry" + (f'; {shared[sid]} sources share it' if third else '')
         other = 'second destination' if which == 1 else 'second loading station'; need = (use['month'] + more * 30.4 / trip) / WARN
         try:
+            if (no := q.get('refused')) and world.status['tick'] - no['tick'] < REFUSED * DAY: raise NoRoom(no['why'])
             shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
             turns = info.get('kind') == 'ends' and shape['kind'] == 'through'  # trains no longer meet on the points before the platforms
             for i in range(next_stage(info, shape), len(shape['stages'])):
@@ -822,7 +825,14 @@ def finish(c, sid, world=None):
     job = notes()[str(sid)]['job']; f = config.DATA / f"line_{job['line']}.json"; plan = json.loads(f.read_text(encoding='utf-8'))
     b = Crew(c, int(job['price'] * 1.25 + 2_000), company=config.COMPANY, server=config.SERVER, live=True, dry_run=False, reserve=int(world.reserve),
              log_file=config.DATA / f'build_log_{config.PORT}.jsonl', stop_file=config.STOP)
-    spent = build_stage(b, plan, job); record(job); n = notes(); q = n[str(sid)]; q.pop('job'); q.pop('meter', None); q['proof'] = {}; q['spent'] = q.get('spent', 0) + spent; keep(n)
+    try: spent = build_stage(b, plan, job)
+    except Halt as h:
+        n = notes(); q = n[str(sid)]; tries = q['job']['tries'] = q['job'].get('tries', 0) + 1
+        # Refused before anything of it was joined to the tracks, or hopeless: an open job keeps all rails that hang together with it from ever becoming modern.
+        if h.status == 'failed' and (h.reason.startswith(('land:', 'platforms:')) or tries >= TRIES):
+            q.pop('job'); q['refused'] = {'tick': world.status['tick'], 'why': h.reason}; w.log(f"{job['after']['town']} stays as it is: {h.reason}")
+        keep(n); raise
+    record(job); n = notes(); q = n[str(sid)]; q.pop('job'); q.pop('refused', None); q.pop('meter', None); q['proof'] = {}; q['spent'] = q.get('spent', 0) + spent; keep(n)
     w.log(f"{job['after']['town']}: {job['after']['platforms']} platforms of {job['after']['length']} tiles, spent {spent:,}"); return spent
 
 

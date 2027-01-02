@@ -499,15 +499,16 @@ def rails(c, world, lines, wanted, busy, known, years, state, refused, plain=())
 def hindrance(world, net, mine, target, state):
     """Why these rails cannot be converted, or None. mine: the lines on them that would be converted together."""
     known = [b.q['stations'] for b in mine]; ids = {b.q['id'] for b in mine}
+    ended = {q.get('hook') for q in state['lines'] if q['state'] in GONE}; merges = [S for S in _merges() if S.get('id') not in ended]  # nobody goes on with the branch of a line that is given up
     if any('job' in n for i, n in stations.notes().items() if int(i) in net.stations): return 'a station on them is being rebuilt'
     if target == ELECTRIC:  # every train runs on under the wire, so only work that is going on right now stands in the way
-        if any(S['state'] in ('linking', 'switching', 'returning', 'building') and _touches(S, net) for S in _merges()): return 'a branch on them is being built'
+        if any(S['state'] in ('linking', 'switching', 'returning', 'building') and _touches(S, net) for S in merges): return 'a branch on them is being built'
         return next((f"{q['a']} - {q['b']} is on them too and is being built" for q in state['lines'] if q['state'] == 'building' and any(tuple(p['tile']) in net.tiles for p in _tracks(q))), None)
     if any(v['stops'] not in known for v in world.trains if set(v['stops']) & set(net.stations) or tuple(v['tile']) in net.tiles): return 'other trains use them too'
     for q in state['lines']:  # one that is not finished, has trouble or has no trains yet would be left behind on the old rails
         if q['id'] not in ids and q['state'] not in GONE and (set(q.get('stations') or ()) & set(net.stations) or any(tuple(p['tile']) in net.tiles for p in _tracks(q))): return f"{q['a']} - {q['b']} is on them too and is not running"
     if any(b.q.get('trouble') for b in mine): return 'one of the lines on them has trouble'
-    if any(S['state'] not in ('planned', 'dropped', 'on_trunk', 'back') and _touches(S, net) for S in _merges()): return 'a branch on them is not finished'
+    if any(S['state'] not in ('planned', 'dropped', 'on_trunk', 'back') and _touches(S, net) for S in merges): return 'a branch on them is not finished'
     if any(v.get('orders', 3) != 3 for b in mine for v in b.trains): return 'not every train passes a depot by its orders'
     parks = {b.q['id']: tuple(park(b.plan['stations'][0])) for b in mine}
     if not set(parks.values()) <= set(net.depots): return 'a depot is missing'
@@ -670,6 +671,7 @@ def _work(c, job, memory, state, reserve):
     """As much of a job as can be done now. A job never leaves a train waiting for money in a depot."""
     left = job['price'] * 1.25 + 5_000 - job['spent']
     if left < 0 and job['kind'] == 'trains': job['from'] = -10 ** 9; left = 0  # it became dearer than planned: what is replaced stays, and the rules for the game are taken back
+    if job['kind'] == 'rail' and job.get('stage'): left = max(left, c.status()['money'] - reserve)  # once begun it must end, whatever prices have become: the trains wait in the depots
     b = _crew(c, left, reserve); b.job, b.memory = job, memory
     import front
     try: status = {'trains': _trains, 'rail': _rail, 'front': front.work}[job['kind']](c, b, job, memory, state)
@@ -836,7 +838,7 @@ def strips(tiles):
 
 def _convert(c, b, net, tiles, target):
     """Convert these tiles; the map decides what is still to do."""
-    tiles = [t for t in tiles]
+    tiles = [t for t in tiles]; no = ''
     for attempt in range(8):
         now = [r[1] if r else target for i in range(0, len(tiles), 4000) for r in c.call('railtypes', list=[list(t) for t in tiles[i:i + 4000]])['types']]
         left = [t for t, r in zip(tiles, now) if r != target]
@@ -845,7 +847,7 @@ def _convert(c, b, net, tiles, target):
         rows = strips(left)
         for i in range(0, len(rows), 12):
             cmds = [{'name': 'convert', 'args': {'tile': list(s), 'end': list(e), 'railtype': target}} for s, e in rows[i:i + 12]]
-            good = [(x, r['cost']) for x, r in zip(cmds, c.test_many(cmds)) if r.get('ok')]
+            tests = c.test_many(cmds); good = [(x, r['cost']) for x, r in zip(cmds, tests) if r.get('ok')]; no = next((str(r.get('error')) for r in tests if not r.get('ok')), no)
             if not good: continue
             cost = sum(max(0, q) for _, q in good); s = b._guard(); b._afford(cost, s['money']); b._log(event='post_many', cmds=[x for x, _ in good], cost=cost, company=s['company'], server=s.get('server_address'))
             b.spent += cost; b.posted += len(good)
@@ -860,7 +862,7 @@ def _convert(c, b, net, tiles, target):
             seen(c)
         end = time.monotonic() + 5
         while time.monotonic() < end and any(r and r[1] != target for r in c.call('railtypes', list=[list(t) for t in left[-4000:]])['types']): b._sleep(.05)
-    raise Halt('uncertain', f'{len(left)} tiles could not be converted, the first at {left[0]}', tile=left[0])
+    raise Halt('uncertain', f'{len(left)} tiles could not be converted, the first at {left[0]}: {no}', tile=left[0])
 
 
 def _rail(c, b, job, memory, state):

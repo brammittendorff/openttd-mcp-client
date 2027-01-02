@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 from types import SimpleNamespace
@@ -405,6 +406,14 @@ class Rebuild(unittest.TestCase):
         n = len(game.posts)
         st.build_stage(crew(game), game.plan, option.data["job"])
         self.assertEqual(len(game.posts), n, "everything is there already")
+
+    def test_an_enlargement_the_game_refuses_does_not_stay_open(self):
+        for why, tries, left in (("platforms: station too spread out", 0, []), ("way in: train in the way", 0, ["7"]), ("way in: train in the way", st.TRIES - 1, [])):
+            game = Yard(); self.lines(game); job = self.option(game).data["job"]; n = st.notes(); n.setdefault("7", {})["job"] = job | {"line": 1, "tries": tries}; st.keep(n)
+            def refuse(*a): raise Halt("failed", why)
+            with mock.patch.object(st, "build_stage", refuse), self.assertRaises(Halt): st.finish(game, "7")
+            self.assertEqual([i for i, q in st.notes().items() if "job" in q], left); self.assertEqual("refused" in st.notes()["7"], not left)
+            n = st.notes(); n.pop("7"); st.keep(n)
 
     def test_nothing_is_touched_when_it_cannot_be_paid(self):
         game = Yard()
