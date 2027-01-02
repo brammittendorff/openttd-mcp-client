@@ -1476,6 +1476,7 @@ def grow(c, state, memory):
     global MEANWHILE
     def MEANWHILE():
         more_trains(c, state, memory)
+        if renews(state) and options.ask('renewal', 'new_rails', default=False): options.ask('renewal', 'step', c, state)  # its trains stand still: go on at once
         if options.ask('ratings', 'look', c, state): memory.pop('looked', None)
     MEANWHILE(); s = c.status()
     if s['loan'] and s['money'] - s['loan'] > 2 * s['max_loan']: bank(crew(c, 0, 0), -s['loan']); s = c.status()  # the interest buys nothing any more

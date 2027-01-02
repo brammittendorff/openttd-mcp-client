@@ -351,7 +351,7 @@ def idle_mines(world, state):
 
 def corners(c, world, state, grid):
     """{key: text} of the bends outside the stations that slow down the trains that drive there."""
-    import tracks
+    import bends, tracks
     out, R, fast = {}, tracks.Railway(grid, world.status['company'], world.stations), {e['id']: e['speed'] for e in world.engines if e.get('speed')}; ways = {}
     for q in state['lines']:
         mine = strategy.trains_of(world, q)
@@ -359,8 +359,12 @@ def corners(c, world, state, grid):
         spots, n = {}, q['train']['wagons'] + 1
         for a, b in (q['stations'], q['stations'][::-1]):
             if a not in ways: ways[a] = R.routes(a)
-            P = ways[a].get(b) or []; spots |= {t: v for t, v in tracks.tight(P[10:-10], n, speed)}
+            P = ways[a].get(b) or []; short = [(f, l) for f, l in bends.spots(P, n, speed) if f > bends.CLEAR and l < len(P) - bends.CLEAR]
+            for f, l in short: spots[tuple(map(int, P[f]['tile']))] = min((v for _, v in tracks.tight(P[max(0, f - 1):l + 2], n, speed)), default=speed)
         if spots: t, v = min(spots.items(), key=lambda r: r[1]); out[f"bends {q['id']}"] = f"{q['a']} - {q['b']}: {len(spots)} tight bend{'s' * (len(spots) > 1)}, the worst at {t}: {v} km/h for trains of {speed} km/h"
+    for sid, (q, which, plan) in stations.places(state).items():
+        i = plan['stations'][which]
+        if i.get('kind') == 'through' and not i.get('wide') and not i.get('loop'): out[f'bends station {sid}'] = f"{i['town']}: the corners around the station are one tile, so trains leave it at 88 km/h at most"
     return out
 
 

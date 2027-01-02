@@ -551,6 +551,9 @@ def do(c, option, state):
     _work(c, job, memory, state, world.reserve)
 
 
+def new_rails(): return any(j['kind'] == 'rail' for j in load()['jobs'])
+
+
 def step(c, state):
     """Go on with open work. Once a game month also see to engines that are no longer sold. True when something was changed."""
     if config.STOP.exists() or (s := c.status()).get('paused'): return False

@@ -62,5 +62,30 @@ class Bends(unittest.TestCase):
         self.game.apply("track", {"track": int(planner.TRACK[1, 0])}, (79, 83)); self.assertIsNone(self.relay("back"))
 
 
+class Ring(unittest.TestCase):
+    """The way around a station that was built with corners of one tile."""
+    def built(self, exit, lo, hi, rows, length=7):
+        for f in config.DATA.glob("*.json"): f.unlink()
+        st = bends.stations; game = base.Yard(exit); stages = [rows] if rows == list(range(lo, hi + 1)) else [rows, list(range(lo, hi + 1))]
+        job = st.plan_stage(game, game.plan, 1, base.shape(lo, hi, length, stages), 0); st.build_stage(base.crew(game), game.plan, job); game.trains = []; game.vehicles = lambda: game.trains
+        return game, job["after"]
+
+    def test_the_old_way_goes_and_every_train_still_gets_out(self):
+        st = bends.stations
+        for exit in range(4):
+            for lo, hi, rows in ((0, 1, [0, 1]), (-1, 2, [-1, 0, 1, 2]), (0, 3, [0, 1]), (-2, 1, [0, 1])):
+                with self.subTest(exit=exit, rows=(lo, hi, rows)):
+                    game, info = self.built(exit, lo, hi, rows); self.assertEqual(st.cut_off(game, info), []); job = bends.ring(game, info, 7, 0, "station_b"); m = bends.load(); m["open"] = job; bends.save(m)
+                    place = st.Place(job["after"]); real = game.apply; seen = []
+                    def look():
+                        for v in rows: self.assertTrue(base.can_leave(game, place, v), v); seen.append(v)
+                    game.apply = lambda *a: (real(*a), look() if a[0] != "remove_track" or len(seen) > 0 else None)
+                    with mock.patch.object(bends, "crew", lambda c, *a: base.crew(c)): self.assertTrue(bends.go_on(game, SimpleNamespace(spendable=10 ** 6, reserve=0)))
+                    self.assertEqual(st.cut_off(game, job["after"]), []); self.assertEqual(job["after"]["wide"][0], st.WIDE); self.assertEqual(base.rows_reached(game, place, rows), set(rows))
+                    want = {(place.at(*q[0]), place.track(q[1], q[2])) for p in st.pieces_wide(info["length"], rows, job["after"]["high"], *job["after"]["wide"]).values() for q in p} | {(place.at(*q[0]), place.track(q[1], q[2])) for q in st.THROAT if (q[0], q[1], q[2]) not in st.OLD_WAY}
+                    have = {((x, y), k) for x in range(40, 130) for y in range(40, 130) if game.row(x, y)[0] >> 4 == 1 and game.row(x, y)[6] >> 6 < 2 for k in range(6) if game.row(x, y)[6] >> k & 1}
+                    self.assertFalse({q for q in have - want if q[0] in set(map(tuple, job["inside"]))}); self.assertFalse(want - have)
+
+
 if __name__ == "__main__":
     unittest.main()

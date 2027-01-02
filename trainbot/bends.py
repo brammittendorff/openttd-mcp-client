@@ -7,6 +7,8 @@ corner is a diagonal of half the longest train. The planner does that for new li
   2. lay the new stretch beside the old one while the trains drive on, its connection at the start last of all;
   3. take away the first tile of the old stretch at a moment when no train claims it, wait until the last train is out, and remove the rest.
 
+Stations with the way out around them (stations.pieces_through) had corners of one tile. They get the shape with long corners (pieces_wide) in the same way.
+
 data/bends.json holds the work that is open, so it can be interrupted anywhere. The plan files get the new lane, else the bot would repair the old one.
 """
 import json, time
@@ -22,6 +24,7 @@ CLEAR = 10       # pieces of track beside a station that are part of its points
 NEAR = 16        # short corners closer together than this many pieces are laid again in one go
 WIDER = (4, 8, 14, 22)   # pieces before and after the corners from which the new stretch may begin
 AGAIN = 2 * 365  # days before a corner without a better way is tried again
+HALF = 7         # half tiles of diagonal in a corner that is long enough: half of the longest train
 LAST = 45        # seconds of waiting for a quiet moment at one look
 
 
@@ -46,10 +49,15 @@ def spots(P, wagons, speed):
     """Ranges of pieces [first, last] with corners that slow the trains down."""
     at = {}
     for i, p in enumerate(P): at.setdefault(tuple(p['tile']), i)
-    out = []
+    out = []; long = set(); n = 0
+    for i, p in enumerate([*P, None]):  # a diagonal of half a train is no short corner, however fast the train
+        if p and p['d'] != p['e']: n += 1; continue
+        if n >= HALF: long |= set(range(i - n, i))
+        n = 0
     for t, _ in tracks.tight(P, wagons, speed):
         i = at[tuple(t)]; j = min(len(P) - 1, i + 2 * wagons)
-        turns = [k for k in range(i, j) if P[k]['d'] != P[k]['e']] or [i]
+        turns = [k for k in range(i, j) if P[k]['d'] != P[k]['e'] and k not in long]
+        if not turns: continue
         if out and turns[0] - out[-1][1] < NEAR: out[-1][1] = max(out[-1][1], turns[-1])
         else: out.append([turns[0], turns[-1]])
     return out
@@ -103,23 +111,63 @@ def covered(rows):
     return {(x + int(planner.DX[d]) * k, y + int(planner.DY[d]) * k) for x, y, d, _, n in rows for k in range(n + 2 if n else 1)}
 
 
+def quiet(b, steps):
+    """Wait for a moment when no train claims any of this track. False when it never came."""
+    end = time.monotonic() + LAST
+    while any(b.reserved(s) for s in steps if not b.exists(remove(s))):
+        if time.monotonic() > end: return False
+        b._sleep(.05)
+    return True
+
+
+def ring(c, info, sid, railtype, line):
+    """The job that gives a station the way out with long corners, or NoRoom. The platforms and the way in stay as they are."""
+    place, land = stations.Place(info), None; L, rows, low = info['length'], sorted(info['rows']), info['low']; land = stations.Land(c, place, 60); h = land[tuple(info['tile'])][8]; kept = stations.kept_land(sid)
+    tight = stations.pieces_through(L, rows, info['high']); old = [q for k in ('way out', 'links') for q in tight[k]]; key = lambda q: (place.at(*q[0]), place.track(q[1], q[2])); throat = {key(q) for q in stations.THROAT}
+    mine = {place.at(*q[0]) for p in tight.values() for q in p} | {t for t, _ in throat} | set(place.platform_tiles()) | {place.at(4, 2)}; why = None
+    for k, end in [(k, end) for k in range(stations.WIDE, 0, -1) for end in range(info['high'], max(rows[-1], low + 1) - 1, -1)]:
+        parts = stations.pieces_wide(L, rows, end, k, low); new = [q for n in ('way out', 'links') for q in parts[n]]; fresh = {place.at(*q[0]) for q in new} - mine
+        try:
+            if bad := next((t for t in fresh if t in kept or not land.free(t)), None): raise stations.NoRoom(f'{bad} is not free')
+            level, moved = stations.levelling(land, fresh, h)
+            if moved > stations.CORNERS: raise stations.NoRoom('the land is too uneven')
+        except stations.NoRoom as e: why = why or e; continue
+        have = {key(q) for q in new}; gone, seen = [], set()
+        for q in sorted(old, key=lambda q: not (q[0][0] == -L - 2 and q[0][1] > low)):  # what leads into the old way goes first
+            if key(q) not in have | throat | seen: seen.add(key(q)); gone.append(q)
+        first = sum(q[0][0] == -L - 2 and q[0][1] > low for q in gone); steps = lambda ps: place.steps(ps, railtype, line); track = lambda ps: [s for s in steps(ps) if s['name'] == 'track']
+        gate = [q for q in new if q[0][0] == -L - 2]; rest = [q for q in new if q[0][0] != -L - 2]; cross = {place.at(*q[0]) for q in new}; known = {key(q) for q in old}
+        reset = [q for q in old if q[3] and place.at(*q[0]) in cross and key(q) not in have]; stages = [r for r in info['stages'] if max(r) <= end and min(r) >= low] or [rows]
+        after = info | {'wide': [k, low], 'high': end, 'stages': stages, 'stage': stages.index(rows) if rows in stages else len(stages) - 1}
+        return json.loads(json.dumps({'station': sid, 'before': info, 'after': after, 'railtype': railtype, 'land': level, 'lay': track(rest), 'signals': [s for s in steps(rest) if s['name'] == 'signal'],
+                                      'joints': [s for q in gate for s in track([q])], 'gone': track(gone), 'first': first, 'reset': track(reset), 'inside': sorted({place.at(*q[0]) for q in gone} - cross - set(place.platform_tiles())),
+                                      'known': track([*old, *(q for p in tight.values() for q in p), *stations.THROAT]), 'cut': False}, default=w.plain))
+    raise why or stations.NoRoom('no room for longer corners')
+
+
 def work(c, b, memory):
     """Go on with the open job: lay, switch, remove. True when it is done."""
     job = memory['open']; b.railtype = job['railtype']; was = [s for s in job['gone'] if s['name'] == 'track']
-    b.use({'steps': [*job['lay'], *job['joints'], *was, *job.get('known', [])]})
+    b.use({'steps': [*job['lay'], *job['joints'], *was, *job.get('known', [])]}); first = [s for s in was if s in job['gone'][:job.get('first', 1)]]
     if not job['cut']:
-        r = b.build({'steps': [*job['lay'], *job['signals'], *job['joints']]})
+        for s in job.get('reset', []):  # a signal stands where the new track crosses: this piece of track is laid again without it
+            t = b._tile(s['args']['tile'])
+            if t[0] >> 4 != planner.RAIL or t[6] >> 6 != 1: continue
+            if not quiet(b, [s]): return False
+            b._build_step(0, remove(s)); b._build_step(0, s)
+        r = b.build({'steps': [*job.get('land', []), *job['lay'], *job['signals'], *job['joints']]})
         if r['status'] != 'done': raise Halt(r['status'], f"a longer corner: {r.get('reason')}", tile=r.get('avoid'))
-        end, first = time.monotonic() + LAST, was[0]
-        while b.reserved(first) and not b.exists(remove(first)):
-            if time.monotonic() > end: return False
-            b._sleep(.1)
-        b._build_step(0, remove(first)); job['cut'] = True; save(memory)
-    end = time.monotonic() + LAST; inside = covered(job['old'][1:-1]) - covered(job['new'])
-    while any(tuple(v['tile']) in inside for v in c.vehicles()) or any(b.reserved(s) for s in was[1:] if not b.exists(remove(s))):
+        if not quiet(b, first): return False
+        for s in first: b._build_step(0, remove(s))
+        if 'after' in job and (bad := stations.cut_off(c, job['after'])):  # the old way is opened again, nothing is lost
+            for s in first: b._build_step(0, s)
+            memory['open'] = None; save(memory); raise Halt('failed', f"the longer corners of {job['after']['town']} do not lead everywhere, so the old ones stay: {bad}")
+        job['cut'] = True; save(memory)
+    end = time.monotonic() + LAST; inside = set(map(tuple, job['inside'])) if 'inside' in job else covered(job['old'][1:-1]) - covered(job['new'])
+    while any(tuple(v['tile']) in inside for v in c.vehicles()) or any(b.reserved(s) for s in was if s not in first and not b.exists(remove(s))):
         if time.monotonic() > end: return False  # the last train is still on its way out; the next look goes on
         b._sleep(.5)
-    for s in job['gone'][1:]:
+    for s in job['gone'][len(first):]:
         if not b.exists(remove(s)): b._build_step(0, remove(s))
     return True
 
@@ -160,6 +208,10 @@ def go_on(c, world):
     if not job: return True
     b = crew(c, max(0, world.spendable), world.reserve)
     if not work(c, b, memory): return False
+    if 'station' in job:
+        stations.record(job); n = stations.notes(); q = n.setdefault(str(job['station']), {})
+        for k in ('land', 'shape', 'meter'): q.pop(k, None)  # its land is worked out again
+        stations.keep(n); memory['open'] = None; save(memory); w.log(f"fault repaired: the way around {job['after']['town']} has corners of {2 * job['after']['wide'][0] + 1} half tiles now instead of 1, for {b.spent:,.0f}"); return True
     record(job); memory['open'] = None; x, y = job['new'][0][:2]
     for k in [k for k in memory['tried'] if ',' in k and sum(abs(int(a) - b) for a, b in zip(k.split(','), (x, y))) < 60]: del memory['tried'][k]  # the corner of the other lane beside it has room now
     save(memory); w.log(f"fault repaired: a corner at {tuple(job['new'][0][:2])} is {sum(r[2] != r[3] for r in job['new'])} half tiles of diagonal now instead of {sum(r[2] != r[3] for r in job['old'])}, for {b.spent:,.0f}")
@@ -172,10 +224,21 @@ def step(c, world, state, grid=None, seconds=60):
     began, done = time.monotonic(), 0
     if not go_on(c, world): return 0
     memory = load(); day = strategy.day_of(world.status); speed = {e['id']: e['speed'] for e in world.engines if e.get('speed')}
+    import options
+    busy = {*options.ask('move', 'busy', default=()), *world.renewing}; here = stations.notes()
+    for sid, (line, which, plan) in stations.places(state).items():  # every train of a station passes its corners, so these come first
+        info, key = plan['stations'][which], f'station {sid}'; users = [q for q in state['lines'] if sid in (q.get('stations') or ())]
+        if info.get('kind') != 'through' or info.get('wide') or info.get('loop') or info.get('ring') != 2 or 'job' in here.get(str(sid), {}) or day - memory['tried'].get(key, -10 ** 9) < AGAIN or any(q['id'] in busy or q['state'] != 'running' for q in users): continue
+        memory['tried'][key] = day; save(memory)
+        try: job = ring(c, info, sid, plan['railtype'], f"station_{'ab'[which]}")
+        except stations.NoRoom as e: w.log(f"longer corners around {info['town']}: no, {e}"); continue
+        cost = crew(c, 0, world.reserve).estimate([*job['land'], *job['lay']])['cost']
+        if cost * 1.5 > .25 * world.spendable: memory['tried'].pop(key); save(memory); continue
+        memory['open'] = job; save(memory); return int(go_on(c, world))
     if all(day - memory['tried'].get(f"line {q['id']}", -10 ** 9) < 30 for q in state['lines'] if q['state'] == 'running'): return 0
     grid = grid or planner.grid_from_bridge(c._exchange, tuple(world.status['map'])); R = tracks.Railway(grid, world.status['company'], world.stations)
-    import merge, options
-    shut = strategy.reserved() | merge.reserved_tiles(); busy = {*options.ask('move', 'busy', default=()), *world.renewing}; bridges = world.bridges
+    import merge
+    shut = strategy.reserved() | merge.reserved_tiles(); bridges = world.bridges
     for q in sorted(state['lines'], key=lambda q: -len(strategy.trains_of(world, q)) if q.get('stations') else 0):
         key = f"line {q['id']}"
         if q['state'] != 'running' or not q.get('double') or len(q.get('stations') or ()) != 2 or q.get('trouble') or q['id'] in busy or day - memory['tried'].get(key, -10 ** 9) < 30: continue
