@@ -640,7 +640,7 @@ def _survey(c, world, count, say):
     left = {(i['id'], g) for g, i, _, made in world.routes() if made >= LEFT} - served if flush(world) else set()  # nobody collects it: the log must say why
     say = tell_crowded(world, more | left, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked, first = time.time(), 6 if flush(world) else 20, 0, fresh(state_now)
-    rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
+    rows = sorted(rows, key=lambda q: (first and is_town(q[0][2]), -q[0][0])); world.unseen, waits, full = 0, set(), set()  # the first line carries freight: a large town seldom has room
     if background:  # the best few destinations of every source: planning them all would take hours. One that could not be built does not take the place of the next best
         many, few = collections.Counter(), []
         for q in rows:
@@ -653,11 +653,13 @@ def _survey(c, world, count, say):
         if len(found) >= count or took > 3 * limit and (found or not first) or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found):
             world.unseen += len(rows) - n if len(found) < count else 0; break  # act first: planned routes are kept, the next look goes on from here
         _, cargo, i, j, amount, guess = r
+        if is_town(i) and full & {i['id'], j['id']}: continue  # a town without room for a station has none for the next route either
         try: d = priced(c, world, grid, t, cargo, i, j, amount, guess, closed)
         except Later: world.unseen += 1; waits.add((i['id'], cargo)); continue
         if (i['id'], cargo) in waits: world.unseen += 1; continue  # a better destination for the same cargo is still being planned
         name = f"  {world.cargos[cargo]['name']}: {i['name']} ({amount:.0f} a month) - {j['name']}"
-        if isinstance(d, str): say(f"{name}: {d}"); continue
+        if isinstance(d, str):
+            say(f"{name}: {d}"); full |= {q['id'] for q in (i, j) if is_town(i) and d == f"no flat free station site within 15 tiles of {q['name']}"}; continue
         say(f"{name}, {d.plan['stats']['distance']} tiles: costs about {d.offer.capital:,.0f}, earns about {d.offer.net:,.0f} a year ({d.rate:.0%}). {d.offer.words()}")
         found.append(d)
     return found
