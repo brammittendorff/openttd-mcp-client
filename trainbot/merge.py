@@ -161,14 +161,14 @@ def arrivals(platforms, length, tiles_a_day):
 class Load:
     """What already runs over a main line: trains a day on a lane and at each end station {station: (trains a day, platforms)}."""
 
-    def __init__(self, lane, ends, through=()): self.lane, self.ends, self.full, self.through = lane, ends, '', set(through)
+    def __init__(self, lane, ends, through=(), calm=None): self.lane, self.ends, self.full, self.through, self.calm = lane, ends, '', set(through), calm or {}  # calm: trains a day counted where they hardly wait
 
     def most(self, end, length, speed):
-        """Trains a day an end station may get. One with a separate way in and out was measured by stations.py and takes nearly twice as many long trains."""
-        n = self.ends[end][1]
-        if end not in self.through: return USE * arrivals(n, length, economy.TILES_A_DAY * speed * .85)
+        """Trains a day an end station may get. One with a separate way in and out was measured by stations.py and takes nearly twice as many long trains.
+        Those measurements were made with few platforms on test tracks. Where many trains were counted and hardly one waited, the count is the proof."""
         import stations
-        return USE * stations.capacity('through', n, length, speed) / 30.4
+        n = self.ends[end][1]; table = USE * (arrivals(n, length, economy.TILES_A_DAY * speed * .85) if end not in self.through else stations.capacity('through', n, length, speed) / 30.4)
+        return max(table, stations.GROWS * self.calm.get(end, 0))
 
     def room(self, summary, speed, length, end=None, run=None):
         """Trains of one more line that still fit. summary: of its plan; end: the station of the main line it unloads at, or None.
@@ -181,7 +181,7 @@ class Load:
         self.full = f'the track is full: {self.lane:.3f} of {lane:.3f} trains a day'
         if end is not None:
             used, n = self.ends[end]; most = self.most(end, length, speed or 100)
-            if most - used < free: free = most - used; self.full = f'the end station is full: {used:.3f} of {most:.3f} trains a day at {n} platforms; more platforms would help'
+            if most - used < free: free = most - used; self.full = f'the end station is full: {used:.3f} of {most:.3f} trains a day at {n} platforms'
         return max(0, int(free * trip))
 
 
@@ -205,9 +205,9 @@ def load_of(engines, M, L, grid, stations, counted=False):
         if l.id == M.id or sum(p['tile'] in own for w in l.ways.values() for p in w) > 10: lane += flow
         for s in ends: ends[s] += flow * (s in (l.a, l.b))
     import stations as measured
-    for s in ends if counted else ():  # trains stand long at their source, so on paper far more of them arrive than in the game
-        if (real := measured.calm(s)) is not None: ends[s] = min(ends[s], real)
-    return Load(lane, {e: (f, rows(grid, next(s for s in stations if s['id'] == e))) for e, f in ends.items()}, through())
+    calm = {s: real for s in ends if (real := measured.calm(s)) is not None}
+    for s in calm if counted else (): ends[s] = min(ends[s], calm[s])  # trains stand long at their source, so on paper far more of them arrive than in the game
+    return Load(lane, {e: (f, rows(grid, next(s for s in stations if s['id'] == e))) for e, f in ends.items()}, through(), calm)
 
 
 def through():

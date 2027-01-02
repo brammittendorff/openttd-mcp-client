@@ -183,7 +183,7 @@ def grow(c, state):
         if any(q['job'].get('line') == m['id'] for q in stations.notes().values() if 'job' in q): continue  # strategy.grow finishes that stage first
         info = json.loads(f.read_text(encoding='utf-8'))['stations'][1]; have, want = info['platforms'], min(stations.MOST, n + 1); world = World(c); day = strategy.day_of(world.status)
         if have >= want or day - m.get('grew', -AGAIN) < (30 if m.get('wanted') != want else REFUSED): continue
-        m.update(grew=day, wanted=want); strategy.save(state); said = []; widen(c, state, m, said.append, want, GROW * world.spendable)
+        m.update(grew=day, wanted=want); strategy.save(state); said = []; widen(c, state, m, said.append, want, (1 if n >= 3 else GROW) * world.spendable)  # with three sources or more it cannot wait for a better moment
         now = json.loads(f.read_text(encoding='utf-8'))['stations'][1]['platforms']
         if now > have: w.log(f"{m['b']}: {n} sources, so the station has {now} platforms instead of {have}"); return True
         if said: w.log(f"{m['b']}: {n} sources, {have} platforms. {said[-1]}")

@@ -381,6 +381,8 @@ class Capacity(unittest.TestCase):
         self.assertGreater(room(4, 7), room(2, 7)); B = merge.Load(0, {1: (.2, 2)}); self.assertEqual(B.room({'round_trip': 450}, 112, 3, 1), 0); self.assertIn('platforms', B.full)
         busy = merge.Load(.12, {1: (.12, 4)}, {1}); self.assertEqual(busy.room({'round_trip': 300}, 100, 7, 1), 0); self.assertGreater(busy.room({'round_trip': 300}, 100, 7, 1, 3), 0)  # short trains on a track for long ones
         self.assertEqual(busy.room({'round_trip': 300}, 64, 3, run=7), busy.room({'round_trip': 300}, 64, 3))
+        seen = merge.Load(0, {1: (.2, 5)}, {1}, {1: .171}); self.assertGreater(seen.room({'round_trip': 450}, 112, 7, 1), 0)  # five mines, 5.2 trains counted a month and none waited: there is room
+        self.assertEqual(merge.Load(0, {1: (.2, 5)}, {1}).room({'round_trip': 450}, 112, 7, 1), 0); self.assertEqual(merge.Load(0, {1: (.3, 5)}, {1}, {1: .171}).room({'round_trip': 450}, 112, 7, 1), 0)  # but not without end
         self.assertGreater(B.room({'round_trip': 450}, 112, 3), 0)  # another destination does not need that station
 
 
