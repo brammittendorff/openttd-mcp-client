@@ -1176,8 +1176,9 @@ def train_options(world, state, closed=()):
         # Between two trains there is always a heap. With a good rating and trains enough on paper it is gone when they have been there.
         if not both and rated is not None and rated >= workless.GOOD and waiting < 3 * cap and economy.cover(carried, made) >= 1: continue
         # While its trains are being changed one would buy what the other sells. Not where loads wait or there is far too little room: there none is sold either,
-        # and a factory that waited half a year for the job to end lost the goods of four trains.
-        if (q['id'] in world.midway or wish and 0 < wish.get('trains', 0) < len(mine)) and waiting < 2 * cap and economy.cover(carried, made) >= .6: continue
+        # and a factory that waited half a year for the job to end lost the goods of four trains. Nor where the rating is low and a full load waits: with a low
+        # rating a mine hands over so little that two loads never lie there, and three trains that were enough on paper let one fall from 85% to 42%.
+        if (q['id'] in world.midway or wish and 0 < wish.get('trains', 0) < len(mine)) and waiting < (cap if rated is not None and not both and rated < WEAK else 2 * cap) and economy.cover(carried, made) >= .6: continue
         q.pop('stuck', None)
         spare = (max(0, made * 12 * .75 - carried) if both or rated is None else lost) + waiting / 2; track = 0 if q['double'] else track_cost(q)
         # Any engine and any number of wagons that fit the platforms: trains grow with the money.
