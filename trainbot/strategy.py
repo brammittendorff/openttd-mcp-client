@@ -572,10 +572,15 @@ def one_goal(world, rows, say):
     return out
 
 
+def fresh(state):
+    """A company without a line that runs: it has no income, so its first line cannot wait."""
+    return not any(q['state'] == 'running' for q in state['lines'])
+
+
 def survey(c, world, count, say):
     """Really plan and price the best freight routes. A company with money enough for all of them plans in the background, and builds what is ready."""
     global background
-    background = flush(world)
+    background = flush(world) and not fresh(load())  # without any line there is nothing else to do meanwhile
     try: return _survey(c, world, count, say)
     finally: background = False
 
@@ -627,7 +632,7 @@ def _survey(c, world, count, say):
             if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id'], world))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     left = {(i['id'], g) for g, i, _, made in world.routes() if made >= LEFT} - served if flush(world) else set()  # nobody collects it: the log must say why
     say = tell_crowded(world, more | left, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
-    began, limit, asked = time.time(), 6 if flush(world) else 20, 0
+    began, limit, asked, first = time.time(), 6 if flush(world) else 20, 0, fresh(state_now)
     rows = sorted(rows, key=lambda q: -q[0][0]); world.unseen, waits = 0, set()
     if background:  # the best few destinations of every source: planning them all would take hours. One that could not be built does not take the place of the next best
         many, few = collections.Counter(), []
@@ -638,7 +643,7 @@ def _survey(c, world, count, say):
     for n, (r, t) in enumerate(rows):
         if time.time() - asked > 2: MEANWHILE(); asked = time.time()  # not once a line is chosen: then the money is meant for that
         took = time.time() - began
-        if len(found) >= count or took > 3 * limit or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found):
+        if len(found) >= count or took > 3 * limit and (found or not first) or took > limit and any(d.offer.net * patience(world) > d.offer.capital for d in found):
             world.unseen += len(rows) - n if len(found) < count else 0; break  # act first: planned routes are kept, the next look goes on from here
         _, cargo, i, j, amount, guess = r
         try: d = priced(c, world, grid, t, cargo, i, j, amount, guess, closed)
