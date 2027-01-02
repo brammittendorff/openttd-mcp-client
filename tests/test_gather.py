@@ -187,6 +187,20 @@ class Gather(unittest.TestCase):
         self.assertLess(full(.5), stations.WARN); self.assertGreaterEqual(full(3), stations.WARN); self.assertGreaterEqual(full(.5, 90), stations.WARN)  # hardly a wait: room for more; a queue or a short count: not
 
 
+class Pairs(unittest.TestCase):
+    """Five sources on one pair of tracks; the next ones get a pair of their own to the same place, as often as the server lets the station spread."""
+    def test_a_full_main_line_sends_the_next_source_to_a_new_pair(self):
+        import pathlib, tempfile, types, unittest.mock
+        line = lambda i, src, end, **k: {'id': i, 'state': 'running', 'double': True, 'cargo': 1, 'src': src, 'dst': 5, 'a': 'Mine', 'b': 'Plant', 'stations': [src, end]} | k
+        W = lambda wide: types.SimpleNamespace(limits={'station_spread': wide}); main = line(1, 10, 2); state = {'main': 1, 'mains': [], 'lines': [main, *(line(n, 10 + n, 2, hook='x') for n in range(2, 5))]}
+        self.assertFalse(gather.loaded(W(12), state, main)); state['lines'].append(line(5, 15, 2, hook='x')); self.assertTrue(gather.loaded(W(12), state, main))
+        with unittest.mock.patch.object(gather, 'load', lambda: {'refused': {}}), tempfile.TemporaryDirectory() as d, unittest.mock.patch.object(gather.config, 'DATA', pathlib.Path(d)):
+            (pathlib.Path(d) / 'mainline_1.json').write_text('{"built": ["out", "back"]}')
+            self.assertTrue(gather.held(state, 99, 1, 5)); self.assertFalse(gather.held(state, 99, 1, 5, W(12)))  # it need not wait for a main line that is full
+        state['lines'].append(second := line(6, 16, 3)); state['mains'].append(6); self.assertFalse(gather.loaded(W(12), state, main)); self.assertTrue(gather.loaded(W(64), state, main)); self.assertFalse(gather.loaded(W(64), state, second))
+        self.assertEqual([gather.most_pairs(W(n)) for n in (4, 12, 24, 64)], [2, 2, 2, 5])
+
+
 class Grow(unittest.TestCase):
     """The shared station gets one platform more for every source that joins."""
     def test_one_platform_more_for_every_source(self):

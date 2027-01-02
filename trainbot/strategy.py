@@ -325,7 +325,9 @@ def in_the_way(plan, kept):
 def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=(), attempt=0):
     """Plan and price one route for real: to the station we have at the destination, and only when that has no room left to one of its own."""
     at = home(world, cargo, j) if attempt % 10 == 0 else None
-    if at:
+    import gather
+    state = load() if at else None; new = at and any(m['stations'][1] == at['id'] and m['cargo'] == cargo and gather.loaded(world, state, m) for m in gather.shared(state) if m.get('stations'))
+    if at and not new:  # a new pair of tracks for the next sources gets platforms that can grow by themselves, and a part of another station never can
         d = _detail(c, world, grid, railtype, cargo, i, j, amount, guess, [t for t in blocked if tuple(t) not in own_land(at['id'])], attempt + 100, at)
         if not isinstance(d, str) and (d.offer or d.needs): return d
     d = _detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked, attempt)
@@ -504,7 +506,7 @@ def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     import gather
     state = load(); out = []; together = gather.SHARE and gather.EARLY
-    full = {k for k in map(str, state.get('full', {})) if not any(str(r[0][3]['id']) == k and 0 < gather.pairs(state, r[0][1], r[0][3]['id']) < gather.PAIRS for r in rows)}  # room for a second main line beside the first
+    full = {k for k in map(str, state.get('full', {})) if not any(str(r[0][3]['id']) == k and 0 < gather.pairs(state, r[0][1], r[0][3]['id']) < gather.most_pairs(world) for r in rows)}  # room for a second main line beside the first
     goals = {g: [i for i in ids if str(i) not in full] for g, ids in state.get('goals', {}).items()}
     rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]; hub, seen = {}, {}
     for r in rows:
@@ -576,7 +578,7 @@ def _survey(c, world, count, say):
     state_now = load(); known = state_now['lines']; served = {(q['src'], q['cargo']) for q in known if q['state'] not in GONE and not q.get('empty') and not (q.get('trouble') and q.get('refused'))} - (more := crowded(world, known)); tried = {(q['src'], q['dst'], q['cargo']) for q in known}
     ends = [(q[k], q['cargo']) for q in known if q['state'] != 'given up' for k in ('src', 'dst')]
     rows = [(r, t) for t in world.railtypes() for r in rough(world, track_price(c, grid, free, t), t, [full_length(world)], ends)
-            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id']))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
+            if (is_town(r[2]) or (r[2]['id'], r[1]) not in served and ((r[2]['id'], r[1]) in more or not options.ask('gather', 'held', state_now, r[2]['id'], r[1], r[3]['id'], world))) and (r[2]['id'], r[3]['id'], r[1]) not in tried]
     left = {(i['id'], g) for g, i, _, made in world.routes() if made >= LEFT} - served if flush(world) else set()  # nobody collects it: the log must say why
     say = tell_crowded(world, more | left, rows, say); rows, found, closed = one_goal(world, rows, say), [], reserved()
     began, limit, asked = time.time(), 6 if flush(world) else 20, 0

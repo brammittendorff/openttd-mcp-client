@@ -214,6 +214,9 @@ def price(c, steps, unit):
     return total * 1.1
 
 
+BLOCK = 12         # platforms that one pair of tracks gets at most. A server may let a station spread to 64 tiles: that is for more of these blocks, each with its own pair
+
+
 def candidates(c, info, land, sid, spread, longest):
     """Largest shapes that fit, best first: (kind, length, lowest row, highest row, corners to level)."""
     place, h = Place(info), land[tuple(info['tile'])][8]; own = {place.at(u, v) for u in range(0, 7) for v in (0, 1)} | set(place.platform_tiles()) | {place.at(4, 2)} | dead_ends(info, place)
@@ -226,7 +229,7 @@ def candidates(c, info, land, sid, spread, longest):
         t = [place.at(u, v) for u in (-L, -1) for v in (lo, hi)] + [tuple(st['tile']), (st['tile'][0] + st['w'] - 1, st['tile'][1] + st['h'] - 1), *map(tuple, st.get('feet', []))]
         if any(max(p[k] for p in t) - min(p[k] for p in t) >= spread for k in (0, 1)): raise NoRoom('larger than the server allows a station to spread')
         return levelling(land, new, h)[1]
-    why = None; through = [(lo, hi) for n in range(spread, len(place.rows) - 1, -1)  # as many platforms as the server lets a station spread
+    why = None; through = [(lo, hi) for n in range(min(spread, BLOCK), len(place.rows) - 1, -1)  # as many platforms as the server lets a station spread
                 for hi in range(1, n) for lo in [hi + 1 - n] if lo <= min(place.rows) and hi >= max(place.rows)]
     for kind, shapes in (('through', through), ('ends', [] if info.get('kind') else [(-2, 3), (-2, 2), (-1, 3), (-1, 2), (-2, 1), (0, 3), (-1, 1), (0, 2)])):  # dead ends may become a way through, never other dead ends
         for L in range(min(longest, spread), info['length'] - 1, -1):
@@ -328,7 +331,7 @@ def further(c, place, land, sid, shape, spread):
         try: levelling(land, new, h, grade(land, place, [q for p in parts(more).values() for q in p], h, mine) if way else ())
         except NoRoom: return False
         return True
-    while len(rows) < spread:
+    while len(rows) < min(spread, BLOCK):
         sides = [[rows[0] - 1, *rows], [*rows, rows[-1] + 1]]; sides = sides[:1] if not way else sides[::-1] if up else sides
         if way: sides = [r for r in sides if (min(r) >= way['edge'] if up else max(r) <= way['edge'])]
         if not (more := next((r for r in sides if fits(r)), None)): break

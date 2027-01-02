@@ -181,7 +181,7 @@ def grow(c, state):
         n = sources(state, m); f = config.DATA / f"line_{m['id']}.json"
         if n < 2 or m['id'] in new_rails() or m['id'] in move.busy() or not f.exists(): continue
         if any(q['job'].get('line') == m['id'] for q in stations.notes().values() if 'job' in q): continue  # strategy.grow finishes that stage first
-        info = json.loads(f.read_text(encoding='utf-8'))['stations'][1]; world = World(c); have, want = info['platforms'], min(world.limits['station_spread'], n + 1); day = strategy.day_of(world.status)
+        info = json.loads(f.read_text(encoding='utf-8'))['stations'][1]; world = World(c); have, want = info['platforms'], min(world.limits['station_spread'], stations.BLOCK, n + 1); day = strategy.day_of(world.status)
         if have >= want or day - m.get('grew', -AGAIN) < (30 if m.get('wanted') != want else REFUSED): continue
         m.update(grew=day, wanted=want); strategy.save(state); said = []; widen(c, state, m, said.append, want, (1 if n >= 3 else GROW) * world.spendable)  # with three sources or more it cannot wait for a better moment
         now = json.loads(f.read_text(encoding='utf-8'))['stations'][1]['platforms']
@@ -287,7 +287,8 @@ SHORT = 30         # tiles between the stations: a shorter line has no room for 
 HOLD = 2           # years: a source whose branch pays back within this gets no line of its own to another place meanwhile
 GROW = .35         # of the money that may go to more platforms at once
 COAL = .5          # coal comes first when it is worth this share of the best first line, and other mines can join it
-PAIRS = 2          # main lines of two tracks to one destination, before the next sources go to another one
+PAIRS = 2          # main lines of two tracks to one destination, before the next sources go to another one. More where the server lets a station spread more than twelve tiles
+MATES = 5          # sources on one pair of tracks. With seven on one pair the trains queued on the track, however many platforms there were, and the company earned a third less than with five and a second pair
 SHARE = True       # False: every source keeps a line of its own, to measure what sharing costs or brings
 EARLY = True       # True: sources join from the first loan on. That costs growth in the first years; else they wait until the loan is repaid or cash lies idle
 REFUSED = 90       # days before a source that cannot join is asked again; twice as long after every time there was no way, because the land hardly changes
@@ -318,6 +319,16 @@ def first(c, world, found, say=print):
     for r in sorted({id(r[1]): r for r in sorted(rows, key=lambda r: r[0])}.values(), key=lambda r: -r[0])[:5]: say(f"  {r[1].src['name']} - {r[1].dst['name']} as the main line, worth {r[0]:,.0f} a year with " + (', '.join(n for n, _ in r[3]) or 'nothing else for this money'))
     d = best[1]; d.offer = best[2]
     return d, f"{d.src['name']} - {d.dst['name']} is the first line" + (f", because {', '.join(n for n, _ in best[3])} can join it for the same loan." if best[3] else ', and no other source can join it for this money.')
+
+
+def most_pairs(world):
+    """Pairs of tracks that may lead to one place, each to platforms of its own: about one for every twelve tiles that a station may spread."""
+    return max(PAIRS, world.limits.get('station_spread', 12) // 12)
+
+
+def loaded(world, state, m):
+    """Whether this main line has sources enough, and the next one should get another pair of tracks to the same place."""
+    return sources(state, m) >= MATES and pairs(state, m['cargo'], m['dst']) < most_pairs(world)
 
 
 def shared(state):
@@ -385,14 +396,14 @@ def new_rails():
     return {i for j in jobs if j.get('kind') == 'rail' for i in j['lines']}
 
 
-def held(state, src, cargo, dst):
+def held(state, src, cargo, dst, world=None):
     """Whether this source must not get a line of its own to this place: it can join a main line, or nobody has looked yet."""
     if not SHARE or not EARLY and not state.get('sharing'): return False
     refused = load().get('refused', {})
     def waits(r, here):  # to another place it may go by itself when joining would take long to pay back
         return r is None or r['how'] in ('money', 'later') and (here or r.get('payback', 0) <= HOLD) or r['how'] == 'poor' and here
     for m in shared(state):
-        if m['cargo'] != cargo: continue
+        if m['cargo'] != cargo or world and loaded(world, state, m): continue
         r = refused.get(f"{src},{cargo},{m['id']}"); f = config.DATA / f"mainline_{m['id']}.json"
         if not f.exists() or set(json.loads(f.read_text(encoding='utf-8')).get('built', [])) != {'out', 'back'}: continue
         if waits(r, dst == m['dst']): return True
@@ -421,7 +432,7 @@ def join(c, state, limit=math.inf):
     rich = copy.copy(world); rich.ahead = max(getattr(world, 'ahead', 0), .5 * world.most_loan)
     for m in shared(state):
         f = config.DATA / f"mainline_{m['id']}.json"
-        if not f.exists() or m['id'] in new_rails(): continue
+        if not f.exists() or m['id'] in new_rails() or loaded(world, state, m): continue
         main = json.loads(f.read_text(encoding='utf-8')); key = lambda i: f"{i},{m['cargo']},{m['id']}"
         if set(main['built']) != {'out', 'back'}: continue
         near = {i['id']: (i, a) for cargo, i, j, a in world.routes() if cargo == m['cargo'] and j['id'] == m['dst'] and (i['id'], cargo) not in taken and key(i['id']) not in refused}

@@ -927,7 +927,7 @@ class FirstLine(unittest.TestCase):
         queue(plant); later(11, 1951); later(12, 1951); self.assertTrue(later(3, 1952))
         o = lambda net: type("O", (), {"net": net}); at = lambda i, n: {"id": i, "name": n}
         rows = [((0, 1, at(5, "Mine"), at(2, "Plant"), 9, o(100)), 0), ((0, 1, at(5, "Mine"), at(3, "Other"), 9, o(60)), 0)]
-        ends = lambda: [r[0][3]["name"] for r in strategy.one_goal(None, rows, self.said.append)]; real = gather.pairs; self.addCleanup(setattr, gather, "pairs", real)
+        ends = lambda: [r[0][3]["name"] for r in strategy.one_goal(types.SimpleNamespace(limits={"station_spread": 12}), rows, self.said.append)]; real = gather.pairs; self.addCleanup(setattr, gather, "pairs", real)
         gather.pairs = lambda s, cargo, dst: int(dst == 2); self.assertEqual(ends(), ["Plant"])  # first a second pair of tracks to the same place
         gather.pairs = lambda s, cargo, dst: 2 * (dst == 2); self.assertEqual(ends(), ["Other"])
 

@@ -501,6 +501,7 @@ class Widest(unittest.TestCase):
     def test_a_station_may_become_as_wide_as_the_server_allows(self):
         game = Yard(0, 7); real = game.status; new = st.design(game, game.plan, 1, 7); self.assertEqual(new["kind"], "through"); self.assertEqual([len(r) for r in new["stages"]], list(range(2, 13)))
         game.status = lambda: (s := real()) | {"limits": s["limits"] | {"station_spread": 9}}; self.assertEqual(len(st.design(game, game.plan, 1, 7)["stages"][-1]), 9)
+        game.status = lambda: (s := real()) | {"limits": s["limits"] | {"station_spread": 64}}; self.assertEqual(len(st.design(game, game.plan, 1, 7)["stages"][-1]), st.BLOCK)
 
     def test_a_plan_shrinks_when_something_else_became_a_part_of_the_station(self):
         game = Yard(0, 7); shape = st.design(game, game.plan, 1, 7); job = st.plan_stage(game, game.plan, 1, shape, 0); plan = game.plan | {"stations": [game.plan["stations"][0], job["after"]]}
