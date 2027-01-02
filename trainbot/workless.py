@@ -155,7 +155,7 @@ def find(m, V, state, tick):
 def suits(c, v, o, plan, state, V):
     """The train on line o that lends its orders to v, or None when v cannot work there: cargo, rails, length, speed, and the way from its depot."""
     import strategy
-    mates = [u for u in V.values() if runs(u, o) and not u['stopped'] and not u['crashed'] and u['orders'] == 3]
+    mates = [u for u in V.values() if runs(u, o) and not u['stopped'] and not u['crashed'] and u['orders'] in (3, 4)]
     cars = [u for u in v.get('units', ()) if u[2]]; mine = config.DATA / f"line_{o['id']}.json"
     if not mates or not cars or any(u[1] != o['cargo'] for u in cars) or not mine.exists(): return None
     to = json.loads(mine.read_text(encoding='utf-8'))
@@ -183,7 +183,7 @@ def place(c, m, i, v, V, state, stations, tick, busy, say):
         b = jams.crew(c)
         if not b._post({'name': 'share_orders', 'args': {'vehicle': v['id'], 'from': mate['id']}}).get('ok') or not b._wait(lambda: (u := b._vehicle(v['id'])) and runs(u, o)): continue
         m['parked'][i].update(line=o['id'], stops=o['stations'], since=tick, why='found'); jams.save(m); m.setdefault('released', {})[str(o['id'])] = tick
-        if jams.wake(c, m, i, b._vehicle(v['id']), tick, 0 if not v['load'] else v['orders'] - 1):
+        if jams.wake(c, m, i, b._vehicle(v['id']), tick, 0 if not v['load'] else routes.unload(v)):
             o['trains'] = len(crew := jams.crew_of(o, V)) + 1; strategy.save(state)
             w.log(f"jam: train {i}, without work since {f"{own['b']} does not take its cargo" if own and own.get('shut') is not None and own.get('trouble') else 'its line has too little'}, works on {o['a']} - {o['b']} now: {why} there"); return True
         return False

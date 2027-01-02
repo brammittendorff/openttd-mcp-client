@@ -143,12 +143,12 @@ def work(c, b, job, memory, state):
             for i in [v['id'] for v in renewal._fleet(c, q)]:
                 v = b._vehicle(i)
                 if v['shared'] in part.setdefault('ordered', []) or i in part['ordered']: continue
-                at = renewal.DEPOT_ORDER; n = lambda: b._vehicle(i)['orders']
-                if n() == 3:
+                at = renewal.DEPOT_ORDER; n = lambda: b._vehicle(i)['orders']; part.setdefault('orders', {}).setdefault(str(i), n()); usual = part['orders'][str(i)]; renewal.save(memory)
+                if n() == usual:
                     renewal._post(b, 'order_service', vehicle=i, position=at, tile=part['after']['depot'])
-                    if not b._wait(lambda: n() == 4): raise Halt('uncertain', 'the new depot did not get into the orders')
+                    if not b._wait(lambda: n() == usual + 1): raise Halt('uncertain', 'the new depot did not get into the orders')
                 renewal._post(b, 'order_delete_depot', vehicle=i, position=at + 1)
-                if not b._wait(lambda: n() == 3): raise Halt('uncertain', 'the old depot did not leave the orders')
+                if not b._wait(lambda: n() == usual): raise Halt('uncertain', 'the old depot did not leave the orders')
                 part['ordered'] += [i, v['shared']]; renewal.save(memory)
         routes._last.clear(); trim(part); stations.record(part); part['done'] = 'done'; n = stations.notes(); note = n.setdefault(str(part['station']), {})
         for key in ('land', 'shape', 'no_room'): note.pop(key, None)

@@ -61,7 +61,7 @@ def further(c, world, state, info, sid, rt, most, spread, kept):
     """front.plan() for as many tiles as fit, or NoRoom. most: what is missing after the piece behind the platforms."""
     qs = [q for q in state['lines'] if sid in (q.get('stations') or ())]
     if any(q['state'] != 'running' or q['id'] in world.renewing or q.get('trouble') or q.get('settle') or q.get('loops') for q in qs): return NoRoom('a line there is not running normally')
-    if any(v['stops'] not in [q['stations'] for q in qs] or v['orders'] != 3 for v in world.trains if sid in v['stops']): return NoRoom('other trains call there too')
+    if any(v['stops'] not in [q['stations'] for q in qs] or v['orders'] not in (3, 4) for v in world.trains if sid in v['stops']): return NoRoom('other trains call there too')
     if 'job' in stations.notes().get(str(sid), {}): return NoRoom('it is being rebuilt')
     why = None
     for k in range(min(front.MOST, most), 0, -1):

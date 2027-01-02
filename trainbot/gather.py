@@ -28,6 +28,7 @@ import hook
 import link
 import merge
 import move
+import routes
 import stations
 import lines_base as w
 from builder import Halt, off
@@ -264,7 +265,7 @@ def closures(c, state):
         for v in move.trains(world, q):
             to = None if v['stopped'] and not v['in_depot'] else receiver(world, state, q, given)
             if to:  # by way of the plant: that leads every train off the branch, and one that waits for a load leaves at once
-                b._post({'name': 'skip_order', 'args': {'vehicle': v['id'], 'position': v['orders'] - 1}}); b._post({'name': 'share_orders', 'args': {'vehicle': v['id'], 'from': to[1]['id']}}); given[v['id']] = to[0]['id']
+                b._post({'name': 'skip_order', 'args': {'vehicle': v['id'], 'position': routes.unload(v)}}); b._post({'name': 'share_orders', 'args': {'vehicle': v['id'], 'from': to[1]['id']}}); given[v['id']] = to[0]['id']
                 if v['stopped'] and v['in_depot']: b._start(v['id'])
                 w.log(f"Train {v['id']} of {q['a']} works for {to[0]['a']} now.")
             elif not (v['stopped'] and v['in_depot']) and not v['to_depot']: b._post({'name': 'to_depot', 'args': {'vehicle': v['id']}})

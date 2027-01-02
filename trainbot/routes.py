@@ -70,16 +70,26 @@ def look(c):
     return _last['land']
 
 
+def unload(v):
+    """Position of the order to unload. The orders are: load, service, unload, and on lines where trains wear out (checkup.py) service again."""
+    return min(v['orders'], 3) - 1
+
+
 def goals(v):
-    """{position in the orders: station} for the orders strategy.py gives: load, service, unload."""
-    return {0: v['stops'][0], v['orders'] - 1: v['stops'][1]} if len(v['stops']) == 2 and v['orders'] > 1 else {}
+    """{position in the orders: station}."""
+    return {0: v['stops'][0], unload(v): v['stops'][1]} if len(v['stops']) == 2 and v['orders'] > 1 else {}
+
+
+def after(v):
+    """Position of the station a train drives to, also when a check-up comes first."""
+    return v['order'] if v['order'] in (0, unload(v)) else unload(v) if v['order'] < unload(v) else 0
 
 
 def onward(v, ends, wish=None):
     """Position of the order a train should drive to when it can reach these stations: the one it wants, else its other station, else None."""
     g = goals(v); wish = v['order'] if wish is None else wish
     if not g: return wish
-    if wish not in g: wish = v['orders'] - 1  # the check-up on the way to the other end
+    if wish not in g: wish = after({**v, 'order': wish})  # a check-up on the way to the other end
     return next((p for p in sorted(g, key=lambda p: p != wish) if g[p] in ends), None)
 
 
@@ -93,7 +103,7 @@ def fit(c, v):
     land = look(c); depot = land.nearest_depot(tiles); g = goals(v)
     if not depot: return False
     if not g: return True
-    want = v['order'] if v['order'] in g else max(g)
+    want = after(v)
     if v['loading'] and g[want] == v['last_station']: want = next(p for p in g if p != want)  # it is there already: the other end comes next
     return g[want] in land.from_depot(depot)
 
@@ -103,6 +113,6 @@ def wake(c, b, v, wish=None):
     False, and it stays, when there is no way on."""
     p = onward(v, look(c).from_depot(tuple(v['tile'])), wish)
     if p is None: return False
-    at_check_up = wish is None and 0 < v['order'] < v['orders'] - 1 and p == v['orders'] - 1  # its own order leads there already
+    at_check_up = wish is None and v['order'] not in (0, unload(v)) and p == after(v)  # its own order leads there already
     if p != v['order'] and not at_check_up: b._post({'name': 'skip_to', 'args': {'vehicle': v['id'], 'position': p}})
     b._start(v['id']); return True

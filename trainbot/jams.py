@@ -185,7 +185,7 @@ def crew(c):
 
 def next_stop(v):
     """Position of the other station in the orders strategy.py gives: load, service, unload."""
-    return v['orders'] - 1 if v['order'] == 0 else 0
+    return routes.unload(v) if v['order'] == 0 else 0
 
 
 def options(j, V, rows, state):
@@ -279,7 +279,7 @@ def lasting(j, line):
 
 def seeking(d, V):
     """Lost trains that look for a depot, not for a station."""
-    return [i for i in d['trains'] if d['kind'] == 'broken' and i in V and V[i]['lost'] and 0 < V[i]['order'] < V[i]['orders'] - 1]
+    return [i for i in d['trains'] if d['kind'] == 'broken' and i in V and V[i]['lost'] and V[i]['order'] not in (0, routes.unload(V[i]))]
 
 
 def stray(c, m, j, d, V, tick):
@@ -333,7 +333,7 @@ def act(c, m, j, d, V, rows, state, tick):
         for i, keep in crews.items(): m.setdefault('caps', {})[str(i)] = {'keep': keep, 'since': tick, 'why': d['kind']}
         j['acted'] = tick; j['rest'] = tick + 4 * EFFECT * DAY; save(m); w.log(f"jam: {d['place']} cannot take {before} trains, so {before - sum(crews.values())} of them go to rest"); trim(c, m, V, state, tick); return
     if seek := seeking(d, V):  # looking for a depot that cannot be reached, for example since a station was rebuilt: the check-up can wait, the cargo cannot
-        j['acted'] = tick; b = crew(c); done = [i for i in seek if b._post({'name': 'skip_to', 'args': {'vehicle': i, 'position': V[i]['orders'] - 1}}).get('ok')]
+        j['acted'] = tick; b = crew(c); done = [i for i in seek if b._post({'name': 'skip_to', 'args': {'vehicle': i, 'position': routes.after(V[i])}}).get('ok')]
         if not j.get('depot'): j['depot'] = True; w.log(f"jam: trains {', '.join(map(str, done))} of {line['a']} cannot reach the depot for their check-up; they skip it and drive on. The depot of {line['a']} has to be connected again.")
         return
     if d['kind'] in ('broken', 'dead end', 'ring', 'signal') and 'repair' not in j['tried']:
@@ -558,12 +558,12 @@ def gaps(c, m, V, state, tick):
         ready = sorted((i for i in own if V[int(i)]['stopped'] and V[int(i)]['in_depot']), key=lambda i: held[i]['since'])
         if ready and far >= gap:
             i = ready[0]; v = V[int(i)]; del held[i]; b['last'] = far = tick; save(m)
-            crw._post({'name': 'skip_to', 'args': {'vehicle': int(i), 'position': v['orders'] - 1}}); crw._start(int(i)); far = 0; b['gone'] = {**b.get('gone', {}), i: tick}
+            crw._post({'name': 'skip_to', 'args': {'vehicle': int(i), 'position': routes.unload(v)}}); crw._start(int(i)); far = 0; b['gone'] = {**b.get('gone', {}), i: tick}
         if not b['on'] or q['id'] in busy: continue
         depot = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8'))['stations'][0]['depot']; gone = b['gone'] = {i: t for i, t in b.get('gone', {}).items() if int(i) in V and V[int(i)]['order']}
         for v in mine:
             i = str(v['id']); full = v['loading'] and v['last_station'] == q['stations'][0] and v['load'] >= v['room']
-            leaves = v['order'] == 1 and v['orders'] == 3 and not v['loading'] and abs(v['tile'][0] - depot[0]) + abs(v['tile'][1] - depot[1]) <= 9
+            leaves = v['order'] == 1 and v['orders'] in (3, 4) and not v['loading'] and abs(v['tile'][0] - depot[0]) + abs(v['tile'][1] - depot[1]) <= 9
             if i in held or i in gone or v['stopped'] or not (full or leaves): continue
             if far >= gap and not ready: b['last'] = tick; gone[i] = tick; far = 0; continue
             if not c.cmd('to_depot', {'vehicle': v['id']}, test=True).get('ok') or not routes.fit(c, v): continue  # not into the depot of another line
