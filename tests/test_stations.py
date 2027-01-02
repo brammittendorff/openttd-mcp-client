@@ -495,12 +495,32 @@ class Rebuild(unittest.TestCase):
             game.row(*t)[:] = keep
 
 
+class Widest(unittest.TestCase):
+    def setUp(self): Rebuild.setUp(self)
+
+    def test_a_station_may_become_as_wide_as_the_server_allows(self):
+        game = Yard(0, 7); real = game.status; new = st.design(game, game.plan, 1, 7); self.assertEqual(new["kind"], "through"); self.assertEqual([len(r) for r in new["stages"]], list(range(2, 13)))
+        game.status = lambda: (s := real()) | {"limits": s["limits"] | {"station_spread": 9}}; self.assertEqual(len(st.design(game, game.plan, 1, 7)["stages"][-1]), 9)
+
+    def test_a_plan_shrinks_when_something_else_became_a_part_of_the_station(self):
+        game = Yard(0, 7); shape = st.design(game, game.plan, 1, 7); job = st.plan_stage(game, game.plan, 1, shape, 0); plan = game.plan | {"stations": [game.plan["stations"][0], job["after"]]}
+        self.assertEqual(len(st.design(game, plan, 1, 7)["stages"][-1]), 12); low = game.place.at(-1, 0)
+        game.st[0]["feet"] = [list(game.place.at(-1, 5))]; got = st.design(game, plan, 1, 7)["stages"]; self.assertLess(len(got[-1]), 12); self.assertGreater(len(got[-1]), 2)
+        for r in got: t = [game.place.at(-1, v) for v in (min(r), max(r), 5)]; self.assertLess(max(max(q[k] for q in t) - min(q[k] for q in t) for k in (0, 1)), 12)
+
+
 class Load(unittest.TestCase):
     def setUp(self):
         Rebuild.setUp(self)
 
     def train(self, i, last, tile=(1, 1), speed=50):
         return {"id": i, "stops": [6, 7], "last_station": last, "tile": list(tile), "speed": speed, "stopped": False, "primary": True}
+
+    def test_trains_that_are_done_and_cannot_leave_are_counted(self):
+        game = Yard(); state = Rebuild.lines(self, game); spot = next(iter(st.Place(game.plan["stations"][1]).platform_tiles()))
+        for k in range(21):  # train 1 comes and goes; 2 is done and stands in its platform; 3 stands there and unloads
+            st.look(game, state, [self.train(1, 7 if k % 2 else 6), self.train(2, 7, spot, 0), self.train(3, 7, spot, 0) | {"loading": True}], 1000 + k * 74 * 5)
+        self.assertEqual(st.notes()["7"]["meter"]["out"], {"since": 1000, "came": 10, "held": 100 * 74}); self.assertEqual(st.held_up(7), 10); self.assertEqual(st.held_up(99), 0)
 
     def test_arrivals_and_waiting_are_counted(self):
         game = Yard()
@@ -509,6 +529,7 @@ class Load(unittest.TestCase):
             st.look(game, state, [self.train(1, 7 if k % 2 else 6), self.train(2, 6, before, 0), self.train(3, 6, game.place.at(12, 9), 0)], 1000 + k * 74 * 5)
         m = st.notes()["7"]["meter"]
         self.assertEqual((m["arrived"], m["waited"] / 74), (4, 40)); days = (m["seen"] - m["since"]) / 74
+        self.assertEqual(m["out"], {"since": 1000, "came": 4, "held": 0}); self.assertEqual(st.held_up(7), 0)
         st.look(game, state, [self.train(1, 7)], m["seen"] + 150 * 74); m = st.notes()["7"]["meter"]  # busy elsewhere for 150 days: that time does not count, the rest stays
         self.assertEqual((m["arrived"], m["waited"] / 74, (m["seen"] - m["since"]) / 74), (4, 40, days))
 

@@ -978,6 +978,14 @@ def stuck(world, line, end=None):
     return ''
 
 
+QUEUED = 5  # days that a train which is done may wait before it leaves
+
+
+def no_way_out(line):
+    """Why more trains would only wait longer, or '': trains that are done at one of its stations cannot leave. Without a number in it, so that it is told once."""
+    return next(('trains that are done cannot leave the station, the track away from it is full' for s in line.get('stations') or () if options.ask('stations', 'held_up', s, default=0) >= QUEUED), '')
+
+
 def pace(world, state, line):
     """(speed, slow ones): what a new train on the track of this line must at least do, and the trains there that hold up the others.
 
@@ -1064,7 +1072,7 @@ def train_options(world, state, closed=()):
         if room < 1 or waiting < cap and lost < 2 * cap: continue
         if waiting < cap and q['adds']: continue  # the rating follows slowly: without cargo in sight the last train must have made its round first
         if workless.queued(q, world.trains, world.stations): continue  # the last one brought nothing more
-        if why := stuck(world, q):
+        if why := stuck(world, q) or no_way_out(q):
             if q.get('stuck') != why: q['stuck'] = why; save(state); w.log(f"{q['a']} - {q['b']} gets no more trains: {why}.")
             continue
         carried = sum(v.get('room') or cap for v in mine) * 365 / trip
@@ -1193,7 +1201,7 @@ def spread_out(c, world, state, memory):
     said = {r['station']: r['reason'] for r in options.ask('stations', 'status', c, state, 0, world, default=()) if r['advice'] == 'second destination'}
     for goal in goals:
         lines_ = [q for q in state['lines'] if q['state'] == 'running' and q['dst'] == goal]
-        why = next((said[q['stations'][-1]] for q in lines_ if q.get('stations') and q['stations'][-1] in said), '') or next((x for q in lines_ if q.get('stations') and (x := stuck(world, q, q['stations'][-1]))), '')
+        why = next((said[q['stations'][-1]] for q in lines_ if q.get('stations') and q['stations'][-1] in said), '') or next((x for q in lines_ if q.get('stations') and (x := stuck(world, q, q['stations'][-1]) or no_way_out({'stations': q['stations'][-1:]}))), '')
         if not why: seen.pop(goal, None); continue
         if now - seen.setdefault(goal, now) < 60: continue  # one bad moment is no reason
         full[str(goal)] = why; state['full_since'][str(goal)] = now; save(state)

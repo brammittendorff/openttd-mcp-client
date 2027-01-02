@@ -164,11 +164,20 @@ def read_game():
         time.sleep(max(.1, 1 - (time.time() - start)))
 
 
+FIRST = ('trouble', 'queue', 'way out', 'dead end', 'rating', 'no train waits', 'rails', 'bends', 'left')  # what costs most comes first
+
+
+def urgent(rows):
+    """The list of what is wrong, clogged stations first and what nobody collects last; of the same kind the oldest first."""
+    kind = lambda k: next((i for i, f in enumerate(FIRST) if k.startswith(f + ' ')), 0)
+    return [r for _, r in sorted(rows.items(), key=lambda q: (kind(q[0]), q[1]['since']))]
+
+
 def faults():
-    """What the bot itself still finds wrong, from faults.py: [[text, year, month], ...], the oldest first."""
-    try: rows = json.loads((config.DATA / "faults.json").read_text(encoding="utf-8"))["list"].values()
-    except (OSError, ValueError, KeyError): return []
-    return sorted(([r["text"], *r["since"]] for r in rows), key=lambda r: r[1:])[:60]
+    """What the bot itself still finds wrong, from faults.py: [[text, year, month], ...], what costs most first. All of them are counted, and the first 60 are shown."""
+    try: rows = json.loads((config.DATA / "faults.json").read_text(encoding="utf-8"))["list"]
+    except (OSError, ValueError, KeyError): return {"all": 0, "first": []}
+    return {"all": len(rows), "first": [[r["text"], *r["since"]] for r in urgent(rows)[:60]]}
 
 
 class Page(BaseHTTPRequestHandler):

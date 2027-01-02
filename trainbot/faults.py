@@ -298,6 +298,14 @@ def queues(c, state, world):
     return out
 
 
+def exits(state):
+    """{key: text} of the stations where trains that are done cannot leave, because the track away from it is full."""
+    out = {}
+    for sid, (_, which, plan) in stations.places(state).items():
+        if (days := stations.held_up(sid)) >= QUEUE: out[f'way out {sid}'] = f"{plan['stations'][which]['town']}: trains that are done wait {days:.0f} days before they can leave station {sid}, because the track away from it is full. It gets no more trains, and new sources go over other tracks"
+    return out
+
+
 def reopen(c, state, world, memory):
     """A line that moved to a main line left its own track and end station behind. When the main line is full and a heap stays, the old line runs again
     beside it: the cargo of one source then goes to two destinations. strategy.train_options buys its trains, as for any line that has none. One a month."""
@@ -383,7 +391,7 @@ def step(c, state):
     if memory['looked'] == now: return False
     world = World(c); rails = None
     if strategy.renews(state) and (strategy.swims(world) or strategy.flush(world)): rails = old_rails(c, world, state, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])))
-    found, before = find(world, state, rails or {}) | queues(c, state, world) | dead_ends(c, state, world) | idle_mines(world, state), memory['list']
+    found, before = find(world, state, rails or {}) | queues(c, state, world) | exits(state) | dead_ends(c, state, world) | idle_mines(world, state), memory['list']
     if now[1] % 3 == 1: found |= corners(c, world, state, planner.grid_from_bridge(c._exchange, tuple(s['map'])))  # four times a year: it reads the whole map
     else: found |= {k: v['text'] for k, v in before.items() if k.startswith('bends ')}
     for k in found.keys() - before.keys(): w.log('fault:', found[k])

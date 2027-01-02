@@ -226,5 +226,18 @@ class Queues(unittest.TestCase):
             out = faults.queues(None, {}, None); self.assertEqual(list(out), ['queue 5']); self.assertIn('17 days', out['queue 5']); self.assertIn('60%', out['queue 5'])
             notes.pop('5'); self.assertEqual(faults.queues(None, {}, None), {})
 
+    def test_a_station_that_trains_cannot_leave_is_a_fault_and_gets_no_more_trains(self):
+        from unittest import mock
+        import strategy
+        plan = {'stations': [{'town': 'Mine'}, {'town': 'Bay'}]}
+        with mock.patch.object(faults.stations, 'places', lambda s: {5: (0, 1, plan), 6: (0, 0, plan)}), mock.patch.object(faults.stations, 'held_up', lambda sid: {5: 9}.get(sid, 1)):
+            out = faults.exits({}); self.assertEqual(list(out), ['way out 5']); self.assertIn('Bay', out['way out 5']); self.assertIn('9 days', out['way out 5'])
+            self.assertIn('cannot leave', strategy.no_way_out({'stations': [6, 5]})); self.assertEqual(strategy.no_way_out({'stations': [6, 7]}), ''); self.assertEqual(strategy.no_way_out({}), '')
+
+    def test_clogged_stations_are_shown_before_what_nobody_collects(self):
+        import live_view
+        r = lambda y, t: {'text': t, 'since': [y, 1]}; rows = {'left 1 2': r(1950, 'a'), 'rating 3': r(1990, 'b'), 'queue 5': r(2001, 'c'), 'way out 6': r(2002, 'd'), 'queue 7': r(1999, 'e')}
+        self.assertEqual([q['text'] for q in live_view.urgent(rows)], ['e', 'c', 'd', 'b', 'a'])
+
 
 if __name__ == '__main__': unittest.main()

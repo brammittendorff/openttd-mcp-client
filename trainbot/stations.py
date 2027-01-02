@@ -15,7 +15,6 @@ import lines, lines_base as w
 from builder import Halt
 
 F, R, B, M = 0, 1, 2, 3            # added to the exit direction this gives the direction on the map
-MOST = 8                           # platforms of the largest stage
 CLOSE = 2                          # tiles between signals near a station: a queue moves off faster, see docs/stations.md
 REACH = 45                         # tiles of the line on which trains still gather speed or slow down
 FREE = (planner.CLEAR, planner.TREES)
@@ -227,7 +226,8 @@ def candidates(c, info, land, sid, spread, longest):
         t = [place.at(u, v) for u in (-L, -1) for v in (lo, hi)] + [tuple(st['tile']), (st['tile'][0] + st['w'] - 1, st['tile'][1] + st['h'] - 1), *map(tuple, st.get('feet', []))]
         if any(max(p[k] for p in t) - min(p[k] for p in t) >= spread for k in (0, 1)): raise NoRoom('larger than the server allows a station to spread')
         return levelling(land, new, h)[1]
-    why = None; through = [(lo, hi) for n in range(MOST, len(place.rows) - 1, -1) for hi in range(1, n) for lo in [hi + 1 - n] if lo <= min(place.rows) and hi >= max(place.rows)]
+    why = None; through = [(lo, hi) for n in range(spread, len(place.rows) - 1, -1)  # as many platforms as the server lets a station spread
+                for hi in range(1, n) for lo in [hi + 1 - n] if lo <= min(place.rows) and hi >= max(place.rows)]
     for kind, shapes in (('through', through), ('ends', [] if info.get('kind') else [(-2, 3), (-2, 2), (-1, 3), (-1, 2), (-2, 1), (0, 3), (-1, 1), (0, 2)])):  # dead ends may become a way through, never other dead ends
         for L in range(min(longest, spread), info['length'] - 1, -1):
             for lo, hi in shapes:
@@ -307,6 +307,12 @@ def old_way(place, info, parts):
     return [*cut, *first, *OLD_WAY[2:], *(q for q in mine if q not in first)], 2 + len(first)
 
 
+def within(place, st, L, rows, spread):
+    """Whether the server lets this station spread to these rows, together with everything that is a part of it now."""
+    t = [place.at(u, v) for u in (-L, -1) for v in (min(rows), max(rows))] + [tuple(st['tile']), (st['tile'][0] + st['w'] - 1, st['tile'][1] + st['h'] - 1), *map(tuple, st.get('feet', []))]
+    return all(max(p[k] for p in t) - min(p[k] for p in t) < spread for k in (0, 1))
+
+
 def further(c, place, land, sid, shape, spread):
     """The shape of a station that has all its platforms, with more rows: away from its way back as many as there is room for, and one between the platforms and a
     way back that the planner laid around something. Without room it stays the same."""
@@ -322,7 +328,7 @@ def further(c, place, land, sid, shape, spread):
         try: levelling(land, new, h, grade(land, place, [q for p in parts(more).values() for q in p], h, mine) if way else ())
         except NoRoom: return False
         return True
-    while len(rows) < MOST:
+    while len(rows) < spread:
         sides = [[rows[0] - 1, *rows], [*rows, rows[-1] + 1]]; sides = sides[:1] if not way else sides[::-1] if up else sides
         if way: sides = [r for r in sides if (min(r) >= way['edge'] if up else max(r) <= way['edge'])]
         if not (more := next((r for r in sides if fits(r)), None)): break
@@ -339,7 +345,10 @@ def design(c, plan, which, longest=None, land=None):
     if info.get('front'): raise NoRoom('its points were moved, see front.py')
     if info.get('kind') and (info['kind'] == 'through' or info['stage'] + 1 < len(info['stages'])):  # built earlier: the shape is fixed
         shape = {k: info[k] for k in ('kind', 'full_length', 'low', 'high', 'stages', 'loop', 'wide') if k in info}
-        return further(c, place, land, t[2], shape, limits['station_spread']) if info['kind'] == 'through' and info['stage'] + 1 == len(info['stages']) else shape
+        if info['kind'] != 'through': return shape
+        here = next(s for s in c.stations() if s['id'] == t[2]); left = [r for r in shape['stages'][info['stage'] + 1:] if within(place, here, shape['full_length'], r, limits['station_spread'])]
+        shape['stages'] = shape['stages'][:info['stage'] + 1] + left  # something else may have become a part of it since this was planned
+        return shape if left else further(c, place, land, t[2], shape, limits['station_spread'])
     try: best = candidates(c, info, land, t[2], limits['station_spread'], longest)
     except NoRoom as e: best, why = [], e
     if not any(q[0] == 'through' for q in best):
@@ -640,18 +649,35 @@ def queue(trains, sid, zone):
     return [v for v in trains if sid in v['stops'] and v.get('last_station') != sid and not v.get('speed', 1) and not v['stopped'] and tuple(v['tile']) in zone]
 
 
+def spots_of(plan, which): return set(map(tuple, Place(plan['stations'][which]).platform_tiles()))
+
+
+def held(trains, sid, spots):
+    """Trains that are done at this station and stand in its platforms: the way out is not free."""
+    return [v for v in trains if sid in v['stops'] and v.get('last_station') == sid and not v.get('speed', 1) and not v['stopped'] and not v.get('loading') and tuple(v['tile']) in spots]
+
+
+def held_up(sid):
+    """Days a train that is done here waits on average before it can leave, or 0 while too little is counted. More platforms do not help against that, and more trains make it worse."""
+    m = notes().get(str(sid), {}).get('meter') or {}; o = m.get('out')
+    return o['held'] / DAY / o['came'] if o and m['seen'] - o['since'] >= DAY * 60 and o['came'] >= 3 else 0
+
+
 def look(c, state, trains=None, tick=None):
     """Count arrivals and waiting trains. Call it on every round of the watch loop: the more often, the better the numbers."""
     n = notes(); tick = tick if tick is not None else c.status()['tick']; trains = trains if trains is not None else [v for v in c.vehicles() if v['primary']]
     for sid, (_, which, plan) in places(state).items():
         q = n.setdefault(str(sid), {}); m = q.get('meter')
         if not m or tick < m['seen']: m = {'since': tick, 'seen': tick, 'arrived': 0, 'waited': 0, 'last': {}}  # first look, or an older world
-        elif tick - m['seen'] >= DAY * AWAY: m['since'] += tick - m['seen']; m['seen'], m['last'] = tick, {}  # away for too long: that time does not count, what was counted before stays
-        last = {}
+        elif tick - m['seen'] >= DAY * AWAY:
+            if 'out' in m: m['out']['since'] += tick - m['seen']
+            m['since'] += tick - m['seen']; m['seen'], m['last'] = tick, {}  # away for too long: that time does not count, what was counted before stays
+        last = {}; came = m['arrived']; o = m.setdefault('out', {'since': m['seen'], 'came': 0, 'held': 0})
         for v in trains:
             if sid not in v['stops']: continue
             k = str(v['id']); last[k] = v.get('last_station'); m['arrived'] += last[k] == sid and m['last'].get(k, sid) != sid
-        m['waited'] += (tick - m['seen']) * len(queue(trains, sid, approach(plan, which))); m['last'], m['seen'] = last, tick
+        m['waited'] += (tick - m['seen']) * len(queue(trains, sid, approach(plan, which))); o['came'] += m['arrived'] - came; o['held'] += (tick - m['seen']) * len(held(trains, sid, spots_of(plan, which))); m['last'], m['seen'] = last, tick
+        if tick - o['since'] > DAY * 240: o['since'] += (tick - o['since']) // 2; o['came'] /= 2; o['held'] /= 2
         if tick - m['since'] > DAY * 240: m['since'] += (tick - m['since']) // 2; m['arrived'] /= 2; m['waited'] /= 2  # old numbers count for less and less
         q['meter'] = m; prove(q, sid, plan['stations'][which]['town'], trains, tick)
     keep(n)

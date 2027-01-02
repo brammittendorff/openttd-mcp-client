@@ -343,7 +343,7 @@ def more_trains(c, world, state, found, why):
         if q['id'] in world.renewing and (not world.wishes.get(q['id']) or q['id'] in world.midway and economy.cover(s.capacity(), s.made) >= SHORT): say('its trains are being replaced first'); continue  # far too little room cannot wait for that, nor for a job of more than a year
         if today - max([q.get('added', 0), *q.get('adds', [])]) < s.trip or not jams.advice(q['id'], line=q)['add_trains'] or strategy.stuck(world, q): continue  # the last ones must show first what they do
         plan = json.loads(f.read_text(encoding='utf-8')); ends_ = stations.places(state); places, had = {}, q.get('loops') or []; least, _ = strategy.pace(world, state, q)
-        if text := workless.queued(q, world.trains, world.stations): say(text); continue
+        if text := strategy.no_way_out(q) or workless.queued(q, world.trains, world.stations): say(text); continue
         limit = min([world.slots, 3, q.get('room', 99) - s.trains])
         for sid in q['stations']:  # both ends, with the trains of all lines that go there
             if sid not in ends_: continue
