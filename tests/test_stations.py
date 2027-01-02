@@ -240,12 +240,12 @@ class Wide(unittest.TestCase):
         for lo, hi in ((0, 1), (-1, 2), (-2, 4)):
             rows = list(range(lo, hi + 1)); every = lambda p: [q for part in p.values() for q in part]
             for v in rows:
-                start, goal = (-8, v), (4, 1); speeds = [slowest(every(p), start, goal) for p in (st.pieces_through(7, rows, hi), st.pieces_wide(7, rows, hi, 1, lo), st.pieces_wide(7, rows, hi, 2, lo))]
-                self.assertEqual(speeds[0], 88); self.assertGreaterEqual(speeds[1], 110, (lo, hi, v)); self.assertGreaterEqual(speeds[2], 130, (lo, hi, v))
+                start, goal = (-8, v), (4, 1); speeds = [slowest(every(p), start, goal) for p in (st.pieces_through(7, rows, hi), *(st.pieces_wide(7, rows, hi, k, lo) for k in (1, 2, 3)))]
+                self.assertEqual(speeds[0], 88); self.assertGreaterEqual(speeds[1], 110, (lo, hi, v)); self.assertGreaterEqual(min(speeds[2:]), 130, (lo, hi, v))
 
     def test_it_grows_without_trapping_a_train(self):
         for exit in range(4):
-            for k in (1, 2):
+            for k in (1, st.WIDE):
                 for lo, hi in ((0, 3), (-2, 1), (-1, 3)):
                     with self.subTest(exit=exit, k=k, rows=(lo, hi)):
                         order = st.order_of_rows(lo, hi); stages = [sorted(order[:n]) for n in range(2, len(order) + 1)]; game = Yard(exit); plan = game.plan; seen = []
@@ -268,12 +268,13 @@ class Wide(unittest.TestCase):
         game.row(*far)[0] = 0x30; less = st.design(game, game.plan, 1, 7); self.assertEqual(less["kind"], "through"); self.assertNotIn(far, st.reserved(game.plan["stations"][1] | less))
 
     def test_a_platform_less_for_wide_corners_but_never_under_four(self):
-        """Where the largest station leaves no room beside it, a smaller one with wide corners is chosen; where only three rows would be left, the tight one stays."""
+        """Where the largest station leaves no room beside it, a smaller one with wide corners is chosen; where only three rows would be left, the planner lays the way around. Never corners of one tile."""
         for room, wide in ((11, True), (7, True), (6, False)):
             game = Yard(0)
             for u in range(-30, 7):
                 for v in (-3, room): game.row(*game.place.at(u, v))[0] = 0x30
-            new = st.design(game, game.plan, 1, 7); self.assertEqual(bool(new.get("wide")), wide, (room, new)); self.assertGreaterEqual(new["high"] - new["low"] + 1, st.LEAST)
+            new = st.design(game, game.plan, 1, 7); self.assertEqual(bool(new.get("wide")), wide, (room, new)); self.assertTrue(new.get("wide") or new.get("loop"), (room, new))
+            if wide: self.assertGreaterEqual(new["high"] - new["low"] + 1, st.LEAST)
             self.assertFalse([v for u, v in ((u, v) for u in range(-30, 7) for v in (-3, room)) if game.place.at(u, v) in st.reserved(game.plan["stations"][1] | new)])
 
 
