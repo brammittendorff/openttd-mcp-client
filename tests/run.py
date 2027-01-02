@@ -33,6 +33,8 @@ LARGE = {
         'An interrupted rebuild is finished': 'stations: an_interrupted_rebuild_is_finished',
     },
     'Track': {
+        'A depot on a side track beside each main track, and the line stays free': 'depots: one_beside_each_track_opposite_each_other, a_train_gets_in_and_out_and_never_onto_the_wrong_track, in_the_middle_and_longer_for_longer_trains',
+        'Signals stand every two tiles, and no waiting train blocks a junction': 'signals: every_second_tile_but_not_behind_a_junction',
         'A short corner is replaced by one of half a train, while trains drive on': 'bends: both_lanes_get_corners_of_half_a_train, the_old_way_stays_while_a_train_is_on_it, a_branch_or_a_signal_is_never_torn_away',
         'Two tracks lie side by side and no train meets another head-on': 'strategy: lanes_are_adjacent_and_never_head_on',
         'Bridges and tunnels lie side by side': 'strategy: bridges_lie_side_by_side, tunnels_lie_side_by_side',

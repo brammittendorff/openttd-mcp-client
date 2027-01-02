@@ -319,7 +319,7 @@ class Renewal(unittest.TestCase):
     def test_platforms_grow_at_both_ends_and_longer_trains_follow(self):
         import longer
         g = self.g; g.money = 30_000_000; g.gone = set(); lines = strategy.load(); before = [s["length"] for s in renewal._plan(self.line)["stations"]]
-        real = strategy.full_length; strategy.full_length = lambda w: before[0] + 2; self.addCleanup(setattr, strategy, "full_length", real)
+        real = strategy.full_length; strategy.full_length = lambda w, made=0: before[0] + 2; self.addCleanup(setattr, strategy, "full_length", real)
         for s in g.stations():
             for x in range(s["tile"][0], s["tile"][0] + s["w"]):
                 for y in range(s["tile"][1], s["tile"][1] + s["h"]): g.row(x, y)[2] = s["id"]

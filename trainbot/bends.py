@@ -25,6 +25,7 @@ NEAR = 16        # short corners closer together than this many pieces are laid 
 WIDER = (4, 8, 14, 22)   # pieces before and after the corners from which the new stretch may begin
 AGAIN = 2 * 365  # days before a corner without a better way is tried again
 HALF = 7         # half tiles of diagonal in a corner that is long enough: half of the longest train
+STRING = 40      # tiles
 LAST = 45        # seconds of waiting for a quiet moment at one look
 
 
@@ -63,7 +64,17 @@ def spots(P, wagons, speed):
     return out
 
 
-def stretch(grid, kind, free, over, P, mate, first, last, wagons, speed):
+def strings(P):
+    """Ranges of pieces [first, last] where bridges or tunnels follow each other so closely that for more than STRING tiles no signal stands."""
+    out, run = [], []
+    for i, p in enumerate(P):
+        if p['kind'] == 'track': continue
+        if run and i - run[-1] > 3: out.append(run); run = []
+        run.append(i)
+    return [(r[0], r[-1]) for r in [*out, run] if len(r) > 2 and tracks.total(P[r[0]:r[-1] + 1]) > STRING]
+
+
+def stretch(grid, kind, free, over, P, mate, first, last, wagons, speed, string=False):
     """(index of the first and last old piece, new pieces) for the corners between these pieces, or None. mate: the lane beside it."""
     was = tracks.tight(P, wagons, speed); slowest = lambda q: min((v for _, v in q), default=999); far = None
     for k in WIDER:
@@ -84,9 +95,10 @@ def stretch(grid, kind, free, over, P, mate, first, last, wagons, speed):
         for share in (10, 3, 0):
             new = planner.find_line(grid, kind, allow, over, tuple(map(int, a['tile'])), int(a['d']), goal, int(b['e']), margin=25, retries=3, extra=far * share // 10)
             if not new or any(p.get('dig') for p in new) or sum(p['kind'] != 'track' for p in new) > sum(p['kind'] != 'track' for p in P[i:j + 1]): continue  # no bridge over the other lane only for a corner
-            if tracks.total(new) > tracks.total(P[i:j + 1]) + 1: continue  # a longer corner cuts the old one off; it never swings out
+            if string and 2 * sum(p['kind'] != 'track' for p in new) > sum(p['kind'] != 'track' for p in P[i:j + 1]): continue
+            if tracks.total(new) > tracks.total(P[i:j + 1]) * (1.1 if string else 1) + 1: continue  # a longer corner cuts the old one off; it never swings out
             then = tracks.tight([*P[:i], *new, *P[j + 1:]], wagons, speed)
-            if len(then) < len(was) and slowest(then) >= slowest(was): return i, j, new
+            if (len(then) < len(was) or string and len(then) <= len(was)) and slowest(then) >= slowest(was): return i, j, new
     return None
 
 
@@ -125,8 +137,11 @@ def ring(c, info, sid, railtype, line):
     place, land = stations.Place(info), None; L, rows, low = info['length'], sorted(info['rows']), info['low']; land = stations.Land(c, place, 60); h = land[tuple(info['tile'])][8]; kept = stations.kept_land(sid)
     tight = stations.pieces_through(L, rows, info['high']); old = [q for k in ('way out', 'links') for q in tight[k]]; key = lambda q: (place.at(*q[0]), place.track(q[1], q[2])); throat = {key(q) for q in stations.THROAT}
     mine = {place.at(*q[0]) for p in tight.values() for q in p} | {t for t, _ in throat} | set(place.platform_tiles()) | {place.at(4, 2)}; why = None
-    for k, end in [(k, end) for k in range(stations.WIDE, 0, -1) for end in range(info['high'], max(rows[-1], low + 1) - 1, -1)]:
-        parts = stations.pieces_wide(L, rows, end, k, low); new = [q for n in ('way out', 'links') for q in parts[n]]; fresh = {place.at(*q[0]) for q in new} - mine
+    me = land[tuple(info['tile'])][3] & 31
+    for k, end in [(k, end) for k in range(max(stations.WIDE, min(L, stations.LONGEST) // 2), 0, -1) for end in range(info['high'], max(rows[-1], low + 1) - 1, -1)]:
+        parts = stations.pieces_wide(L, rows, end, k, low); new = [q for n in ('way out', 'links') for q in parts[n]]; fresh = {place.at(*q[0]) for q in new} - mine; want = {}
+        for q in new: want[place.at(*q[0])] = want.get(place.at(*q[0]), 0) | 1 << place.track(q[1], q[2])
+        fresh -= {t for t in fresh if (r := land[t])[0] >> 4 == planner.RAIL and r[3] & 31 == me and r[6] >> 6 < 2 and not r[6] & 63 & ~want[t]}  # laid by an earlier try
         try:
             if bad := next((t for t in fresh if t in kept or not land.free(t)), None): raise stations.NoRoom(f'{bad} is not free')
             level, moved = stations.levelling(land, fresh, h)
@@ -227,7 +242,7 @@ def step(c, world, state, grid=None, seconds=60):
     import options
     busy = {*options.ask('move', 'busy', default=()), *world.renewing}; here = stations.notes()
     for sid, (line, which, plan) in stations.places(state).items():  # every train of a station passes its corners, so these come first
-        info, key = plan['stations'][which], f'station {sid}'; users = [q for q in state['lines'] if sid in (q.get('stations') or ())]
+        info, key = plan['stations'][which], f'loop {sid}'; users = [q for q in state['lines'] if sid in (q.get('stations') or ())]
         if info.get('kind') != 'through' or info.get('wide') or info.get('loop') or info.get('ring') != 2 or 'job' in here.get(str(sid), {}) or day - memory['tried'].get(key, -10 ** 9) < AGAIN or any(q['id'] in busy or q['state'] != 'running' for q in users): continue
         memory['tried'][key] = day; save(memory)
         try: job = ring(c, info, sid, plan['railtype'], f"station_{'ab'[which]}")
@@ -246,12 +261,13 @@ def step(c, world, state, grid=None, seconds=60):
         memory['tried'][key] = day; n = q['train']['wagons'] + 1; a, z = q['stations']; out, back = R.routes(a).get(z) or [], R.routes(z).get(a) or []
         plan = json.loads((config.DATA / f"line_{q['id']}.json").read_text(encoding='utf-8')); rt = plan['railtype']
         for name, P, mate in (('out', out, back), ('back', back, out)):
-            for first, last in spots(P, n, fast):
+            tied = strings(P)
+            for first, last in [*tied, *spots(P, n, fast)]:
                 if first <= CLEAR or last >= len(P) - CLEAR: continue
                 spot = f"{P[first]['tile'][0]},{P[first]['tile'][1]}"
                 if day - memory['tried'].get(spot, -10 ** 9) < AGAIN: continue
                 if time.monotonic() - began > seconds: memory['tried'].pop(key); save(memory); return done
-                memory['tried'][spot] = day; kind, free, over = planner.masks(grid, shut); got = stretch(grid, kind, free, over, P, mate, first, last, n, fast)
+                memory['tried'][spot] = day; kind, free, over = planner.masks(grid, shut); got = stretch(grid, kind, free, over, P, mate, first, last, n, fast, (first, last) in tied)
                 if not got: save(memory); continue
                 i, j, new = got; job = job_of(grid, q, name, P, i, j, new, rt, 7, bridges); b = crew(c, 0, world.reserve); cost = b.estimate([*job['lay'], *job['joints']])
                 if cost['failures'] and not all('track' in f.get('error', '') for f in cost['failures']): save(memory); continue

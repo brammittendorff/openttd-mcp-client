@@ -43,8 +43,9 @@ def industry_sites(c, grid, free, kind, there, toward, length, cargo, load, trie
         good = [s for s, a in zip(found, areas) if (there['id'] in a['industries'] if load else a['accepts'].get(str(cargo), 0) >= 8)]
         if town and not load: good = [s for s, a in zip(found, areas) if a['accepts'].get(str(cargo), 0) >= SURE] or good
         if good: break
-    grows = {} if load or town else {id(s): room_for(grid, free, s, length) for s in good}; beside_ = good
-    if far and (not good or grows and max(grows.values()) < WIDE) and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
+    large = load and not town and sum(p[1] for p in there.get('produces', ())) > stations.BIG  # it gets a way in and out of its own, so it needs the room
+    grows = {} if load and not large or town else {id(s): room_for(grid, free, s, length) for s in good}; beside_ = good
+    if far and (not good or not load and grows and max(grows.values()) < WIDE) and (at := feet(c, kind, free, there, cargo, load, max(iw, ih))):  # no room beside it: a station farther away with one tile there
         W[:] = 0
         for a, b in at: W[b, a] = 1
         wide = spread(c)
@@ -485,7 +486,9 @@ def again(c, world, d, retry=True):
     new.offer = max(fits, key=lambda o: o.worth); return new if welcome(c, world, plan) else None
 
 
-def full_length(world): return min(world.limits["train_length"], stations.LENGTH)
+def full_length(world, made=0):
+    """Tiles of the longest trains and platforms. made: cargo a month of the source, a large one is worth longer ones."""
+    return stations.tiles_for(made, world.limits["train_length"])
 
 
 MEANWHILE = lambda: None  # what else needs doing while routes are planned: that takes up to a minute, and a game day only two seconds
@@ -518,7 +521,7 @@ def priced(c, world, grid, railtype, cargo, i, j, amount, guess, closed=()):
             if today - day < (720 if flush(world) else 180): return row  # land seldom becomes free again
         elif today - day < 400 and not in_the_way(row[0], loose) and (row[0]['stations'][1].get('part') is not None or 'apart' in row[0] or not home(world, cargo, j)): d = value(world, cargo, i, j, amount, guess, row); return d.needs or d
     if later(key): raise Later()
-    sizes = [*dict.fromkeys(n for n in (full_length(world), *(5, 4, 3)) if n <= full_length(world))]
+    sizes = [*dict.fromkeys(n for n in (full_length(world, 0 if is_town(i) else amount), full_length(world), 5, 4, 3) if n <= full_length(world, 0 if is_town(i) else amount))]
     # First around the land that is kept for second lanes, and only when that is impossible across it.
     for n, shut, turn in [(n, closed, 0) for n in sizes] + ([(n, loose, 10) for n in sizes] if set(map(tuple, closed)) - set(map(tuple, loose)) else []):
         blocked, refused = list(shut), ''
@@ -566,6 +569,10 @@ def hopeless(row):
 HUB = .85         # a first destination must be worth this much of the best one, all sources of the cargo together
 
 
+TOGETHER = .5     # a source goes to the shared place unless it would earn less than this part of what the best other place brings
+SAME = 1.25       # a place where trains of ours already come with something else counts for this much more: one large station instead of many small ones
+
+
 def one_goal(world, rows, say):
     """Each cargo goes to its shared destination, unless a source would earn clearly less there."""
     import gather
@@ -575,7 +582,8 @@ def one_goal(world, rows, say):
     rows = [r for r in rows if str(r[0][3]['id']) not in full or is_town(r[0][2])]; hub, seen = {}, {}
     for r in rows:
         if not is_town(r[0][2]) and not hopeless(r): k = r[0][1], r[0][3]['id'], r[0][2]['id']; seen[k] = max(seen.get(k, 0), r[0][5].net)
-    for (g, j, _), net in seen.items(): q = hub.setdefault(g, {}); q[j] = q.get(j, 0) + net
+    ours = {q['dst'] for q in state.get('lines', []) if q.get('state') == 'running'}
+    for (g, j, _), net in seen.items(): q = hub.setdefault(g, {}); q[j] = q.get(j, 0) + net * (SAME if j in ours else 1)
     for m, cargo in {(r[0][2]['id'], r[0][1]) for r in rows}:
         mine = [r for r in rows if (r[0][2]['id'], r[0][1]) == (m, cargo)]
         if is_town(mine[0][0][2]): out += mine; continue  # people travel anywhere
@@ -584,9 +592,9 @@ def one_goal(world, rows, say):
             here = {k: v for k, v in hub.get(cargo, {}).items()}; out += [r for r in mine if here.get(r[0][3]['id'], 0) >= (HUB if together else 0) * max(here.values(), default=0)]; continue
         if not shared: out += mine; continue  # it cannot be reached, so another destination is better than none
         best, here = max([r for r in mine if not hopeless(r)], key=lambda r: r[0][5].net), max((r[0][5].net for r in shared), default=0)
-        if here >= .7 * best[0][5].net: out += shared; continue
+        if here >= TOGETHER * best[0][5].net: out += shared; continue
         say(f"  {best[0][2]['name']} does not go to the shared destination: there it would earn " + (f'about {here:,.0f} a year' if shared else 'nothing')
-            + f", at {best[0][3]['name']} about {best[0][5].net:,.0f}."); out += [r for r in mine if r not in shared and here < .7 * r[0][5].net]  # only what is clearly better, not just any other place
+            + f", at {best[0][3]['name']} about {best[0][5].net:,.0f}."); out += [r for r in mine if r not in shared and here < TOGETHER * r[0][5].net]  # only what is clearly better, not just any other place
     return out
 
 

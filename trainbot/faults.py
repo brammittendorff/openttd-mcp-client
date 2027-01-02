@@ -411,7 +411,9 @@ def step(c, state):
     memory.update(looked=now, list={k: {'text': t, 'since': before.get(k, {}).get('since', now)} for k, t in found.items()}); save(memory)
     if strategy.renews(state): end(c, state, memory, world)
     room(state, world, memory); reopen(c, state, world, memory)
-    import bends, options
+    import bends, depots, options, signals
     if (n := options.ask(None, bends.step, c, world, state, default=0)): memory = load(); w.log(f'faults: {n} short corners laid again')
+    options.ask(None, depots.step, c, world, state)  # before the signals: a switch needs plain track
+    options.ask(None, signals.step, c, world, state)
     if rails is not None: flatten(c, world, memory, planner.grid_from_bridge(c._exchange, tuple(s['map'])), state); lane(c, world, state, memory)
     return True

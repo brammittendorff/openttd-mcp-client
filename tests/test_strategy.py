@@ -877,7 +877,7 @@ class FirstLine(unittest.TestCase):
 
     def test_leaving_the_shared_destination_is_only_for_something_clearly_better(self):
         old = strategy.load; self.addCleanup(setattr, strategy, "load", old); strategy.load = lambda: {"lines": [], "goals": {"1": [5]}}
-        mine = industry(0, "Mine", (0, 0), [(1, 100, 0)]); net = {5: 41_000, 6: 79_000, 7: 12_000}
+        mine = industry(0, "Mine", (0, 0), [(1, 100, 0)]); net = {5: 31_000, 6: 79_000, 7: 12_000}
         rows = [((1, 1, mine, industry(i, str(i), (50, 50), takes=[1]), 100, types.SimpleNamespace(net=n)), 0) for i, n in net.items()]
         self.assertEqual([r[0][3]["id"] for r in strategy.one_goal(None, rows, self.said.append)], [6])
 
@@ -942,7 +942,7 @@ class FirstLine(unittest.TestCase):
             for _ in range(n): asked.clear(); strategy.survey(g, w_, 9, self.said.append); out.append(max(asked))
             return out
         strategy.rough, strategy.priced, strategy.PLACES = lambda *a: rows, priced, 2
-        try: self.assertEqual(looks({}, 3), [3, 5, 6]); self.assertEqual(looks({'0': [5]}, 3), [3, 4, 5])  # and to the shared one when nothing clearly better is left
+        try: self.assertEqual(looks({}, 3), [3, 5, 6]); self.assertEqual(looks({'0': [5]}, 2), [2, 5])  # only the best place earns more than twice as much as the shared one; after it comes the shared one
         finally: strategy.rough, strategy.priced, strategy.PLACES = old
 
     def test_a_full_destination_gets_a_second_one(self):

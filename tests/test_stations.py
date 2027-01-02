@@ -489,7 +489,7 @@ class Rebuild(unittest.TestCase):
 
     def test_other_property_and_steep_land_are_left_alone(self):
         game = Yard()
-        for t, row in ((game.place.at(-9, 0), [0x30, 1]), (game.place.at(-8, 1), [0x20, 1]), (game.place.at(-9, 1), [0, 5])):
+        for t, row in ((game.place.at(-9, 0), [0x30, 1]), (game.place.at(-8, 1), [0x20, 1]), (game.place.at(-9, 1), [0, 9])):  # a road, a house, a mountain; a lower hill is taken down
             keep = list(game.row(*t))
             game.row(*t)[:2] = row
             with self.assertRaises(st.NoRoom):
@@ -553,6 +553,22 @@ class Load(unittest.TestCase):
         world = SimpleNamespace(engines=[{"id": 9, "capacity": 20}], industries=[mine(0, 400), mine(1, 800), mine(2, 5000)])
         state = {"lines": [line(0), line(1), line(2, 8), line(2, state="given up")]}
         self.assertEqual(st.coming(world, state, 7), (400 + 800) * st.CARRIED / 100); world.industries[0]["produces"] = [[1, 1600, 0]]; self.assertEqual(st.coming(world, state, 7), 2400 * st.CARRIED / 100)
+
+    def test_hills_go_and_the_sea_is_filled(self):
+        class Land(dict):
+            def free(self, t): return st.Land.free(self, t)
+        def land(height, water=()): return Land({(x, y): [(planner.WATER if (x, y) in water else planner.CLEAR) << 4, height(x, y), 0, 0, 0, 0, 0, 0, 0] for x in range(30) for y in range(30)})
+        box = {(x, y) for x in range(10, 16) for y in range(10, 13)}
+        hill = land(lambda x, y: 2 + max(0, 3 - abs(x - 13) - abs(y - 11))); steps, moved = st.levelling(hill, box, 2); self.assertTrue(steps); self.assertGreater(moved, 10)
+        sea = {(x, y) for x in range(12, 30) for y in range(30)}; steps, moved = st.levelling(land(lambda x, y: 0 if x >= 12 else 1, sea), box, 1)
+        done = {(x, y) for s in steps for x in range(min(s["args"]["tile"][0], s["args"]["end"][0]), max(s["args"]["tile"][0], s["args"]["end"][0]) + 1) for y in range(min(s["args"]["tile"][1], s["args"]["end"][1]), max(s["args"]["tile"][1], s["args"]["end"][1]) + 1)}
+        self.assertTrue({(x, y) for x in range(12, 17) for y in range(10, 14)} <= done)
+        with self.assertRaises(st.NoRoom): st.levelling(land(lambda x, y: 0, sea), box, 0)             # at sea level it would flood
+        with self.assertRaises(st.NoRoom): st.levelling(land(lambda x, y: 9 if x > 11 else 2), box, 2)  # a mountain stays
+        river = land(lambda x, y: 1, sea); river[13, 11][3] = 2 << 5; self.assertFalse(river.free((13, 11))); self.assertTrue(river.free((14, 11)))
+        deep = land(lambda x, y: 5 if (x, y) in {(a, b) for a in range(10, 17) for b in range(10, 14)} else 2); deep[9, 11][0] = planner.HOUSE << 4; st.levelling(deep, box, 5)
+        pit = land(lambda x, y: 2); pit[8, 11][0] = planner.HOUSE << 4
+        with self.assertRaises(st.NoRoom): st.levelling(pit, box, 5)                                   # the slope beside it would reach a house
 
     def test_three_sources_alone_are_no_reason_to_rebuild(self):
         game = Yard()

@@ -20,6 +20,7 @@ F, R, B, M = 0, 1, 2, 3            # added to the exit direction this gives the 
 CLOSE = 2                          # tiles between signals near a station: a queue moves off faster, see docs/stations.md
 REACH = 45                         # tiles of the line on which trains still gather speed or slow down
 FREE = (planner.CLEAR, planner.TREES)
+DEEP = 4                           # steps of height that land may be raised or lowered for a station
 OLD_WAY = [((1, 0), F, R), ((2, 1), F, F), ((1, 1), R, F)]  # what only a train that leaves backwards needs; the first two cut it
 
 THROAT = [((u, v), F, F, 0) for u in range(7) for v in (0, 1)] + [((1, 0), F, R, 0), ((1, 1), R, F, 0), ((2, 1), F, M, 0), ((2, 0), M, F, 0), ((4, 1), F, R, 0), ((4, 1), M, F, 0)]  # what every station starts with
@@ -126,7 +127,8 @@ class Place:
 class Land:
     """The tiles around a station, read once."""
 
-    def __init__(self, c, place, reach=30):
+    def __init__(self, c, place, reach=None):
+        reach = reach or max(30, place.length + 25)  # with everything behind long platforms: a way out that ends at the edge of this looks like a dead end
         size = c.status()['map']; self.x0, self.y0 = max(0, place.x - reach), max(0, place.y - reach)
         self.w, self.h = min(2 * reach + 1, size[0] - self.x0), min(2 * reach + 1, size[1] - self.y0)
         self.rows = c.tiles(self.x0, self.y0, self.w, self.h); self.size = size
@@ -137,7 +139,9 @@ class Land:
         return self.rows[y * self.w + x]
 
     def free(self, t):
-        r = self[t]; return r[0] >> 4 in FREE and not r[0] & 0x0C and not (r[0] >> 4 == planner.TREES and r[2] >> 6 & 7 == 3)
+        r = self[t]
+        if r[0] >> 4 == planner.WATER: return not r[0] & 0x0C and r[6] >> 4 < 2 and r[3] >> 5 & 3 == 0  # the sea and its coast can be filled up; a river, a canal, a lock and a ship depot stay
+        return r[0] >> 4 in FREE and not r[0] & 0x0C and not (r[0] >> 4 == planner.TREES and r[2] >> 6 & 7 == 3)
 
     def takes(self, t, h, platforms=()):
         """Free for this station at height h? Track may also run under a bridge on flat land, a platform may not."""
@@ -145,12 +149,22 @@ class Land:
 
 
 def levelling(land, tiles, h, leave=()):
-    """Commands that make these tiles flat at height h, and how many corners they move. Only free land beside them may change, by one step. leave: corners that stay, see grade()."""
+    """Commands that make these tiles flat at height h, and how many steps of height that moves in all. Hills are taken down and valleys and the sea are filled, up to DEEP steps.
+    The land beside them slopes down or up to what is there; only free land may change. leave: corners that stay, see grade()."""
     want = {(x + i, y + j) for x, y in tiles for i in (0, 1) for j in (0, 1)} - set(leave)
-    move = {q for q in want if land[q][1] != h}; now = lambda q: h if q in want else land[q][1]
+    if h < 1 and any(land[t][0] >> 4 == planner.WATER for t in tiles): raise NoRoom('the station lies at sea level, so its land beside the sea cannot be dry')
+    move = {q for q in want if land[q][1] != h}; goal = {q: h for q in want}; now = lambda q: goal.get(q, land[q][1]); todo = list(move)
     for x, y in move:
-        if abs(land[x, y][1] - h) > 1: raise NoRoom(f'the land at {(x, y)} is too high or too low')
-        if any(abs(now((x + i, y + j)) - h) > 1 for i, j in ((0, 1), (1, 0), (0, -1), (-1, 0))): raise NoRoom(f'the land around {(x, y)} is too steep')
+        if abs(land[x, y][1] - h) > DEEP: raise NoRoom(f'the land at {(x, y)} is too high or too low')
+    while todo:  # two corners side by side differ one step at most, so the game moves the ones around them too
+        x, y = todo.pop()
+        for q in ((x, y + 1), (x + 1, y), (x, y - 1), (x - 1, y)):
+            a, b = now((x, y)), now(q)
+            if abs(a - b) <= 1: continue
+            if q in want or q in leave: raise NoRoom(f'the land around {(x, y)} is too steep')
+            goal[q] = a - 1 if b < a else a + 1; todo.append(q)
+    touched = {q for q, z in goal.items() if land[q][1] != z}
+    for x, y in touched:
         for i in (0, -1):
             for j in (0, -1):
                 if not land.free((x + i, y + j)): raise NoRoom(f'levelling at {(x, y)} would touch something at {(x + i, y + j)}')
@@ -160,13 +174,13 @@ def levelling(land, tiles, h, leave=()):
         for q in left:
             for i, j in ((0, 1), (1, 0), (0, -1), (-1, 0)):
                 start = q[0] - i, q[1] - j
-                if start in left or now(start) != h or (start not in want and land[start][1] != h): continue
+                if start in left or start in touched and start not in want or now(start) != h or (start not in want and land[start][1] != h): continue
                 run = [q]
                 while (nxt := (run[-1][0] + i, run[-1][1] + j)) in left: run.append(nxt)
                 if best is None or len(run) > len(best[1]): best = start, run
         if best is None: raise NoRoom('no corner of the right height to level from')
         steps.append({'name': 'level', 'args': {'tile': list(best[0]), 'end': list(best[1][-1])}, 'z': h, 'corners': len(best[1])}); left -= set(best[1])
-    return steps, len(move)
+    return steps, sum(abs(land[q][1] - goal[q]) for q in touched)
 
 
 def layout(kind, length, rows, end, loop=None, wide=None):
@@ -343,7 +357,7 @@ def further(c, place, land, sid, shape, spread):
 
 def design(c, plan, which, longest=None, land=None):
     """The largest station that fits here, with its stages. Changes nothing. Raises NoRoom with the reason."""
-    info, s = plan['stations'][which], c.status(); limits = s['limits']; longest = longest or min(limits['train_length'], LENGTH)
+    info, s = plan['stations'][which], c.status(); limits = s['limits']; longest = max(longest or min(limits['train_length'], LENGTH), info['length'])
     place = Place(info); land = land or Land(c, place); t = land[tuple(info['tile'])]
     if t[0] >> 4 != planner.STATION or t[2] not in {q['id'] for q in c.stations()}: raise NoRoom('our station is not there')
     if info.get('part') is not None: raise NoRoom('it is a part of a larger station')
@@ -377,13 +391,13 @@ def design(c, plan, which, longest=None, land=None):
 
 WIDE = 3           # the widest corners, see pieces_wide: 2 * 3 + 1 = 7 half tiles, half of the longest train. So a train never has both halves of a corner close together: 196 km/h, where a corner on one tile gives 88
 LEAST = 4          # platforms that a station with wide corners must be able to get
-CORNERS = 100      # corners of land that may be moved for wider curves
+CORNERS = 400      # steps of height that may be moved for wider curves; the price decides as well
 
 
 def gentle(info, land, sid, L, lo, hi):
     """The widest curves there is free and nearly level land for, or None: then the corners stay on one tile."""
     place, h = Place(info), land[tuple(info['tile'])][8]; mine = {place.at(u, v) for u in range(7) for v in (0, 1)} | set(place.platform_tiles()) | {place.at(4, 2)}; kept = kept_land(sid)
-    for k in range(WIDE, 0, -1):
+    for k in range(max(WIDE, L // 2), 0, -1):
         try:
             new = footprint('through', place, L, range(lo, hi + 1), hi, wide=(k, lo)) - mine
             if not any(t in kept or not land.free(t) for t in new) and levelling(land, new, h)[1] <= CORNERS: return [k, lo]
@@ -443,11 +457,11 @@ def entry_depot(c, plan, which, info, land):
     return [], [], same
 
 
-def close_signals(c, plan, which, skip=()):
-    """Extra one-way signals on the last tiles before and the first tiles after a station. None where a train that waits would stand on a junction."""
+def close_signals(c, plan, which, skip=(), whole=False):
+    """Extra one-way signals on the last tiles before and the first tiles after a station, or on both lanes from end to end (whole). None where a train that waits would stand on a junction."""
     if 'mainline' not in plan: return []
     main = plan['mainline']; out, back = ('out', 'back') if which == 0 else ('back', 'out'); steps = []; half = {2: 3, 3: 2, 4: 5, 5: 4}
-    for name, part in ((out, slice(0, REACH)), (back, slice(-REACH, None))):
+    for name, part in ((out, slice(0, None if whole else REACH)), (back, slice(0 if whole else -REACH, None))):
         lane = main['lanes'][name]; first, last, _ = part.indices(len(lane)); size = main['train_length'] + 1
         near = lane[max(0, first - size):last]; rows = c.call('tiles_at', list=[list(q[:2]) for q in near])['tiles']
         planned = {i for q in main.get('slots', []) for i in range(q[name][0], q[name][1] + size + 1)}; clear, since = 0, 0
@@ -765,15 +779,28 @@ def jammed(info, tick):
     return any(j['kind'] == 'station' and j['count'] > 1 and tick - j['last'] < 730 * DAY and tuple(j['tile']) in own for j in jams.load().get('jams', []))
 
 
+BIG = 500          # cargo a month from which a loading station gets a separate way in and out and platforms of 10 tiles or more
+LONGEST = 15       # tiles, for the largest sources
 CARRIED = .75      # part of the production that trains collect at a good rating
 
 
-def coming(world, state, sid):
-    """Trains a month that an end station gets when the trains of every source on it carry what that source makes. Trains are bought after the cargo, and a
+def made_at(world, state, sid):
+    """Cargo a month that is made for this loading station, of all its sources and kinds together."""
+    made = {(i['id'], g): a for i in world.industries for g, a, _ in i['produces']}
+    return sum(made.get(k, 0) for k in {(q.get('src'), q.get('cargo')) for q in state['lines'] if q['state'] == 'running' and q.get('stations') and q['stations'][0] == sid})
+
+
+def tiles_for(made, most):
+    """How long the platforms of a source should be: more than BIG a month is worth trains of 10 tiles and more."""
+    return min(most, LENGTH if made <= BIG else max(10, min(LONGEST, round(made / 200))))
+
+
+def coming(world, state, sid, end=-1):
+    """Trains a month that an end station (end=0: a loading station) gets when the trains of every source on it carry what that source makes. Trains are bought after the cargo, and a
     station takes long to build: so it must grow with the production and the number of sources, not with the trains that come already."""
     made = {(i['id'], g): a for i in world.industries for g, a, _ in i['produces']}; size = {e['id']: e.get('capacity', 0) for e in world.engines}; out = 0
     for q in state['lines']:
-        if q['state'] != 'running' or not q.get('stations') or q['stations'][-1] != sid or not q.get('train'): continue
+        if q['state'] != 'running' or not q.get('stations') or q['stations'][end] != sid or not q.get('train'): continue
         load = size.get(q['train'].get('wagon'), 0) * q['train'].get('wagons', 0)
         if load: out += made.get((q.get('src'), q.get('cargo')), 0) * CARRIED / load
     return out
@@ -792,20 +819,26 @@ def status(c, state, more=0, world=None):
         info, q = plan['stations'][which], n.get(str(sid), {}); use = fullness(world, sid, line, which, plan, q.get('meter'))
         if which == 1 and use['full'] < 1 and use['month'] and jammed(info, world.status['tick']): use.update(can=min(use['can'], use['month']), full=1.0)
         trains, trip = use['trains'], use['trip']
-        ahead = coming(world, state, sid) if which == 1 else 0; extra = max(more, math.ceil((ahead - use['month']) * trip / 30.4)) if ahead > use['month'] else more  # trains still to come
+        ahead = coming(world, state, sid, -which); made = ahead  # where cargo is loaded one train always waits for its load, and that keeps one platform
+        if which == 0 and ahead: ahead += WARN * use['can'] / info['platforms']
+        extra = max(more, math.ceil((ahead - use['month']) * trip / 30.4)) if ahead > use['month'] else more  # trains still to come
         soon = round(max(use['full'] + more * 30.4 / trip / use['can'], ahead / use['can']), 2); third = which == 1 and shared[sid] >= SHARED and info.get('kind') != 'through'
+        made_ = made_at(world, state, sid) if which == 0 else 0; big = made_ > BIG and info.get('kind') != 'through'  # from so much cargo on it does not wait until the station is full
+        if big: soon = max(soon, WARN)
         row = {'station': sid, 'name': info['town'], 'line': line['id'], 'which': which, 'soon': soon, **use, 'advice': 'fine', 'reason': f"{info['town']} uses {soon:.0%} of what it can handle"}; out.append(row)
         if soon < WARN and not third: continue
-        why = f"{info['town']} gets {use['month']} trains a month of at most {use['can']}, they wait {use['waits']} days before the entry" + (f'; its sources make enough for {ahead:.0f}' if ahead > use['month'] else '') + (f'; {shared[sid]} sources share it' if third else '')
+        why = f"{info['town']} gets {use['month']} trains a month of at most {use['can']}, they wait {use['waits']} days before the entry" + (f"; {'its sources make' if which else 'what is made here is'} enough for {made:.0f}" + ('' if which else ', and one platform is for the train that waits for its load') if ahead > use['month'] else '') + (f'; {shared[sid]} sources share it' if third else '')
         other = 'second destination' if which == 1 else 'second loading station'; need = max(use['month'] + more * 30.4 / trip, ahead) / WARN
+        if big: why += f'; {made_:,} a month is made here, and from {BIG} on a station gets a separate way in and out'
         try:
             if (no := q.get('refused')) and world.status['tick'] - no['tick'] < REFUSED * DAY: raise NoRoom(no['why'])
-            shape = design(c, plan, which); best = None; each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
+            shape = design(c, plan, which, tiles_for(made_, world.limits['train_length']) if big else None); best = None; big = big and shape['kind'] == 'through'
+            each = earns(world, line, visitors(world, sid)); wait = min(.5, use['waits'] / trip)
             turns = info.get('kind') == 'ends' and shape['kind'] == 'through'  # trains no longer meet on the points before the platforms
             for i in range(next_stage(info, shape), len(shape['stages'])):
-                if len(shape['stages'][i]) > OFFERED and use['speed'] < FAST and not (turns and i == 0): break
+                if len(shape['stages'][i]) > OFFERED and use['speed'] < FAST and not ((turns or big) and best is None): break
                 can = capacity(shape['kind'], len(shape['stages'][i]), use['tiles'], use['speed'])
-                if can < use['can'] * 1.1: continue
+                if can < use['can'] * 1.1 and not (big and best is None): continue
                 job = plan_stage(c, plan, which, shape, i); room = max(0, int((can * WARN - use['month']) * trip / 30.4))
                 # Trains no longer wait, and there is room for trains the present station cannot take: at most a quarter more. But every trip gets longer.
                 now = max(0, int((use['can'] * WARN - use['month']) * trip / 30.4)); a = job['after']
@@ -813,7 +846,9 @@ def status(c, state, more=0, world=None):
                 gain = each * (trains * (wait - detour) + max(0, min(room, max(extra, math.ceil(trains / 4))) - now)) - job['price'] * world.limits['interest'] / 100
                 best = {'price': job['price'], 'trains': room, 'gain': round(gain), 'job': job, 'will': round(can, 1)}
                 if can >= need: break
-            if best is None and soon < WARN: pass
+            if best and big and best['price'] <= world.spendable / 4:
+                a = best['job']['after']; row.update(best, advice='enlarge', must=True, reason=why + f". {a['platforms']} platforms of {a['length']} tiles with a separate way in and out handle {best['will']}")
+            elif best is None and soon < WARN: pass
             elif best is None: row.update(advice=other, reason=why + '. More platforms would not help, the track to the entry is the limit')
             elif soon < WARN and (best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK): row['reason'] += '. A separate way in and out does not pay yet: it makes every trip longer'
             elif (best['gain'] <= 0 or best['price'] / best['gain'] > PAYBACK) and not (turns and best['price'] <= world.spendable / 100): row.update(advice=other, reason=why + f". Enlarging for {best['price']:,} would take too long to pay back")
@@ -828,7 +863,7 @@ def options(c, state):
     """For options.py: the stations worth enlarging now."""
     from options import Option
     if proving(): return []  # first see that trains get through the last one
-    return [Option('station', r['reason'], r['price'], r['gain'], 0, 'stations', {'job': r['job'], 'line': r['line']}) for r in status(c, state) if r['advice'] == 'enlarge' and r['soon'] >= WARN]  # only a crowded one: a year with three sources earned no more after it
+    return [Option('station', r['reason'], r['price'], r['gain'], 0, 'stations', {'job': r['job'], 'line': r['line']}, must=r.get('must', False)) for r in status(c, state) if r['advice'] == 'enlarge' and r['soon'] >= WARN]  # only a crowded one: a year with three sources earned no more after it
 
 
 def room(plan, trip, tiles=3, speed=112):

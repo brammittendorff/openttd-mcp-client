@@ -74,10 +74,10 @@ def options(c, state, years=4):
     import strategy
     from world import World
     if not strategy.renews(state): return []
-    world = World(c); memory = renewal.load(); at, longest, out, known, moved = ends(state), strategy.full_length(world), [], {}, {}; kept = strategy.reserved(world)
+    world = World(c); memory = renewal.load(); at, out, known, moved = ends(state), [], {}, {}; kept = strategy.reserved(world)
     spread = world.limits['station_spread']; waiting = sum(j['kind'] == 'front' for j in memory['jobs']) >= ATONCE; lines = renewal.look(c, world, state)
     for a in lines:
-        q = a.q; now = a.room // 16
+        q = a.q; now = a.room // 16; longest = strategy.full_length(world, 0 if strategy.is_town({'id': q['src']}) else a.made or 0)
         if q['id'] in world.renewing or q.get('trouble') or now >= longest or any(s not in at for s in q['stations']) or world.status['tick'] - LATER.get(q['id'], -10 ** 9) < AGAIN * renewal.DAY: continue
         real = memory['real'].get(str(q['id']), .8); old = a.top(a.railtype, real); a.room = longest * 16; new = a.top(a.railtype, real)
         rich = strategy.swims(world)  # then they are made as long as they can be: a source that is served well grows, and the trains with it
@@ -89,17 +89,17 @@ def options(c, state, years=4):
                 info, rt = at[sid]; n = info['length']
                 if n >= longest: continue
                 own = kept - set(map(tuple, stations.notes().get(str(sid), {}).get('land', ())))
-                if sid not in known:
+                if (sid, longest) not in known:
                     try:
                         m, steps = stretch(c, info | {'railtype': rt}, sid, longest, spread, own)
-                        known[sid] = m, steps, stations.price(c, steps, stations.unit_prices(c, stations.Land(c, stations.Place(info), 15), rt))
-                    except NoRoom as e: known[sid] = e
-                if isinstance(known[sid], NoRoom): why = why or f"{info['town']}: {known[sid]}"
-                else: n, steps, p = known[sid]; jobs.append({'station': sid, 'length': n, 'steps': steps, 'railtype': rt}); cost += p
+                        known[sid, longest] = m, steps, stations.price(c, steps, stations.unit_prices(c, stations.Land(c, stations.Place(info), 15), rt))
+                    except NoRoom as e: known[sid, longest] = e
+                if isinstance(known[sid, longest], NoRoom): why = why or f"{info['town']}: {known[sid, longest]}"
+                else: n, steps, p = known[sid, longest]; jobs.append({'station': sid, 'length': n, 'steps': steps, 'railtype': rt}); cost += p
                 if ahead and n < longest:
-                    if sid not in moved: moved[sid] = further(c, world, state, info, sid, rt, longest - n, spread, own)
-                    if isinstance(moved[sid], NoRoom): why = f"{why or info['town'] + ': one end stays short'}; {moved[sid]}"
-                    else: fronts.append(moved[sid]); cost += moved[sid]['price']; n += moved[sid]['k']
+                    if (sid, longest) not in moved: moved[sid, longest] = further(c, world, state, info, sid, rt, longest - n, spread, own)
+                    if isinstance(moved[sid, longest], NoRoom): why = f"{why or info['town'] + ': one end stays short'}; {moved[sid, longest]}"
+                    else: fronts.append(moved[sid, longest]); cost += moved[sid, longest]['price']; n += moved[sid, longest]['k']
                 room = min(room, n)
             if room > now and (best is None or room > best[2]): best = jobs, fronts, room, cost
         if not best and waiting: continue  # towards the line was not looked at
