@@ -26,9 +26,6 @@ LARGE = {
         'An industry is founded where that pays, once': 'fund: a_new_mine_beside_the_main_line, without_free_land_nothing_is_paid_and_the_place_is_left_alone',
         'The loan is repaid when the income is steady': 'strategy: repays_only_when_the_income_is_steady',
     },
-    'Track': {
-        'A short corner is replaced by one of half a train, while trains drive on': 'bends: both_lanes_get_corners_of_half_a_train, the_old_way_stays_while_a_train_is_on_it, a_branch_or_a_signal_is_never_torn_away',
-    },
     'Stations': {
         'A station grows while trains use it, and no train is trapped': 'stations: it_grows_without_trapping_a_train, no_train_is_ever_trapped_while_the_station_grows',
         'An end station grows with what its mines make': 'stations: an_end_station_looks_at_what_its_sources_make',
@@ -36,6 +33,7 @@ LARGE = {
         'An interrupted rebuild is finished': 'stations: an_interrupted_rebuild_is_finished',
     },
     'Track': {
+        'A short corner is replaced by one of half a train, while trains drive on': 'bends: both_lanes_get_corners_of_half_a_train, the_old_way_stays_while_a_train_is_on_it, a_branch_or_a_signal_is_never_torn_away',
         'Two tracks lie side by side and no train meets another head-on': 'strategy: lanes_are_adjacent_and_never_head_on',
         'Bridges and tunnels lie side by side': 'strategy: bridges_lie_side_by_side, tunnels_lie_side_by_side',
         'Another line joins without crossing the main line on the level': 'merge: links_never_cross_on_the_level_and_signals_leave_room',
