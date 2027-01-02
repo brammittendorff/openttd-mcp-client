@@ -207,7 +207,13 @@ too many only when the others can take all that is made, every rating of the lin
 Rails: for electric rail the track goes first, the old trains keep running on it. For monorail and maglev all trains of all lines that share the rails
 first gather in the depots. If the money for track and trains together is not there by then, they simply drive on. Otherwise the track is converted and
 every old train is sold only after its follower is there. Rails that other trains, a level crossing or an unfinished branch stand in the way of are left
-as they are, and the log says why. `data/renewal.json` remembers open work.
+as they are, and the log says why. `data/renewal.json` remembers open work. A line on old rails stands in the list of problems with the reason, and is
+converted as soon as there is clearly money for it. A new company that can pay for it starts with the fastest rails.
+
+Corners (`trainbot/bends.py`): with both halves of a corner close together a train may drive 88 km/h at most. So new corners are a diagonal of half the
+longest train, and short corners of lines that run are laid again beside the old ones, which go when the last train has left them.
+
+New industries (`trainbot/fund.py`): when the server allows it and it pays back, the bot pays for a new mine or plant beside its lines.
 
 **When money lies idle** (more than fifteen times the largest loan above the reserve) an improvement may take fifteen years to earn its price back, and
 worn out trains are replaced whatever that earns: those past their maximum age, or less than 40% reliable. Worn out trains that rest without work are sold.
@@ -323,7 +329,8 @@ at worst 22 days, once behind a breakdown. They went on by themselves each time;
 
 ## Tests
 
-`python tests\test_builder.py`, `test_watch.py`, `test_live_control.py`, `test_strategy.py`, `test_renewal.py` and `test_front.py` need no game. `tests\check_planner.py` checks planned routes against a running game.
+`python tests\run.py` checks the large things in plain words, in about half a minute and without a game. `--all` runs every detailed test, a word such as `trains` only what has
+that word. `tests\check_planner.py` checks planned routes against a running game.
 `tests\smoke.ps1` unpacks the zip and tests it from start to finish against a throwaway server on this PC; `tests/smoke.py` does
 the same on Linux and macOS. GitHub runs them for every change.
 
