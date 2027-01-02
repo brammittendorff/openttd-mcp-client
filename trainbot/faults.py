@@ -230,19 +230,27 @@ ROOM = 180       # days before the most trains of a line may grow again: the las
 def room(state, world, memory):
     """More trains for branches that have all they may ever have, but where trains hardly wait at either end and nothing jams.
 
-    With a heap at a source that is rated low they may wait longer: measured, most of that waiting is on the line, and the platforms are half empty. Returns the lines."""
-    import jams
+    With a heap at a source that is rated low they may wait longer: measured, most of that waiting is on the line, and the platforms are half empty.
+    A source where mostly no train stands is no queue, so only the other end counts. And what was calculated for a small station says nothing once it has
+    more platforms: then there is room at once. Returns the lines."""
+    import jams, ratings
+    seen, wide, ends = ratings.notes().get('seen', {}), memory.setdefault('wide', {}), stations.places(state)
     today, notes, jammed, out = strategy.day_of(world.status), stations.notes(), jams.load(), []
     at = {s['id']: s for s in world.stations}
     def heaped(q): return any(g[0] == q['cargo'] and g[1] > HEAP and g[2] is not None and g[2] < LOW for g in at.get(q['stations'][0], {}).get('cargo', ()))
     def flows(sid, most):
         m = notes.get(str(sid), {}).get('meter'); return m and m['seen'] - m['since'] >= 120 * stations.DAY and m['arrived'] >= 3 and m['waited'] / stations.DAY / m['arrived'] < most
     for q in state['lines']:
-        n = len(strategy.trains_of(world, q)); key = f"room {q['id']}"
-        if q['state'] != 'running' or not q.get('room') or n < q['room'] or q.get('adding') or q.get('settle') or q.get('trouble') or today - memory['tried'].get(key, -10 ** 9) < ROOM: continue
-        most = QUEUE if heaped(q) else stations.PATIENT / 2
-        if not all(flows(sid, most) for sid in q['stations']) or not jams.advice(q['id'], jammed, q)['add_trains']: continue
-        memory['tried'][key] = today; q['room'] = q['grown'] = n + (max(2, n // 3) if heaped(q) else max(1, n // 4)); out.append(q); w.log(f"fault: {q['a']} - {q['b']} had room for {n} trains only, but they wait less than {most:g} days there: now {q['room']}")
+        n = len(strategy.trains_of(world, q)); key = f"room {q['id']}"; grew = False
+        if q['state'] == 'running' and q.get('stations') and (end := ends.get(q['stations'][1])):
+            have = end[2]['stations'][end[1]].get('platforms', 2); grew = have > wide.setdefault(str(q['id']), have)
+        if q['state'] != 'running' or not q.get('room') or n < q['room'] or q.get('adding') or q.get('settle') or q.get('trouble') or not grew and today - memory['tried'].get(key, -10 ** 9) < ROOM: continue
+        s = seen.get(ratings.spot(q, q['stations'][0])); empty = bool(s) and s['days'] >= ratings.KNOWN and s['loading'] < .5 and s['rating'] < ratings.AIM
+        most = QUEUE if heaped(q) or empty else stations.PATIENT / 2
+        if not (grew or all(flows(sid, most) for sid in q['stations'][empty:])) or not jams.advice(q['id'], jammed, q)['add_trains']: continue
+        memory['tried'][key] = today; q['room'] = q['grown'] = n + (max(2, n // 3) if heaped(q) or empty or grew else max(1, n // 4)); out.append(q)
+        w.log(f"fault: {q['a']} - {q['b']} had room for {n} trains only, but {f'the station has {have} platforms now' if grew else f'they wait less than {most:g} days there'}: now {q['room']}")
+        if grew: wide[str(q['id'])] = have
     if out: strategy.save(state); save(memory)
     return out
 

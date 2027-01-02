@@ -127,6 +127,17 @@ class Room(unittest.TestCase):
             day[0] += faults.ROOM; fleet += [{'id': 10}, {'id': 11}]; notes['2'] = meter(4); self.assertEqual(go(), 12)  # a queue and no heap
             cargo[0] = (1, 9000, 80); self.assertEqual(go(), 12); cargo[0] = (1, 9000, 43); self.assertEqual(go(), 16)
             self.assertEqual([strategy.allowed(9, 7, q), strategy.allowed(9, 7, {}), strategy.allowed(0, 7, {}), strategy.allowed(30, 20, q)], [16, 7, 1, 20])  # a new calculation does not take it away
+            self.assertEqual(len(fleet), 12); fleet += [{'id': i} for i in range(12, 16)]; cargo[0] = (1, 100, 50); day[0] += faults.ROOM; notes['1'] = meter(9); notes['2'] = meter(1); self.assertEqual(go(), 16)  # trains wait at the source
+            import ratings
+            with mock.patch.object(ratings, 'notes', lambda: {'seen': {'1': {'days': 90, 'loading': .2, 'rating': 50}}}): self.assertEqual(go(), 21)  # mostly none stands there: it is no queue
+
+    def test_a_larger_station_makes_room_at_once(self):
+        import jams, stations
+        size = [2]; q = {'id': 5, 'a': 'Mine', 'b': 'Plant', 'state': 'running', 'stations': [1, 2], 'room': 6, 'cargo': 1}; fleet = [{'id': i} for i in range(6)]; m = {'tried': {}}; w_ = NS(status={}, stations=[])
+        with mock.patch.object(stations, 'notes', lambda: {}), mock.patch.object(stations, 'places', lambda s: {2: (None, 1, {'stations': [{}, {'platforms': size[0]}]})}), mock.patch.object(jams, 'load', lambda: {}), mock.patch.object(jams, 'advice', lambda *a: {'add_trains': True}), \
+             mock.patch.object(strategy, 'trains_of', lambda w, q: fleet), mock.patch.object(strategy, 'day_of', lambda s: 1000), mock.patch.object(strategy, 'save', lambda s: None), mock.patch.object(faults, 'save', lambda m: None):
+            go = lambda: (faults.room({'lines': [q]}, w_, m), q['room'])[1]
+            self.assertEqual(go(), 6); size[0] = 6; self.assertEqual(go(), 8); fleet += [{'id': 6}, {'id': 7}]; self.assertEqual(go(), 8)  # once for each time it grows
 
 
 class End(unittest.TestCase):

@@ -632,7 +632,8 @@ def look(c, state, trains=None, tick=None):
     n = notes(); tick = tick if tick is not None else c.status()['tick']; trains = trains if trains is not None else [v for v in c.vehicles() if v['primary']]
     for sid, (_, which, plan) in places(state).items():
         q = n.setdefault(str(sid), {}); m = q.get('meter')
-        if not m or not 0 <= tick - m['seen'] < DAY * 60: m = {'since': tick, 'seen': tick, 'arrived': 0, 'waited': 0, 'last': {}}  # first look, or away for too long
+        if not m or tick < m['seen']: m = {'since': tick, 'seen': tick, 'arrived': 0, 'waited': 0, 'last': {}}  # first look, or an older world
+        elif tick - m['seen'] >= DAY * 60: m['since'] += tick - m['seen']; m['seen'], m['last'] = tick, {}  # away for too long: that time does not count, what was counted before stays
         last = {}
         for v in trains:
             if sid not in v['stops']: continue
