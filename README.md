@@ -305,7 +305,7 @@ make the whole worse stays apart, and the log says why with the figures. A small
 A young company builds separate lines, because sharing from the first loan on made it grow more slowly in tests. Once the loan is repaid or cash
 lies idle, new sources join the main line of their cargo too, each as soon as nothing else on offer pays back faster.
 
-The shared station gets more platforms as more sources join, up to eight where the land allows it. When a council refuses, the bot plants trees and asks again. The old line runs on until the first train of the new one is on its way with a load; its trains
+The shared station gets more platforms as more sources join, as many as the land and the server (`station_spread`) allow. A station that can never get a third platform takes three sources at most; the next ones go to another station. Lines whose trains wear out get a second check-up, at a depot after unloading. When a council refuses, the bot plants trees and asks again. The old line runs on until the first train of the new one is on its way with a load; its trains
 are sold only with `OTTD_RENEW` on, otherwise they wait in their depot. When a source closes, its trains go to another source on the same main line that
 lacks trains, and its branch is closed. A branch that was not in use yet is taken away.
 
