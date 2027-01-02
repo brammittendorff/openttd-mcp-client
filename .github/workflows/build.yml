@@ -84,10 +84,12 @@ jobs:
       matrix:
         include:
           - {name: linux-x64, os: ubuntu-22.04}      # an older system on purpose: the client also runs on newer ones
-          - {name: macos-arm64, os: macos-15}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    steps:
+    steps: &unix-steps
+      - name: A computer was found
+        id: runner
+        run: echo found=true >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -144,9 +146,46 @@ jobs:
           path: openttd-trainbot-${{ matrix.name }}.tar.gz
           if-no-files-found: error
           retention-days: 14
+  # GitHub is often short of Macs. It then cancels the job after 15 minutes without having started it. Ask again, up to three times, but
+  # only when no Mac was found: a build or test that fails on a Mac stays failed.
+  # Look at `found`, not at the result: that is not 'cancelled' or 'failure' for a job that never started.
+  mac:
+    strategy: &mac-only
+      matrix:
+        include:
+          - {name: macos-arm64, os: macos-15}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    outputs: &mac-found
+      found: ${{ steps.runner.outputs.found }}
+    steps: *unix-steps
+  mac-2:
+    needs: [mac]
+    if: ${{ !cancelled() && needs.mac.outputs.found != 'true' }}
+    strategy: *mac-only
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    outputs: *mac-found
+    steps: *unix-steps
+  mac-3:
+    needs: [mac, mac-2]
+    if: ${{ !cancelled() && needs.mac.outputs.found != 'true' && needs.mac-2.outputs.found != 'true' }}
+    strategy: *mac-only
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    outputs: *mac-found
+    steps: *unix-steps
+  mac-4:
+    needs: [mac, mac-2, mac-3]
+    if: ${{ !cancelled() && needs.mac.outputs.found != 'true' && needs.mac-2.outputs.found != 'true' && needs.mac-3.outputs.found != 'true' }}
+    strategy: *mac-only
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    outputs: *mac-found
+    steps: *unix-steps
   release:
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build.result == 'success' }}
-    needs: [build, unix]
+    needs: [build, unix, mac, mac-2, mac-3, mac-4]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
