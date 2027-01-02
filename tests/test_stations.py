@@ -345,6 +345,23 @@ class Rebuild(unittest.TestCase):
                     game.apply = lambda *a: (real(*a), look()); st.build_stage(crew(game), plan, job); game.apply = real
                     self.assertGreater(len(seen), 10); self.assertEqual(rows_reached(game, place, rows), set(rows)); self.assertEqual(st.cut_off(game, job["after"]), []); self.assertFalse(houses & st.reserved(job["after"]))
                     for v in rows: self.assertNotIn((place.at(6, 1), exit, exit), follow(game, place.at(-1, v), exit), "no train may leave over the way in")
+                    self.grows(game, plan | {"stations": [plan["stations"][0], job["after"]]}, rows, houses)
+
+    def grows(self, game, plan, rows, houses):
+        """A station with a planned way back gets platform after platform; no train is trapped after any command and the houses stay."""
+        shape, real = st.design(game, plan, 1, 7), game.apply; self.assertGreater(len(shape["stages"]), 2); self.assertEqual(shape["stages"][0], rows)
+        for i in range(1, len(shape["stages"])):
+            job = st.plan_stage(game, plan, 1, st.design(game, plan, 1, 7), i); place = st.Place(job["after"]); now = job["after"]["rows"]; seen = []
+            def look():
+                for v in rows_reached(game, place, now): seen.append(v); self.assertTrue(can_leave(game, place, v), (place.d, now, v))
+            game.apply = lambda *a: (real(*a), look()); st.build_stage(crew(game), plan, job); game.apply = real
+            self.assertGreater(len(seen), 5); self.assertEqual(rows_reached(game, place, now), set(now)); self.assertEqual(st.cut_off(game, job["after"]), []); self.assertFalse(houses & st.reserved(job["after"]))
+            plan = plan | {"stations": [plan["stations"][0], job["after"]]}
+
+    def test_track_may_run_under_a_bridge_but_a_platform_may_not(self):
+        game = Yard(0); place = game.place; t = place.at(-2, 3); row = game.row(*t); land = st.Land(game, place); h = land[t][8]
+        land[t][0] |= 4
+        self.assertFalse(land.free(t)); self.assertTrue(land.takes(t, h)); self.assertFalse(land.takes(t, h, {t})); self.assertFalse(land.takes(t, h + 1))
 
     def lines(self, game):
         (config.DATA / "line_1.json").write_text(json.dumps(game.plan))
