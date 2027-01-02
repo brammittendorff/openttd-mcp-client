@@ -30,7 +30,7 @@ class Game:
 
     def status(self): return {'year': 1950 + self.day // 360, 'month': self.day // 30 % 12, 'day': self.day % 30, 'tick': self.day * 74}
     def world(self, c=None):
-        return types.SimpleNamespace(trains=[dict(v) for v in self.trains], status=self.status(), engines=[{'id': 1, 'speed': 100}], industries=[{'id': 7, 'produces': [[1, 100, 60]]}],
+        return types.SimpleNamespace(slots=getattr(self, 'slots', 9), places=dict, trains=[dict(v) for v in self.trains], status=self.status(), engines=[{'id': 1, 'speed': 100}], industries=[{'id': 7, 'produces': [[1, 100, 60]]}],
                                      stations=[{'id': i, 'tile': [0, 0], 'w': 1, 'h': 1} for i in (1, 2, 10, 11, 12)])
     def _post(self, cmd):
         v = next(v for v in self.trains if v['id'] == cmd['args']['vehicle'])
@@ -157,6 +157,15 @@ class Moving(unittest.TestCase):
         hook.Hook = Broken
         with self.assertRaises(Halt): self.g.pass_days(150, stand=(20,))
         self.assertEqual((self.phase(), self.old()), ('undoing', 'running')); self.assertEqual(move.busy(), {2, 3}); hook.Hook = real; self.g.pass_days(3); self.is_back()
+
+    def test_without_room_for_more_trains_no_move_is_planned(self):
+        self.g.slots = 0; asked = []; old = move.movable; move.movable = lambda *a: asked.append(a) or []; self.addCleanup(setattr, move, 'movable', old)
+        self.assertEqual(move.options(self.g, self.g.state), []); self.assertEqual(asked, [])
+
+    def test_only_the_nearest_main_lines_are_weighed(self):
+        for n, x in ((11, 90), (12, 20), (13, 60), (14, 40), (15, 900)): (config.DATA / f'line_{n}.json').write_text(json.dumps({'mainline': {'lanes': {'out': [[x, 10, 0, 0, 0]], 'back': [[x + 50, 10, 0, 0, 0]]}}}))
+        self.assertEqual(move.nearest([11, 12, 13, 14, 15], {'tile': [8, 8], 'w': 4, 'h': 4}), [12, 14, 13])
+        self.assertEqual(move.nearest([15], {'tile': [8, 8], 'w': 4, 'h': 4}), [])
 
     def test_a_branch_that_cannot_be_built_changes_nothing(self):
         self.begin(); self.g.state['lines'][2]['state'] = 'given up'; self.g.pass_days(3); self.assertEqual((self.phase(), self.old(), self.g.posts), ('undone', 'running', []))

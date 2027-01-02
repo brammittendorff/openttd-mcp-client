@@ -106,16 +106,29 @@ def station(c, world, q):
     return hook.Own(info | {'tile': s['tile'], 'length': merge.platforms(grid, s)[1]}, O, q['stations'][0]) if O else None
 
 
+CLOSE = 3  # main lines that are weighed for one line, the nearest first: each takes seconds, and in a large network there are dozens
+
+
+def nearest(mains, source):
+    """The main lines that pass closest to this source, and none that is too far away for a branch."""
+    far = {}; x, y = source['tile'][0] + source['w'] // 2, source['tile'][1] + source['h'] // 2
+    for n in mains:
+        f = config.DATA / f'line_{n}.json'; lanes = (json.loads(f.read_text(encoding='utf-8')).get('mainline') or {}).get('lanes') if f.exists() else None
+        far[n] = min((abs(p[0] - x) + abs(p[1] - y) for lane in lanes.values() for p in lane), default=hook.FAR + 1) if lanes else 0  # no plan to measure: it is looked at
+    return sorted((n for n in mains if far[n] <= hook.FAR), key=lambda n: far[n])[:CLOSE]
+
+
 def options(c, state, years=4, say=lambda text: None):
     """[options.Option] of moves that pay back in time. Plans at most ASK lines a look."""
     import options as plugs, strategy
     m = load()
     if not MOVES or open_move(m) or any(q['state'] == 'building' for q in state['lines']): return []
     world = World(c); out = []; mains = [n for n in dict.fromkeys([state.get('main'), *state.get('mains', [])]) if n is not None and line(state, n) and line(state, n)['state'] == 'running']
-    todo = movable(world, state, m)[:ASK]
+    if world.slots < 1: return []  # a move always needs more trains than the line has now
+    todo = movable(world, state, m)[:ASK]; here = world.places()
     for q, now in todo:
         best = None; own = station(c, world, q)
-        for n in mains:
+        for n in nearest(mains, here[q['src']]) if q['src'] in here else mains:
             main = json.loads((config.DATA / f'mainline_{n}.json').read_text(encoding='utf-8'))
             if set(main['built']) != {'out', 'back'}: say(f"{q['a']}: line {n} is no choice, it has one lane only"); continue
             for o in [o for at in ([own, None] if own else [None]) for o in hook.hook_options(c, world, main, [q['src']], say, 1, {q['src']: at})]:
