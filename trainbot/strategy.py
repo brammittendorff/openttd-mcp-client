@@ -258,10 +258,17 @@ def arriving(world):
     return world._arriving
 
 
+LONG, FIRST = 500, 300  # tiles: the longest line that is looked at, and the longest while no line runs yet. Fast trains would pay for far more, but on a large map
+                        # the search for its track then takes many minutes, and a company without income needs its first trains now
+
+
 def sensible(world, far):
-    """Whether a line of this length is worth calculating: longer than its two stations, and no more than a year for the fastest train. The profit decides the rest."""
-    fast = max((e['speed'] for e in world.engines if not e['wagon']), default=60)
-    return 2 * (full_length(world) + 5) <= far <= 365 * .75 * economy.TILES_A_DAY * fast
+    """Whether a line of this length is worth calculating: longer than its two stations, not too long to plan, and no more than a year for the fastest train. The profit decides the rest."""
+    known = world.__dict__
+    if '_lengths' not in known:
+        fast = max((e['speed'] for e in world.engines if not e['wagon']), default=60)
+        known['_lengths'] = 2 * (full_length(world) + 5), min(FIRST if fresh(load()) else LONG, 365 * .75 * economy.TILES_A_DAY * fast)
+    return known['_lengths'][0] <= far <= known['_lengths'][1]
 
 
 WASTE = .25  # a source has one line for each cargo: one that earns less than this part of what a farther place would pay uses it up for too little
