@@ -328,7 +328,8 @@ def detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked=(), att
     import gather
     state = load() if at else None; new = at and any(m['stations'][1] == at['id'] and m['cargo'] == cargo and gather.loaded(world, state, m) for m in gather.shared(state) if m.get('stations'))
     if at and not new:  # a new pair of tracks for the next sources gets platforms that can grow by themselves, and a part of another station never can
-        d = _detail(c, world, grid, railtype, cargo, i, j, amount, guess, [t for t in blocked if tuple(t) not in own_land(at['id'])], attempt + 100, at)
+        own = own_land(at['id'])  # once: it reads the plans of all lines
+        d = _detail(c, world, grid, railtype, cargo, i, j, amount, guess, [t for t in blocked if tuple(t) not in own], attempt + 100, at)
         if not isinstance(d, str) and (d.offer or d.needs): return d
     d = _detail(c, world, grid, railtype, cargo, i, j, amount, guess, blocked, attempt)
     if at and not isinstance(d, str): d.plan['apart'] = at['id']  # asked already: that station has no room for it
