@@ -303,6 +303,7 @@ class Renewal(unittest.TestCase):
         buys = lambda: [o for o in strategy.train_options(w_, state) if o.data["line"] == q["id"]]; self.assertTrue(buys())
         w_.wishes = {q["id"]: {"engine": q["train"]["engine"], "wagon": q["train"]["wagon"], "wagons": 1, "trains": 1}}; w_.midway = {q["id"]}; self.assertTrue(buys())  # so much waits that none is sold either
         rows = next(s for s in w_.stations if s["id"] == q["stations"][0])["cargo"]; rows[0][1] = 0; rows[0][2] = 10; self.assertFalse(buys())
+        cap = max(v['room'] for v in w_.trains); rows[0][1:3] = [cap, 42]; self.assertTrue(buys()); rows[0][2] = 80; self.assertFalse(buys()); rows[0][1:3] = [0, 10]  # a low rating and a full load: one more at once
         room(.5); self.assertTrue(buys())  # far too little room cannot wait
         room(.7); w_.wishes = {}; self.assertFalse(buys()); w_.midway = set(); self.assertTrue(buys())
 
